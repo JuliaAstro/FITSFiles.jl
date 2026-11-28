@@ -17,6 +17,7 @@ makedocs(;
     pages = [
         "FITSFiles" => "index.md",
         "Cards" => "cards.md",
+        "World coordinates" => "wcs.md",
     ],
 )
 

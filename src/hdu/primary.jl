@@ -33,6 +33,7 @@ function verify!(::Type{Primary}, cards::Cards, mankeys::AbstractDict, reskeys::
     end
     verifyprimarykeys(reskeys)
     verifygroups(mankeys)
+    verifywcs(cards)
     verifyprimary(cards, mankeys)
 end
 
