@@ -660,6 +660,27 @@
     end
     ####    Test the problems that are warnings when a file is read, and errors when it is written    ####
 
+    @testset "readarray" begin
+        #  an array is read from the bytes of the data, which are big-endian, into the array that it is
+        bytes = UInt8[0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6]
+        for io in (IOBuffer(bytes), IOBuffer(bytes), let (path, file) = mktemp(); write(file, bytes); close(file); open(path) end)
+            @test FITSFiles.readarray(io, Int16, (3, 2)) == Int16[1 4; 2 5; 3 6]
+        end
+        @test FITSFiles.readarray(IOBuffer(UInt8[]), Int16, (0, 3)) == zeros(Int16, 0, 3)
+        io = IOBuffer(bytes); read(io, 2)
+        @test FITSFiles.readarray(io, Int16, (5,)) == Int16[2, 3, 4, 5, 6]
+        #  an error says that the file is shorter than the header says, with the bytes that it has if they are known
+        @test_throws ArgumentError("The data of the HDU is 14 bytes, as its header says, but the file has only 12 of them.") FITSFiles.readarray(
+            IOBuffer(bytes), Int16, (7,))
+        #  and without them if they are not known, as for a stream
+        struct Stream <: IO io::IOBuffer end
+        Base.read(s::Stream, ::Type{UInt8}) = read(s.io, UInt8)
+        Base.eof(s::Stream) = eof(s.io)
+        @test FITSFiles.readarray(Stream(IOBuffer(bytes)), Int16, (3, 2)) == Int16[1 4; 2 5; 3 6]
+        @test_throws ArgumentError("The data of the HDU is 14 bytes, as its header says, but the file has only fewer of them.") FITSFiles.readarray(
+            Stream(IOBuffer(bytes)), Int16, (7,))
+    end
+
     @testset "problem" begin
         #  a problem is a warning, with its consequence, when it is not written
         @test_logs (:warn, "A problem.") FITSFiles.problem("A problem.")

@@ -332,6 +332,20 @@
         hdu = @test_logs (:warn, r"PCOUNT is missing") (:warn, r"GCOUNT is missing") reading(filebytes([xtension, bitpix, naxis, naxis1], data))
         @test hdu.data == Int16[1, 2, 3]
 
+        #  a header of an IMAGE extension that has a PCOUNT other than 0 or a GCOUNT other than 1 is not one, so it is read, with a warning, as a Conform HDU
+        #  that has the bytes of the data, which are written as they are
+        #  (the values are GCOUNT groups of PCOUNT and the 3 values of the array)
+        for (cards, n, message) in (([xtension, bitpix, naxis, naxis1, kw("PCOUNT", 4), gcount], 7, r"PCOUNT is 4 and GCOUNT is 1, and an IMAGE extension has PCOUNT 0 and GCOUNT 1 \(Sect. 7.1.1\). It is read as a Conform HDU"),
+            ([xtension, bitpix, naxis, naxis1, pcount, kw("GCOUNT", 2)], 6, r"PCOUNT is 0 and GCOUNT is 2"),
+            ([xtension, bitpix, naxis, naxis1, kw("PCOUNT", 3), kw("GCOUNT", 2)], 12, r"PCOUNT is 3 and GCOUNT is 2"))
+            bytes = filebytes(cards, reduce(vcat, [UInt8[0, k] for k = 1:n]))
+            hdu = @test_logs (:warn, message) reading(bytes)
+            @test hdu isa HDU{Conform} && hdu.data == Int16.(1:n)
+            @test @test_logs(written(hdu)) == codeunits(bytes)
+        end
+        #  and an HDU that is made as an IMAGE extension has the PCOUNT and the GCOUNT of one
+        @test_throws ArgumentError("PCOUNT must be the integer 0, but its value is 4.") HDU(Image, Int16[1 2], Card{<:Any}[Card("PCOUNT", 4)])
+
         ####    The order of the mandatory keywords (Sects. 4.4.1.2 and 7.1.1)
 
         for (cards, j, key, required) in (
@@ -583,6 +597,30 @@
         @test_throws r"The value 1.0e9 is not in the range of the Int16 data" written(hdu)
         @test_throws ArgumentError("The values cannot be written as stored values, since BSCALE is 0.") written(
             reading(filebytes(header(16, 3, kw("BSCALE", 0)), stored)))
+        #  an array that has no axes has a value that the HDU would lose, since an HDU that has no axes has no data
+        @test_throws ArgumentError("The data are an array that has no axes, which has a value, but the data of an HDU that has no axes (NAXIS 0) are " *
+            "missing (Sect. 4.4.1.1). Use an array that has an axis, e.g., `[value]`, or `missing`.") HDU(Image, fill(Int16(3)))
+        @test ismissing(HDU(Image, missing).data) && size(HDU(Image, Int16[3]).data) == (1,)
+        #  the stored values of 64-bit data that are scaled are computed from the rounded physical values, so a write says that they may differ from the ones that were read,
+        #  once, and unless they are not checked, and the other types and the data that are not scaled are exact
+        inexact = r"The stored values of 64-bit data are computed from the physical values, \(value - zero\)/scale, which are rounded, so the stored values .* in the last bits\. Read the data with scale = false"
+        for (bitpix, stored) in ((-64, Float64[0.1, 1.7, -3.1]), (64, Int64[2^60 + 1, 5, -7]))
+            hdu = HDU(Image, stored, Card{<:Any}[Card("BSCALE", 0.1), Card("BZERO", 3.3)])
+            bytes = @test_logs written(hdu; check = true)
+            read_ = read(IOBuffer(bytes), HDU)
+            @test_logs (:warn, inexact) written(read_; check = true)
+            @test_logs written(read_; check = false)
+        end
+        hdu = read(IOBuffer(written(HDU(Image, Float32[0.1, 1.7], Card{<:Any}[Card("BSCALE", 0.1f0), Card("BZERO", 3.3f0)]))), HDU)
+        @test_logs written(hdu; check = true)
+        hdu = read(IOBuffer(written(HDU(Image, Int32[1, 17], Card{<:Any}[Card("BSCALE", 0.1), Card("BZERO", 3.3)]))), HDU)
+        @test_logs written(hdu; check = true)
+        hdu = read(IOBuffer(written(HDU(Image, UInt64[1, typemax(UInt64)]))), HDU)
+        @test hdu.data == UInt64[1, typemax(UInt64)]
+        @test_logs written(hdu; check = true)
+        hdu = read(IOBuffer(written(HDU(Image, Float64[0.1, 1.7], Card{<:Any}[Card("BSCALE", 0.1), Card("BZERO", 3.3)]))), HDU; scale = false)
+        @test_logs written(hdu; check = true)
+
         #  a value that is not undefined is not the stored value of BLANK, which is read as missing, so the value would be lost (Sect. 4.4.2.5)
         blank = Card{<:Any}[Card("BLANK", 0)]
         hdu = HDU(Image, Union{UInt8, Missing}[1, missing, 0], blank)

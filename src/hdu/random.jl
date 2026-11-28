@@ -180,8 +180,7 @@ function Base.read(io::IO, ::Type{Random}, format::DataFormat,
 
     P, G, shape = format.param, format.group, format.shape
     #  The values of the groups, one group in each column: the parameters, and then the array
-    nbytes = sizeof(format.type)*format.leng
-    values = reshape(ntoh.(reinterpret(format.type, readbytes(io, nbytes))), P + prod(shape), G)
+    values = readarray(io, format.type, (P + prod(shape), G))
     #  The physical values of a field are the values of the offset convention of Table 11 of the standard (Sect. 5.2.5, which
     #  Sect. 6.3 gives to the parameters and the array) or are scaled (Eqs. 3 and 5)
     #  The undefined elements of the array are missing, with and without the scale

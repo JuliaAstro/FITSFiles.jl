@@ -172,6 +172,7 @@ function DataFormat(::Type{Primary}, data::AbstractArray, mankeys::Dict{S, V}) w
     #  size for the physical types of Table 11 (e.g., an Int16 for a UInt16)
     type  = nonmissingtype(eltype(data))
     type  = storedtype(type)
+    checkaxes(data)
     leng  = length(data)
     shape = size(data)
     param = get(mankeys, "PCOUNT", 0)
@@ -257,10 +258,7 @@ end
 
 function Base.read(io::IO, format::DataFormat, fields::PrimaryField)
 
-    M, N, shape = sizeof(format.type), format.leng, format.shape
-    #  Or preallocate array and use read!
-    data = reshape(ntoh.(
-        reinterpret(format.type, readbytes(io, M*N))), shape)
+    data = readarray(io, format.type, format.shape)
     #  The undefined values are the raw ones equal to BLANK (Sect. 4.4.2.5)
     setmissing(data, fields.miss)
 end

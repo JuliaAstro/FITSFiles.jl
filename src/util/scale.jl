@@ -51,8 +51,11 @@ The result has the element type `Union{T, Missing}`, whether or not a value is e
 setmissing(data, ::Nothing) = data
 setmissing(value::Real, miss::Integer) = value == miss ? missing : value
 function setmissing(data::AbstractArray{T}, miss::Integer) where T
-	out = Array{Union{T, Missing}}(data)
-	out[data .== miss] .= missing
+	#  One pass, which does not make a mask of the values that are equal to `miss`
+	out = Array{Union{T, Missing}}(undef, size(data))
+	for (i, x) in enumerate(data)
+		@inbounds out[i] = x == miss ? missing : x
+	end
 	out
 end
 
@@ -106,6 +109,16 @@ function storedtype(type::Type)
         "have one of the types of BITPIX (Table 8): $(join(sort!(string.(collect(keys(TYPE2BITS)))), ", ")), or the " *
         "physical types of Table 11: $(join(sort!(string.(collect(keys(RAWTYPE)))), ", "))."))
     stored
+end
+
+#  An array of an HDU has from 1 to 999 axes (Sects. 3.3.2 and 4.4.1.1): an array that has no axes, e.g., `fill(3)`, has a value, but an HDU whose NAXIS
+#  is 0 has no data, so its value would be lost, and the data of an HDU that has none are `missing`.
+function checkaxes(data::AbstractArray)
+    ndims(data) == 0 && throw(ArgumentError("The data are an array that has no axes, which has a value, but the data of an HDU that has no axes " *
+        "(NAXIS 0) are missing (Sect. 4.4.1.1). Use an array that has an axis, e.g., `[value]`, or `missing`."))
+    ndims(data) <= MAXAXES || throw(ArgumentError("The data have $(ndims(data)) axes, but an array of an HDU has " *
+        "from 0 to $MAXAXES axes (Sects. 3.3.2 and 4.4.1.1)."))
+    nothing
 end
 
 #  An N-dimensional array of zeros of the type of BITPIX, or missing if the data has no axes.
@@ -213,6 +226,18 @@ function blankerror(original, stored, miss, blank::AbstractString)
         "check = false to write the value.")
 end
 
+#  The stored values of 64-bit data that are scaled are computed from the physical values, which are rounded to a Float64 (or are the Float64 of an Int64 that has
+#  more than 53 bits), so they may differ from the stored values that were read in the last bits: the data that are read and written again are not the same
+#  bytes, which a read with `scale = false` gives. A write says so once, if its values are checked (`check`), in the task-local flag of the write.
+const INEXACTWARNED = :fitsfiles_inexactwarned
+function warninexact(type::Type, scale::Real, zero::Real; check::Bool = true)
+    (check && type in (Float64, Int64, ComplexF64) && !(scale == 1 && zero == 0)) || return
+    warned = get(task_local_storage(), INEXACTWARNED, nothing)
+    warned isa Ref{Bool} && (warned[] ? (return) : (warned[] = true))
+    @warn "The stored values of 64-bit data are computed from the physical values, (value - zero)/scale, which are rounded, so the stored values that " *
+        "are written may differ from the stored values that were read in the last bits. Read the data with scale = false to write the stored values as they are."
+end
+
 #  The stored values of the data, which are the values of the type `type` of the HDU (BITPIX): the data that are the
 #  physical values of the offset convention of Table 11 are the stored values with the offset, and the data of
 #  another type are the physical values that are read with the scale and the zero, so they are inverted. The data of the
@@ -227,8 +252,10 @@ function storedvalues(data::AbstractArray, type::Type, scale::Real, zero::Real, 
         #  The data are the physical values of the scale and the zero that they have, which are those of the header
         (data.scale, data.zero) == (scale, zero) || throw(ArgumentError("The scale and the zero of the data, " *
             "$(data.scale) and $(data.zero), are not the BSCALE and the BZERO of the header, $scale and $zero."))
+        warninexact(type, scale, zero; check)
         map(x -> storedvalue(x, type, scale, zero, miss, check; blank), data)
     elseif kind != type
+        warninexact(type, scale, zero; check)
         map(x -> storedvalue(x, type, scale, zero, miss, check; blank), data)
     else
         #  The values of the type of the HDU are the stored values, so a value that is the undefined value is a value that was meant to be one, unless the
