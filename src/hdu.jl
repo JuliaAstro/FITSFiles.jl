@@ -444,44 +444,6 @@ verifydata(::Type{<:AbstractHDU}, data, format::DataFormat, fields) = nothing
 #  an array of no values, defines its own
 emptydata(::Type{<:AbstractHDU}, format::DataFormat, fields; kwds...) = missing
 
-"""
-    Base.write(io::IO, hdu::HDU; <keywords>)
-
-Write a header-data unit (HDU) to `io`: the header cards, the END card, and blank cards that pad
-the header to a multiple of 2880 bytes, followed by the data.
-
-The data of an image array that was read with the BSCALE and BZERO applied, or was changed, is written as the stored
-values, which are `(value - BZERO)/BSCALE` rounded to the type of BITPIX (Eq. 3 of the standard). A value that is not in
-the range of the type, or NaN when the data do not have a BLANK, is an error. Data that is of the type of BITPIX is the
-stored values, and is written as it is, except a [`FITSFiles.ScaledArray`](@ref) (and `ScaledRecords` of random groups), which is the
-physical values of floating-point stored values that were read with a BSCALE and a BZERO (or PSCALn and PZEROn) that are not 1 and 0,
-with that scale and zero, and the stored values, `(value - BZERO)/BSCALE`, are written. The BSCALE and BZERO of the header of an HDU that
-is made from such data are those of the data.
-
-The data of an HDU that is read from a file are not read until they are accessed (see [`fits`](@ref)), or are mapped (`access = :mapped`),
-and are written as they are, with the fill of the type of HDU after them, by copying their bytes from the file, so a file is written as it is read,
-and the data are not decoded. The header
-may be changed, e.g., a card is added, but not the size and the type of the data, which is an `ArgumentError`, and the file must not have been modified
-since the HDU was read, which is an `ArgumentError` too. Read the data (`hdu.data`) to change them.
-
-# Keywords
-
-- `check::Bool=true`: the HDU is written strictly: a header that does not satisfy the standard, e.g., keywords that are not in order, a value that is not
-  in fixed format, a value of a reserved keyword that is not of its type, a TNULLn that is not a value of its field, a NAXIS1 that is more than the bytes of
-  the fields (whose bytes after them are zeros in the data that are written from memory), is an error, and so is an HDU in a vector that is not in the order of
-  the standard, since a file is read leniently, with a warning, so that it is always read. If false, they
-  are warnings, and the HDU is written as it is. The check also says that the stored value of each value of the data gives the value again when BSCALE and BZERO
-  are applied to it, and raise an error if it does not, e.g., a value of 11.2 for integer data with a BSCALE of 2.5 and a
-  BZERO of 10, whose nearest stored value is 0 and gives 10.0; if false, the nearest stored value is written. The characters of the strings
-  of a binary table and the characters of an ASCII table are the ASCII text characters (Sects. 7.2.5 and 7.3.3.1), and a string that has others,
-  e.g., one that was read with a warning, is an error unless `check` is false, where its bytes are written as they are. A value that is not `missing` and
-  is stored as the BLANK or the TNULLn, which is read as `missing` (Sects. 4.4.2.5 and 7.3.2), is an error too, unless `check` is false, where it is written
-  and is read as `missing`. The stored values of 64-bit data that are scaled (BSCALE and BZERO, TSCALn and TZEROn, or PSCALn and PZEROn) are computed from
-  the physical values, which are rounded, so the HDU that is written from the data that were read may have other stored values in the last bits, and a warning says
-  so, once, unless `check` is false. Read the data with `scale = false` to write the stored values as they are
-- `checksum::Bool=false`: set the DATASUM and CHECKSUM keywords to the checksums of the data and of the HDU
-  (Sect. 4.4.2.7 of the standard), which replace the keywords of the header, if it has them
-"""
 #  The data of an HDU that are not read, which are copied as they are from the file that they are read from, since the header describes them:
 #  the bytes are those of the file, and the fill after them is that of the type of HDU. The format of the header must be that of the data that
 #  were read, so that the data have the same type and size.
@@ -542,6 +504,44 @@ end
 #  `verifydata`)
 correctcards!(::Type{<:AbstractHDU}, cards::Cards, data, format::DataFormat, fields) = cards
 
+"""
+    Base.write(io::IO, hdu::HDU; <keywords>)
+
+Write a header-data unit (HDU) to `io`: the header cards, the END card, and blank cards that pad
+the header to a multiple of 2880 bytes, followed by the data.
+
+The data of an image array that was read with the BSCALE and BZERO applied, or was changed, is written as the stored
+values, which are `(value - BZERO)/BSCALE` rounded to the type of BITPIX (Eq. 3 of the standard). A value that is not in
+the range of the type, or NaN when the data do not have a BLANK, is an error. Data that is of the type of BITPIX is the
+stored values, and is written as it is, except a [`FITSFiles.ScaledArray`](@ref) (and `ScaledRecords` of random groups), which is the
+physical values of floating-point stored values that were read with a BSCALE and a BZERO (or PSCALn and PZEROn) that are not 1 and 0,
+with that scale and zero, and the stored values, `(value - BZERO)/BSCALE`, are written. The BSCALE and BZERO of the header of an HDU that
+is made from such data are those of the data.
+
+The data of an HDU that is read from a file are not read until they are accessed (see [`fits`](@ref)), or are mapped (`access = :mapped`),
+and are written as they are, with the fill of the type of HDU after them, by copying their bytes from the file, so a file is written as it is read,
+and the data are not decoded. The header
+may be changed, e.g., a card is added, but not the size and the type of the data, which is an `ArgumentError`, and the file must not have been modified
+since the HDU was read, which is an `ArgumentError` too. Read the data (`hdu.data`) to change them.
+
+# Keywords
+
+- `check::Bool=true`: the HDU is written strictly: a header that does not satisfy the standard, e.g., keywords that are not in order, a value that is not
+  in fixed format, a value of a reserved keyword that is not of its type, a TNULLn that is not a value of its field, a NAXIS1 that is more than the bytes of
+  the fields (whose bytes after them are zeros in the data that are written from memory), is an error, and so is an HDU in a vector that is not in the order of
+  the standard, since a file is read leniently, with a warning, so that it is always read. If false, they
+  are warnings, and the HDU is written as it is. The check also says that the stored value of each value of the data gives the value again when BSCALE and BZERO
+  are applied to it, and raise an error if it does not, e.g., a value of 11.2 for integer data with a BSCALE of 2.5 and a
+  BZERO of 10, whose nearest stored value is 0 and gives 10.0; if false, the nearest stored value is written. The characters of the strings
+  of a binary table and the characters of an ASCII table are the ASCII text characters (Sects. 7.2.5 and 7.3.3.1), and a string that has others,
+  e.g., one that was read with a warning, is an error unless `check` is false, where its bytes are written as they are. A value that is not `missing` and
+  is stored as the BLANK or the TNULLn, which is read as `missing` (Sects. 4.4.2.5 and 7.3.2), is an error too, unless `check` is false, where it is written
+  and is read as `missing`. The stored values of 64-bit data that are scaled (BSCALE and BZERO, TSCALn and TZEROn, or PSCALn and PZEROn) are computed from
+  the physical values, which are rounded, so the HDU that is written from the data that were read may have other stored values in the last bits, and a warning says
+  so, once, unless `check` is false. Read the data with `scale = false` to write the stored values as they are
+- `checksum::Bool=false`: set the DATASUM and CHECKSUM keywords to the checksums of the data and of the HDU
+  (Sect. 4.4.2.7 of the standard), which replace the keywords of the header, if it has them
+"""
 function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwds...)
 	check = get(kwds, :check, true)
 	mode = check ? (isnothing(lazysource(getfield(hdu, :data))) ? :eager : :raw) : nothing
