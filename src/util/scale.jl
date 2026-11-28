@@ -128,17 +128,28 @@ end
 #  The function of one stored value of the type `type` to its physical value, which is the value that `physical` gives for each value of an array of the
 #  type, with the same type: the value of the offset convention of Table 11, the stored value if the scale is 1 and the zero is 0, or the scaled
 #  value (Eq. 3), which is the value that `scaled` gives. A mapped array reads the values that it is indexed by.
-function physicalfunction(type::Type, scale::Real, zero::Real)
-    T = offsettype(type, scale, zero)
-    isnothing(T) || return x -> offsetvalue(x, T)
+function physicalfunction(::Type{T}, scale::Real, zero::Real) where T
+    O = offsettype(T, scale, zero)
+    isnothing(O) || return offsetfunction(O)
     scale == 1 && zero == 0 && return identity
-    if type <: Integer && sizeof(type) >= 4
+    if T <: Integer && sizeof(T) >= 4
         scale, zero = convert(promote_type(typeof(scale), Float64), scale), convert(promote_type(typeof(zero), Float64), zero)
     end
-    S = promote_type(typeof(scale), typeof(zero), type)
-    W = promote_type(S, Float64)
-    x -> S(muladd(W(scale), W(x), W(zero)))
+    S = promote_type(typeof(scale), typeof(zero), T)
+    scalefunction(S, promote_type(S, Float64), scale, zero)
 end
+
+#  The functions of the values of a mapped array are made with the types as type parameters, so that the types are known when a value is read: a closure
+#  that captures a type, which is a value of the function that makes it, calls the type by dispatch at run time for each value, which takes 400 times as long
+offsetfunction(::Type{O}) where O = x -> offsetvalue(x, O)
+scalefunction(::Type{S}, ::Type{W}, scale, zero) where {S, W} = x -> S(muladd(W(scale), W(x), W(zero)))
+
+#  The function of a stored value of the type `type` to the value of the array, which is `value`, the physical value of the stored value, or `missing` if the
+#  stored value is the integer `miss` of BLANK or TNULLn, which is a value of the type (Sects. 4.4.2.5 and 7.3.2)
+function undefinedfunction(value, type::Type, miss)
+    miss isa Integer && typemin(type) <= miss <= typemax(type) ? blankfunction(value, type(miss)) : value
+end
+blankfunction(value, blank) = x -> x == blank ? missing : value(x)
 
 #  The stored value of a physical value, which is (value - BZERO)/BSCALE (Eq. 3 of the standard), rounded to the
 #  nearest integer for integer data of the type `type`. An undefined value, which is missing, or NaN for integer data that has a BLANK,
@@ -146,8 +157,8 @@ end
 #  must give the physical value again: exactly for integer data, whose stored value is rounded, and to the precision
 #  of the type for floating-point data. A value that cannot be stored without a change is an error.
 #  The keywords of the scale and the zero, which are named in an error, are BSCALE and BZERO unless `keys` are given.
-storedvalue(::Missing, type::Type, scale::Real, zero::Real, miss, check::Bool = true; keys = ("BSCALE", "BZERO")) = missing
-function storedvalue(x::Real, type::Type, scale::Real, zero::Real, miss, check::Bool = true; keys = ("BSCALE", "BZERO"))
+storedvalue(::Missing, type::Type, scale::Real, zero::Real, miss, check::Bool = true; keys = ("BSCALE", "BZERO"), blank = "BLANK") = missing
+function storedvalue(x::Real, type::Type, scale::Real, zero::Real, miss, check::Bool = true; keys = ("BSCALE", "BZERO"), blank = "BLANK")
     if isnan(x)
         type <: AbstractFloat && return type(x)
         isnothing(miss) && throw(ArgumentError(
@@ -176,7 +187,30 @@ function storedvalue(x::Real, type::Type, scale::Real, zero::Real, miss, check::
             "The value $x cannot be stored as $type data with $(keys[1]) $scale and $(keys[2]) $zero: " *
             "the nearest stored value, $stored, is the value $again. Use check = false to write the stored value."))
     end
+    checkblank(stored, miss, blank, x; check)
+end
+
+#  A stored value that is the integer BLANK or TNULLn, `miss`, is the undefined value, which is read as `missing` (Sects. 4.4.2.5 and 7.3.2), so a value of
+#  the data that is not missing and is stored as `miss` would be lost. `checkblank` returns the stored value, or the array of stored values, and it is an error
+#  if one of them is `miss`, unless `check` is false. `original` is the value, or the array of values, that they are stored from, and `blank` is the name of
+#  the keyword, for the message.
+checkblank(stored, miss, blank::AbstractString, original = stored; check::Bool = true) = stored
+function checkblank(stored::Union{Integer, Missing}, miss::Integer, blank::AbstractString, original = stored; check::Bool = true)
+    check && !ismissing(stored) && stored == miss && throw(blankerror(original, stored, miss, blank))
     stored
+end
+function checkblank(stored::AbstractArray, miss::Integer, blank::AbstractString, original = stored; check::Bool = true)
+    check || return stored
+    for (x, v) in zip(original, stored)
+        !ismissing(v) && v == miss && throw(blankerror(x, v, miss, blank))
+    end
+    stored
+end
+
+function blankerror(original, stored, miss, blank::AbstractString)
+    value = isequal(original, stored) ? "The value $stored" : "The value $original is stored as $stored, which"
+    ArgumentError("$value is the undefined value ($blank $miss), so it would be read as missing. Use missing for an undefined value, or " *
+        "check = false to write the value.")
 end
 
 #  The stored values of the data, which are the values of the type `type` of the HDU (BITPIX): the data that are the
@@ -184,20 +218,22 @@ end
 #  another type are the physical values that are read with the scale and the zero, so they are inverted. The data of the
 #  type of the HDU are the stored values, even when the scale and the zero are not 1 and 0, i.e., they were read unscaled, unless the
 #  array is a `ScaledArray`, which is the physical values of floating-point stored values.
-function storedvalues(data::AbstractArray, type::Type, scale::Real, zero::Real, miss; check::Bool = true)
+function storedvalues(data::AbstractArray, type::Type, scale::Real, zero::Real, miss; check::Bool = true, blank::AbstractString = "BLANK")
     kind = nonmissingtype(eltype(data))
     offset = offsettype(type, scale, zero)
     if !isnothing(offset) && kind == offset
-        offsetvalue.(data, type)
+        checkblank(offsetvalue.(data, type), miss, blank, data; check)
     elseif data isa ScaledArray
         #  The data are the physical values of the scale and the zero that they have, which are those of the header
         (data.scale, data.zero) == (scale, zero) || throw(ArgumentError("The scale and the zero of the data, " *
             "$(data.scale) and $(data.zero), are not the BSCALE and the BZERO of the header, $scale and $zero."))
-        map(x -> storedvalue(x, type, scale, zero, miss, check), data)
+        map(x -> storedvalue(x, type, scale, zero, miss, check; blank), data)
     elseif kind != type
-        map(x -> storedvalue(x, type, scale, zero, miss, check), data)
+        map(x -> storedvalue(x, type, scale, zero, miss, check; blank), data)
     else
-        data
+        #  The values of the type of the HDU are the stored values, so a value that is the undefined value is a value that was meant to be one, unless the
+        #  data have the undefined value, `missing`, which says that the values are not
+        Missing <: eltype(data) ? checkblank(data, miss, blank; check) : data
     end
 end
 

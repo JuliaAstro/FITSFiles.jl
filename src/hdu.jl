@@ -466,7 +466,9 @@ since the HDU was read, which is an `ArgumentError` too. Read the data (`hdu.dat
   are applied to it, and raise an error if it does not, e.g., a value of 11.2 for integer data with a BSCALE of 2.5 and a
   BZERO of 10, whose nearest stored value is 0 and gives 10.0; if false, the nearest stored value is written. The characters of the strings
   of a binary table and the characters of an ASCII table are the ASCII text characters (Sects. 7.2.5 and 7.3.3.1), and a string that has others,
-  e.g., one that was read with a warning, is an error unless `check` is false, where its bytes are written as they are
+  e.g., one that was read with a warning, is an error unless `check` is false, where its bytes are written as they are. A value that is not `missing` and
+  is stored as the BLANK or the TNULLn, which is read as `missing` (Sects. 4.4.2.5 and 7.3.2), is an error too, unless `check` is false, where it is written
+  and is read as `missing`
 - `checksum::Bool=false`: set the DATASUM and CHECKSUM keywords to the checksums of the data and of the HDU
   (Sect. 4.4.2.7 of the standard), which replace the keywords of the header, if it has them
 """
@@ -505,6 +507,13 @@ end
 const STRICTWRITE = :fitsfiles_strictwrite
 
 function problem(message::AbstractString; consequence::AbstractString = "", lost::Union{AbstractString, Nothing} = nothing)
+	#  The last sentence of the message that says how the header is read ("It is read as it is.") is the consequence, which is for a file that is read: it is not
+	#  for a file that is written, whose error says how the HDU is written
+	sentence = match(r"^(.*?) (It is read as .*)$"s, message)
+	if !isnothing(sentence)
+		message = sentence[1]
+		consequence = isempty(consequence) ? sentence[2] : sentence[2] * " " * consequence
+	end
 	mode = get(task_local_storage(), STRICTWRITE, nothing)
 	if isnothing(mode)
 		@warn isempty(consequence) ? message : message * " " * consequence
