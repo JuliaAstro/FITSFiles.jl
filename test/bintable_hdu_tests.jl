@@ -1203,7 +1203,18 @@
     ####    Test the physical values of the integer fields (Sect. 7.3.2, Table 19 and Eq. 7)    ####
 
     @testset "physical values" begin
-        written(hdu) = (io = IOBuffer(); write(io, hdu); take!(io))
+        #  the scaled 64-bit values may be inexact when they are written (see `warninexact`), which the tests of other things do not say
+        function written(hdu)
+            io = IOBuffer()
+            logs, _ = Test.collect_test_logs() do
+                write(io, hdu)
+            end
+            for log in logs
+                occursin("64-bit data", log.message) || Base.CoreLogging.handle_message(Base.CoreLogging.current_logger(), log.level, log.message,
+                    log._module, log.group, log.id, log.file, log.line; log.kwargs...)
+            end
+            take!(io)
+        end
         reread(hdu; kwds...) = read(IOBuffer(written(hdu)), HDU; kwds...)
 
         #  the unsigned integers and the signed bytes are the integers of the same size with the offset in TZERO, and are written and read
@@ -1672,7 +1683,25 @@
     ####    Test the scaled floating-point fields (Sect. 7.3.2, Eq. 7)    ####
 
     @testset "scaled floating-point fields" begin
-        written(hdu) = (io = IOBuffer(); write(io, hdu); take!(io))
+        #  the scaled 64-bit values may be inexact when they are written (see `warninexact`), which the tests of other things do not say
+        function written(hdu)
+            io = IOBuffer()
+            logs, _ = Test.collect_test_logs() do
+                write(io, hdu)
+            end
+            for log in logs
+                occursin("64-bit data", log.message) || Base.CoreLogging.handle_message(Base.CoreLogging.current_logger(), log.level, log.message,
+                    log._module, log.group, log.id, log.file, log.line; log.kwargs...)
+            end
+            take!(io)
+        end
+        #  the stored values of 64-bit values are warned to be inexact, once, if the values are scaled and checked, and not if they are not
+        hdu = HDU(Bintable, (a = Float64[1.5, 2.5], b = Float64[3.5, 4.5]), Card{<:Any}[Card("TSCAL1", 0.1), Card("TZERO1", 3.3), Card("TSCAL2", 0.1), Card("TZERO2", 3.3)])
+        again = read(IOBuffer(written(hdu)), HDU)
+        @test again.data.a isa FITSFiles.ScaledArray || eltype(again.data.a) == Float64
+        @test_logs (:warn, r"The stored values of 64-bit data are computed from the physical values, \(value - zero\)/scale, which are rounded") write(IOBuffer(), again)
+        @test_logs write(IOBuffer(), again; check = false)
+        @test_logs write(IOBuffer(), read(IOBuffer(written(HDU(Bintable, (a = Float32[1.5, 2.5],), Card{<:Any}[Card("TSCAL1", 0.1f0), Card("TZERO1", 3.3f0)]))), HDU))
         reread(hdu; kwds...) = read(IOBuffer(written(hdu)), HDU; kwds...)
         scaledcards(scale, zero) = Card{<:Any}[Card("TSCAL1", scale), Card("TZERO1", zero)]
         be(type, values) = collect(reinterpret(UInt8, hton.(type.(values))))

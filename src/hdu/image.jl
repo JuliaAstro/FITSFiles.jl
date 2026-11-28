@@ -8,7 +8,14 @@ An Image HDU consists of a vector of cards and optionally a multidimensional arr
 """
 struct Image <: AbstractHDU end
 
-frommandatory(::Type{Image}, mankeys) = isequal(xtensionvalue(mankeys), "IMAGE")
+frommandatory(::Type{Image}, mankeys) = isequal(xtensionvalue(mankeys), "IMAGE") && imagecounts(mankeys)
+
+#  An IMAGE extension has a PCOUNT of 0 and a GCOUNT of 1, if it has them (Sect. 7.1.1), and a header that has the XTENSION of one and other values is not
+#  one: it is read as a Conform HDU, so that the data, which are not the array of the NAXISn only, are read and written as they are
+imagecounts(mankeys) = get(mankeys, "PCOUNT", 0) == 0 && get(mankeys, "GCOUNT", 1) == 1
+misfit(::Type{Image}, mankeys) = isequal(xtensionvalue(mankeys), "IMAGE") && !imagecounts(mankeys) ?
+    "XTENSION is IMAGE, but PCOUNT is $(repr(get(mankeys, "PCOUNT", 0))) and GCOUNT is $(repr(get(mankeys, "GCOUNT", 1))), and an IMAGE extension has " *
+    "PCOUNT 0 and GCOUNT 1 (Sect. 7.1.1). It is read as a Conform HDU, and its data are not scaled." : nothing
 registerhdu!(Image)
 
 #  The mandatory and reserved keywords of the HDU (see `getreservedkeys`)
@@ -165,9 +172,7 @@ function DataFormat(::Type{Image}, data::AbstractArray, mankeys::Dict{S, V}) whe
     #  size for the physical types of Table 11 (e.g., an Int16 for a UInt16)
     type  = nonmissingtype(eltype(data))
     type  = storedtype(type)
-    #  An array has from 0 to 999 axes (Sects. 3.3.2 and 4.4.1.1)
-    ndims(data) <= MAXAXES || throw(ArgumentError("The data have $(ndims(data)) axes, but an array of an HDU has " *
-        "from 0 to $MAXAXES axes (Sects. 3.3.2 and 4.4.1.1)."))
+    checkaxes(data)
     leng  = length(data)
     shape = size(data)
     param = get(mankeys, "PCOUNT", 0)
@@ -253,10 +258,7 @@ end
 
 function Base.read(io::IO, format::DataFormat, fields::ImageField)
 
-    M, N, shape = sizeof(format.type), format.leng, format.shape
-    #  Or preallocate array and use read!
-    data = reshape(ntoh.(
-        reinterpret(format.type, readbytes(io, M*N))), shape)
+    data = readarray(io, format.type, format.shape)
     #  The undefined values are the raw ones equal to BLANK (Sect. 4.4.2.5)
     setmissing(data, fields.miss)
 end

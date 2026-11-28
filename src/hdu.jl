@@ -89,6 +89,9 @@ const HDUTYPES = Type[]
 detectpriority(::Type{<:AbstractHDU}) = 0
 fromdata(::Type{<:AbstractHDU}, data) = false
 frommandatory(::Type{<:AbstractHDU}, mankeys) = false
+#  The warning of mandatory keywords that have the XTENSION of a type of HDU, but not the values that the type requires, so that they are read as the type
+#  of another HDU (a Conform HDU), or nothing
+misfit(::Type{<:AbstractHDU}, mankeys) = nothing
 
 function registerhdu!(type::Type{<:AbstractHDU})
 	index = findfirst(other -> detectpriority(other) < detectpriority(type), HDUTYPES)
@@ -468,7 +471,9 @@ since the HDU was read, which is an `ArgumentError` too. Read the data (`hdu.dat
   of a binary table and the characters of an ASCII table are the ASCII text characters (Sects. 7.2.5 and 7.3.3.1), and a string that has others,
   e.g., one that was read with a warning, is an error unless `check` is false, where its bytes are written as they are. A value that is not `missing` and
   is stored as the BLANK or the TNULLn, which is read as `missing` (Sects. 4.4.2.5 and 7.3.2), is an error too, unless `check` is false, where it is written
-  and is read as `missing`
+  and is read as `missing`. The stored values of 64-bit data that are scaled (BSCALE and BZERO, TSCALn and TZEROn, or PSCALn and PZEROn) are computed from
+  the physical values, which are rounded, so the HDU that is written from the data that were read may have other stored values in the last bits, and a warning says
+  so, once, unless `check` is false. Read the data with `scale = false` to write the stored values as they are
 - `checksum::Bool=false`: set the DATASUM and CHECKSUM keywords to the checksums of the data and of the HDU
   (Sect. 4.4.2.7 of the standard), which replace the keywords of the header, if it has them
 """
@@ -536,7 +541,10 @@ function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwd
 	check = get(kwds, :check, true)
 	mode = check ? (isnothing(lazysource(getfield(hdu, :data))) ? :eager : :raw) : nothing
 	task_local_storage(STRICTWRITE, mode) do
-		writehdu(io, hdu; checksum, kwds...)
+		#  the data that are scaled and may be inexact are warned about once (see `warninexact`)
+		task_local_storage(INEXACTWARNED, Ref(false)) do
+			writehdu(io, hdu; checksum, kwds...)
+		end
 	end
 end
 
@@ -679,6 +687,8 @@ function typeofhdu(mankeys::Dict{S, V}) where {S <: AbstractString, V <: ValueTy
 	end
 	for type in HDUTYPES
 		frommandatory(type, mankeys) && return type
+		message = misfit(type, mankeys)
+		isnothing(message) || @warn message
 	end
 	error("Unknown HDU")
 end
@@ -728,12 +738,32 @@ Read the `n` bytes of the data of an HDU. An error says that the file is shorter
 it has fewer bytes, instead of the data failing to match the shape of the array.
 """
 function readbytes(io::IO, n::Integer)
-	short(m) = ArgumentError("The data of the HDU is $n bytes, as its header says, but the file has " *
-		"only $m of them.")
-	n > unreadbytes(io) && throw(short(unreadbytes(io)))
+	n > unreadbytes(io) && throw(shortdata(n, unreadbytes(io)))
 	bytes = read(io, n)
-	length(bytes) < n && throw(short(length(bytes)))
+	length(bytes) < n && throw(shortdata(n, length(bytes)))
 	bytes
+end
+
+shortdata(n::Integer, m::Union{Integer, Nothing}) = ArgumentError("The data of the HDU is $n bytes, as its header says, but the file has " *
+	"only $(isnothing(m) ? "fewer" : m) of them.")
+
+"""
+	readarray(io, type, shape)
+
+Read the array of the values of `type` and the `shape` of the data of an HDU, which are in network (big-endian) byte order, into the array, and
+swap them in place, so that the array is the only copy of the data that is made (`readbytes` reads the bytes and the swap makes a second array). An error says
+that the file is shorter than the header says, as `readbytes` does.
+"""
+function readarray(io::IO, ::Type{T}, shape::Tuple{Vararg{Integer}}) where T
+	n = sizeof(T)*prod(shape)
+	n > unreadbytes(io) && throw(shortdata(n, unreadbytes(io)))
+	data = Array{T}(undef, shape)
+	try
+		read!(io, data)
+	catch e
+		e isa EOFError ? throw(shortdata(n, nothing)) : rethrow()
+	end
+	map!(ntoh, data, data)
 end
 
 function padblock(io::IO, format::DataFormat, pad::UInt8 = 0x00)

@@ -1272,6 +1272,7 @@ function storedcell(field::BinaryField, value; check::Bool = true, physical = no
     if !isnothing(physical) && !isnothing(field.scale)
         physical == (field.scale, field.zero) || throw(ArgumentError("The scale and the zero of the data of field $(field.name), " *
             "$(physical[1]) and $(physical[2]), are not the TSCAL and the TZERO of the header, $(field.scale) and $(field.zero)."))
+        warninexact(field.type, field.scale, field.zero; check)
         return invertscale(value, field.type, field.scale, field.zero)
     end
     storedasis(field) && return value isa AbstractArray && Missing <: eltype(value) ?
