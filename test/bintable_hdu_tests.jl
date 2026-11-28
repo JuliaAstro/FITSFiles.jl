@@ -1230,6 +1230,19 @@
         hdu = HDU(Bintable, (u = Union{UInt16, Missing}[5, missing],), Card{<:Any}[Card("TNULL1", -32768)])
         @test isequal(reread(hdu).data.u, Union{UInt16, Missing}[5, missing])
 
+        #  a value of a column that is not undefined is not TNULLn, which is read as missing, so the value would be lost, if the column has missing values
+        hdu = HDU(Bintable, (a = Union{Int16, Missing}[1, missing, 5],), Card{<:Any}[Card("TNULL1", 5)])
+        @test_throws ArgumentError("The value 5 is the undefined value (TNULL of field a 5), so it would be read as missing. Use missing for an " *
+            "undefined value, or check = false to write the value.") written(hdu)
+        lenient = read(IOBuffer(let io = IOBuffer(); write(io, hdu; check = false); take!(io) end), HDU)
+        @test isequal(lenient.data.a, Union{Int16, Missing}[1, missing, missing])
+        hdu = HDU(Bintable, (a = Union{UInt16, Missing}[1, missing, 0],), Card{<:Any}[Card("TNULL1", -32768), Card("TZERO1", 32768)])
+        @test_throws r"The value 0 is stored as -32768, which is the undefined value \(TNULL of field a -32768\)" written(hdu)
+        hdu = HDU(Bintable, (a = [Union{Int16, Missing}[1, missing], Union{Int16, Missing}[5, 6, 7]],), Card{<:Any}[Card("TNULL1", 5)])
+        @test_throws r"The value 5 is the undefined value \(TNULL of field a 5\)" written(hdu)
+        #  the values of a column that does not have missing values are the stored values
+        hdu = HDU(Bintable, (a = Int16[1, 5],), Card{<:Any}[Card("TNULL1", 5)])
+        @test isequal(reread(hdu).data.a, Union{Int16, Missing}[1, missing])
         #  the integers of 32 or 64 bits are exact if TSCAL is 1 and TZERO is 0, and the scaled values are at least a Float64
         for (type, value) in ((Int32, 2147483647), (Int64, 2^40 + 1))
             hdu = HDU(Bintable, (a = type[value, 3],))

@@ -1095,6 +1095,10 @@
         @test_throws ArgumentError("The array data of group 1: NaN cannot be written as integer data that does not " *
             "have a BLANK keyword.") written(noblank)
         @test_throws ArgumentError written(HDU(Random, (a = Int16[1, 2], data = Union{Int16, Missing}[1 missing 3; 4 5 6])))
+        #  a value of the array that is not undefined is not the stored value of BLANK, which is read as missing, so the value would be lost
+        collision = HDU(Random, (a = Int16[1, 2], data = Union{Int16, Missing}[1 missing 3; 4 5 -32768]), Card{<:Any}[Card("BLANK", -32768)])
+        @test_throws r"The value -32768 is the undefined value \(BLANK -32768\), so it would be read as missing" written(collision; check = true)
+        @test isequal(reading(written(collision)).data.data, Union{Int16, Missing}[1 missing 3; 4 5 missing])
         #  data that are created have BLANK if the header has it, and then the undefined values are BLANK
         madeblank = HDU(Random, (a = Int16[1, 2], data = Union{Int16, Missing}[1 missing 3; 4 5 6]),
             Card{<:Any}[Card("BLANK", -32768)])

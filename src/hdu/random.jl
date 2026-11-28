@@ -460,7 +460,7 @@ function mapdata(::Type{Random}, data::LazyArray)
 		decode(raw) = (v = setmissing(raw, field.miss); scale ? physical(v, field.type, field.scale, field.zero) : v)
 		physical1 = physicalfunction(field.type, field.scale, field.zero)
 		scaled1 = scale ? physical1 : identity
-		value = isnothing(field.miss) ? scaled1 : x -> x == field.miss ? missing : scaled1(x)
+		value = undefinedfunction(scaled1, field.type, field.miss)
 		probe = field.miss isa Integer && typemin(field.type) <= field.miss <= typemax(field.type) ? field.type[0, field.miss] :
 			zeros(field.type, 1)
 		MappedField(values, rows, G, decode, value, probe, data)

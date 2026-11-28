@@ -160,6 +160,7 @@ function Base.write(io::IO, ::Type{Bintable}, data::Union{AbstractArray, NamedTu
         heap = IOBuffer()
         #  The bytes of a row that no field has are written as zeros
         unused = zeros(UInt8, M - sum(length(field.slice) for field in fields; init = 0))
+        foreach(field -> checkcolumn(data, field, N; check = get(kwds, :check, true)), fields)
         for j=1:N
             for field in fields
                 cell = getcell(Bintable, data, field, j)
@@ -1021,8 +1022,7 @@ function mappedcolumn(bytes::Vector{UInt8}, field::BinaryField, format::DataForm
         complex = type <: Complex
         scaled1 = scale ? physicalfunction(type, field.scale, field.zero) : identity
         isnull(x) = !isnothing(field.null) && x == field.null
-        value = complex ? x -> undefinedcomplex(x) || isnull(x) ? missing : scaled1(x) :
-            isnothing(field.null) ? scaled1 : x -> isnull(x) ? missing : scaled1(x)
+        value = complex ? x -> undefinedcomplex(x) || isnull(x) ? missing : scaled1(x) : undefinedfunction(scaled1, type, field.null)
         function decode(raw)
             values = setmissing(raw, field.null)
             values = complex ? nullcomplexes(values) : values
@@ -1247,6 +1247,25 @@ end
 
 #  The stored values of the physical values of a cell: the values of the offsets of Table 19 have the offset, and the values that are
 #  not of the type of the field are inverted from the scale and the zero (Eq. 7), as the values of an array of an image are
+#  The values of the data of a field are the stored values, which are written as they are, if the field has no scale, or has the scale of 1 and the zero
+#  of 0 and does not have an offset of Table 11 (Sect. 7.3.2), or has no numbers
+storedasis(field::BinaryField) = isnothing(field.scale) || field.type <: Union{Bool, BitVector, AbstractString} ||
+    (field.scale == 1 && field.zero == 0 && !haskey(OFFSETTYPE, field.type))
+
+#  The name of TNULLn, which is the undefined value, for the message of a value that is not missing and is stored as TNULLn
+blankname(field::BinaryField) = "TNULL of field $(field.name)"
+
+#  The values of a column of the type of the field are the stored values, which are written as they are: a value that is TNULLn, which is the undefined value,
+#  is a value that was meant to be undefined unless the column has `missing`, which says that the values are not. A column that has a value that is missing, and a
+#  value that is TNULLn is an error, unless `check` is false. The values of another type are stored by their scale (see `storedcell`).
+function checkcolumn(data, field::BinaryField, N::Integer; check::Bool = true)
+    (check && field.null isa Integer && isnothing(field.pntr) && field.leng > 0) || return
+    cells = [flatten(getcell(Bintable, data, field, j)) for j = 1:N]
+    kind(cell) = cell isa AbstractArray ? nonmissingtype(eltype(cell)) : nonmissingtype(typeof(cell))
+    all(cell -> ismissing(cell) || kind(cell) == field.type, cells) && any(hasmissing, cells) || return
+    for cell in cells checkblank(cell, field.null, blankname(field); check) end
+end
+
 function storedcell(field::BinaryField, value; check::Bool = true, physical = nothing)
     #  The values of the data that are the physical values of floating-point stored values are inverted, if the data have the scale and the
     #  zero of the header
@@ -1255,9 +1274,9 @@ function storedcell(field::BinaryField, value; check::Bool = true, physical = no
             "$(physical[1]) and $(physical[2]), are not the TSCAL and the TZERO of the header, $(field.scale) and $(field.zero)."))
         return invertscale(value, field.type, field.scale, field.zero)
     end
-    (isnothing(field.scale) || field.type <: Union{Bool, BitVector, AbstractString} ||
-        (field.scale == 1 && field.zero == 0 && !haskey(OFFSETTYPE, field.type))) && return value
-    stored(values) = storedvalues(values, field.type, field.scale, field.zero, field.null; check)
+    storedasis(field) && return value isa AbstractArray && Missing <: eltype(value) ?
+        checkblank(value, field.null, blankname(field); check) : value
+    stored(values) = storedvalues(values, field.type, field.scale, field.zero, field.null; check, blank = blankname(field))
     value isa AbstractArray ? stored(value) : only(stored([value]))
 end
 

@@ -256,6 +256,15 @@
             one = FITSFiles.physicalfunction(type, scale, zero)
             @test isequal(array, one.(raw)) && eltype(array) === eltype(one.(raw)) && isequal([one(x) for x in raw], array)
         end
+        #  the types of the function of a value are known when a value is read, which is a value of a type that the function was made with, so that a value
+        #  is read without a call of the type, which takes 400 times as long, for each of the offsets, the scales, and the undefined value
+        for (type, scale, zero) in ((Int16, 1, 32768), (UInt8, 1, -128), (Int16, 0.5f0, 2.0f0), (Int32, 2.0, 1.0), (Float32, 3.0f0, 1.0f0), (Int64, 1, 0))
+            one = FITSFiles.physicalfunction(type, scale, zero)
+            @test (@inferred one(type(3))) isa Number
+            blank = FITSFiles.undefinedfunction(one, type, 4)
+            @test only(Base.return_types(blank, (type,))) <: Union{Number, Missing} && ismissing(blank(type(4)))
+        end
+        @test FITSFiles.undefinedfunction(identity, Int16, 99999) === identity && FITSFiles.undefinedfunction(identity, Int16, nothing) === identity
         #  and the value of the mapped array, which is read one at a time, is the value of the array that is read, with and without a BLANK
         data = Int16[1 -1 3; -1 5 6]
         for cards in (Card{<:Any}[], Card{<:Any}[Card("BLANK", -1)], Card{<:Any}[Card("BSCALE", 0.5), Card("BZERO", 1.0)],

@@ -229,7 +229,7 @@ function mapdata(::Type{Image}, data::LazyArray)
 	#  The value that is indexed has the same type and value as the value of the array that is read
 	physical1 = physicalfunction(fields.type, fields.scale, fields.zero)
 	scaled1 = scale ? physical1 : identity
-	value = isnothing(fields.miss) ? scaled1 : x -> x == fields.miss ? missing : scaled1(x)
+	value = undefinedfunction(scaled1, fields.type, fields.miss)
 	mapped = MappedArray(mappedvalues(data), data.format.shape, decode; probe, value, source = data)
 	scale && physicalfloat(fields) ? ScaledArray(mapped, fields.scale, fields.zero) : mapped
 end

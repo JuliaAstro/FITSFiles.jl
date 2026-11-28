@@ -721,6 +721,12 @@
         hdu.data[2] = NaN32
         @test_throws ArgumentError("NaN cannot be written as integer data that does not have a BLANK keyword.") written(hdu)
 
+        #  a value that is not undefined is not the stored value of BLANK, which is read as missing, so the value would be lost (Sect. 4.4.2.5)
+        hdu = HDU(Primary, Union{Int16, Missing}[1, missing, 5], Card{<:Any}[Card("BLANK", 5)])
+        @test_throws ArgumentError("The value 5 is the undefined value (BLANK 5), so it would be read as missing. Use missing for an undefined " *
+            "value, or check = false to write the value.") written(hdu; check = true)
+        @test isequal(scaledreading(written(hdu; check = false)).data, Union{Int16, Missing}[1, missing, missing])
+
         #  a value that does not have a stored value is an error
         hdu = scaledreading(withcards(kw("BSCALE", 2.5), kw("BZERO", 10)))
         hdu.data[2] = 1.0f9

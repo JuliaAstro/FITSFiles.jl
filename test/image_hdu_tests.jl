@@ -583,6 +583,23 @@
         @test_throws r"The value 1.0e9 is not in the range of the Int16 data" written(hdu)
         @test_throws ArgumentError("The values cannot be written as stored values, since BSCALE is 0.") written(
             reading(filebytes(header(16, 3, kw("BSCALE", 0)), stored)))
+        #  a value that is not undefined is not the stored value of BLANK, which is read as missing, so the value would be lost (Sect. 4.4.2.5)
+        blank = Card{<:Any}[Card("BLANK", 0)]
+        hdu = HDU(Image, Union{UInt8, Missing}[1, missing, 0], blank)
+        @test_throws ArgumentError("The value 0 is the undefined value (BLANK 0), so it would be read as missing. Use missing for an undefined " *
+            "value, or check = false to write the value.") written(hdu; check = true)
+        @test isequal(reading(written(hdu; check = false)).data, Union{UInt8, Missing}[1, missing, missing])
+        #  whether the value is stored with an offset, or is scaled
+        @test_throws ArgumentError("The value -128 is stored as 0, which is the undefined value (BLANK 0), so it would be read as missing. Use " *
+            "missing for an undefined value, or check = false to write the value.") written(HDU(Image, Int8[1, -128], blank); check = true)
+        @test_throws r"The value 0 is stored as -32768, which is the undefined value \(BLANK -32768\)" written(
+            HDU(Image, UInt16[1 0], Card{<:Any}[Card("BLANK", -32768)]); check = true)
+        hdu = reading(filebytes(header(16, 3, kw("BSCALE", 2.5), kw("BLANK", -32768)), bytesof(Int16[-5, 6, 300])))
+        hdu.data[2] = -81920
+        @test_throws r"The value -81920.0 is stored as -32768, which is the undefined value \(BLANK -32768\)" written(hdu; check = true)
+        #  but the undefined values are missing, and the values of data that do not have missing are the stored values
+        @test written(HDU(Image, Union{UInt8, Missing}[1, missing, 5], blank); check = true) == written(HDU(Image, Union{UInt8, Missing}[1, missing, 5], blank))
+        @test isequal(reading(written(HDU(Image, Int16[1, -32768], Card{<:Any}[Card("BLANK", -32768)]); check = true)).data, Union{Int16, Missing}[1, missing])
         #  an HDU that is created from data has the type of the data, and is not changed
         for data in (Int16[1 2; 3 4], Float32[1.5 2.5; -1 7], UInt16[0 40000; 5 65535], UInt8[1 2; 3 4], Float64[1 2; 3 4])
             @test @test_logs(reading(written(HDU(Image, data)))).data == data
