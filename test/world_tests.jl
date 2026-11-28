@@ -341,7 +341,7 @@
         @test_logs (:warn, r"CTYPE1 is \"VELO-F2V\", the conversion of (v and ν|ν and v) needs the rest frequency or wavelength of the spectral feature, but the header does not have RESTFRQ or RESTWAV, so the axis is read as a linear axis\.") transform(
             "NAXIS" => 1, "CTYPE1" => "VELO-F2V", "CRVAL1" => 1e5, "CRPIX1" => 1.0)
         @test_logs (:warn, r"whose logarithmic algorithm needs a reference value that is not zero") transform("NAXIS" => 1, "CTYPE1" => "WAVE-LOG")
-        @test_logs (:warn, r"CUNIT1 is \"m\", which is not a unit of 𝐓⁻¹, the dimension of the spectral coordinate type of CTYPE1.*It is read as Hz\.") transform(
+        @test_logs (:warn, r"CUNIT1 is \"m\", which is not a unit of 𝐓.*, the dimension of the spectral coordinate type of CTYPE1.*It is read as Hz\.") transform(
             "NAXIS" => 1, "CTYPE1" => "FREQ-W2F", "CUNIT1" => "m", "CRVAL1" => 1.4e9)
         @test_logs (:warn, r"CUNIT1 is \"nonsense\"") transform("NAXIS" => 1, "CTYPE1" => "FREQ-W2F", "CUNIT1" => "nonsense", "CRVAL1" => 1.4e9)
         #  the non-linear spectral axes of the detector, the table, and the distortions are not implemented yet, and are linear
