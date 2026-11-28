@@ -35,8 +35,9 @@ coordinates by the algorithm code of CTYPEia, e.g., `RA---TAN` and `DEC--TAN`, a
 (Sect. 8.3). The projections are those of Table 23 of the standard; a pair of axes whose types have no algorithm code is linear. A spectral axis (Sect. 8.4, Table 25) that
 has an algorithm code of Table 26 is the chain of Greisen et al. (2006, Sect. 3.4.2): the axis is linearly sampled in the variable of the first letter of the code, and
 the coordinate is converted from it, with the rest frequency or wavelength (RESTFRQ or RESTWAV), where CRVAL, CDELT, and the matrix are in the units of CUNIT, and the
-logarithmic axis, `-LOG`, is S_r exp(w/S_r). An axis that has another non-linear algorithm, e.g., the detector algorithms `-GRI` and `-GRA`, and the table lookup `-TAB`, is
-not implemented yet, and is read as a linear axis, with a warning.
+logarithmic axis, `-LOG`, is S_r exp(w/S_r). The axis of a grating, prism, or grism, `-GRI` for the vacuum wavelength and `-GRA` for the air wavelength, has the grism
+parameters PVi_m (Sect. 5 of Paper III, Table 6). An axis that has another non-linear algorithm, e.g., the table lookup `-TAB`, is not implemented yet, and is read as a
+linear axis, with a warning.
 
 The fields are the keywords:
 
