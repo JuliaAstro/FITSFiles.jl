@@ -1,9 +1,10 @@
 @testset "WCS keywords" begin
+    wcskeywords = FITSFiles.wcskeywords
 
     #  the cards of the keywords and the values
     cards(pairs...) = Card{<:Any}[Card(key, value) for (key, value) in pairs]
-    keywords(pairs...; version = ' ') = WCSKeywords(cards(pairs...), version)
-    warned(regex, pairs...; version = ' ') = @test_logs (:warn, regex) match_mode = :any WCSKeywords(cards(pairs...), version)
+    keywords(pairs...; version = ' ') = wcskeywords(cards(pairs...), version)
+    warned(regex, pairs...; version = ' ') = @test_logs (:warn, regex) match_mode = :any wcskeywords(cards(pairs...), version)
 
     @testset "defaults" begin
         #  a header that has no WCS keyword has the default values of Sect. 8 for the axes of the array
@@ -18,12 +19,11 @@
         @test isnothing(w.restfrq) && isnothing(w.restwav) && isnothing(w.specsys) && w.ssysobs == "TOPOCENT" && isnothing(w.ssyssrc)
         @test isnothing(w.velosys) && isnothing(w.zsource) && w.velangl == 90.0 && isnothing(w.obsgeo)
         @test isnothing(w.mjdobs) && isnothing(w.dateobs) && isnothing(w.mjdavg) && isnothing(w.dateavg)
-        @test sprint(show, w) == "WCSKeywords(version ' ', 3 axes: \"\", \"\", \"\")"
         #  and a header that has no NAXIS has no axes
         @test keywords().naxes == 0
         #  the version is a blank or a letter
         for version in ('a', '1', '?')
-            @test_throws ArgumentError("The version of a WCS is a blank, for the primary description, or a letter from A to Z, but it is $(repr(version)) (Sect. 8.2.1).") WCSKeywords(cards(), version)
+            @test_throws ArgumentError("The version of a WCS is a blank, for the primary description, or a letter from A to Z, but it is $(repr(version)) (Sect. 8.2.1).") wcskeywords(cards(), version)
         end
     end
 
@@ -34,15 +34,15 @@
         hdu = @test_logs HDU(Image, ones(Int16, 3, 3), cards(pairs...))
         @test wcsversions(hdu) == [' ', 'A', 'B']
         @test wcsversions(cards(pairs...)) == [' ', 'A', 'B']
-        w = WCSKeywords(hdu)
+        w = wcskeywords(hdu)
         @test w.ctype == ["RA---TAN", "DEC--TAN"] && w.crpix == [256.0, 257.0] && w.cdelt == [Float64(-0.003f0), 0.003] && w.crval == [45.83, 63.57]
         @test w.cunit == ["deg", "deg"] && w.name == "Equatorial" && w.lonpole == 180.0 && w.naxes == 2
         @test isnothing(w.cd) && linearmatrix(w) == [Float64(-0.003f0) 0; 0 0.003]
-        a = WCSKeywords(hdu, 'A')
+        a = wcskeywords(hdu, 'A')
         @test a.version == 'A' && a.ctype == ["GLON-CAR", "GLAT-CAR"] && a.name == "Galactic" && a.crval == [0.0, 0.0] && isnothing(a.lonpole)
         #  the CDi_ja form has the elements that the header does not have as zeros, and does not use CDELT
         @test a.cd == [1.0 0.0; 0.5 2.0] && linearmatrix(a) == [1.0 0.0; 0.5 2.0] && linearmatrix(a) !== a.cd
-        @test WCSKeywords(hdu, 'B').crval == [1.0, 0.0]
+        @test wcskeywords(hdu, 'B').crval == [1.0, 0.0]
         #  a header that has an alternative description without the primary description is a warning, and an error to write
         alone = @test_logs (:warn, r"alternative description must not be specified unless the primary") HDU(Image, ones(Int16, 3, 3), cards("CTYPE1A" => "FREQ", "CRVAL1B" => 1.0))
         @test wcsversions(alone) == ['A', 'B']
@@ -206,10 +206,10 @@
             io = IOBuffer()
             @test_logs (:warn, r"CDELT1 must not be zero") match_mode = :any write(io, hdu; check = false)
             again = @test_logs (:warn, r"CDELT1 must not be zero") match_mode = :any read(IOBuffer(take!(io)), HDU)
-            @test (@test_logs (:warn, r"CDELT1 must not be zero") WCSKeywords(again)).cdelt[1] == 0.0
+            @test (@test_logs (:warn, r"CDELT1 must not be zero") wcskeywords(again)).cdelt[1] == 0.0
             #  a header that is standard is read and written as it is
             hdu = @test_logs HDU(type, data, cards("CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", "CDELT1" => -1.0, "CDELT2" => 1.0))
-            @test hdu isa HDU{type} && wcsversions(hdu) == [' '] && WCSKeywords(hdu).ctype == ["RA---TAN", "DEC--TAN"]
+            @test hdu isa HDU{type} && wcsversions(hdu) == [' '] && wcskeywords(hdu).ctype == ["RA---TAN", "DEC--TAN"]
             @test read(IOBuffer(let io = IOBuffer(); write(io, hdu); take!(io) end), HDU) isa HDU{type}
         end
     end

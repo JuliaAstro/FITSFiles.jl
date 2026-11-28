@@ -1,6 +1,6 @@
 ####    The transformation of the pixel coordinates to the world coordinates of the WCS keywords (Sect. 8 of the standard)
 
-#  The transformation is made by WorldCoordinates, which does not know the keywords of FITS: the keywords of a WCS (see `WCSKeywords`) give the
+#  The transformation is made by WorldCoordinates, which does not know the keywords of FITS: the keywords of a WCS give the
 #  parameters of its transforms, which are composed here. A pixel coordinate is the FITS pixel coordinate, where the first pixel of an axis is 1.0 and the
 #  index of the array (Sect. 8.1).
 
@@ -12,14 +12,21 @@ const WCSLONGITUDE = r"^(RA--|[A-Z]LON|[A-Z]{2}LN)$"
 const WCSLATITUDE = r"^(DEC-|[A-Z]LAT|[A-Z]{2}LT)$"
 
 """
-    WCS(keywords::WCSKeywords)
+    WCS(hdu::HDU, version = ' ')
+    WCS(cards, version = ' ')
 
-The transformation of the pixel coordinates of an array to its world coordinates, which the keywords of a world-coordinate system (WCS) of the header of an
-HDU describe (Sect. 8 of the standard), and its inverse. A `WCS` is called with the vector of the pixel coordinates, one for each axis of the WCS, and
-returns the vector of the world coordinates, e.g., `wcs(hdu)([10.0, 20.0])` for an image with two axes; the first pixel of an axis has the pixel coordinate 1.0, as the
-first index of an array does. `inverse(wcs)` is the transformation of the world coordinates to the pixel coordinates.
+The world-coordinate system (WCS) of an HDU, or of a vector of cards, which has the keywords of one version of the description with the default values of the
+standard (Sect. 8), and the transformation of the pixel coordinates of an array to its world coordinates, and its inverse. It does not need the cards after it is
+made. The `version` is the version code of the description: a blank for the primary description, and a letter from `'A'` to `'Z'` for an alternative
+description (Sect. 8.2.1). [`wcsversions`](@ref) gives the versions that a header has, and `hdu.wcs` has the `WCS` of each of them, which are made when the HDU is made (`hdu.wcs.default` is the primary description, and `hdu.wcs.A` to `hdu.wcs.Z` are the alternative descriptions).
 
-[`wcs`](@ref) makes it from the header of an HDU. The keywords are those of [`WCSKeywords`](@ref), which are checked as they are there.
+A `WCS` is called with the vector of the pixel coordinates, one for each axis of the WCS, and returns the vector of the world coordinates, e.g.,
+`hdu.wcs.default([10.0, 20.0])` for an image with two axes; the first pixel of an axis has the pixel coordinate 1.0, as the first index of an array does.
+`inverse(wcs)` is the transformation of the world coordinates to the pixel coordinates.
+
+A header is always read: a value that is not of its type, e.g., a CRPIX that is a string, is a warning, and the keyword has its default value, and a
+value that does not satisfy the standard, e.g., a CDELT of 0, is a warning, and is read as it is. A WCS that is written is checked in the same way
+(`check = false` to `write` writes it as it is).
 
 The transformation is the linear transformation of the pixel coordinates to the intermediate world coordinates (CRPIX, CDELT, and the PC or CD matrix, or
 CROTA of old headers, Eqs. 9 to 11), and then the world coordinates, which are the intermediate world coordinates and the reference value (CRVAL) of
@@ -28,20 +35,82 @@ coordinates by the algorithm code of CTYPEia, e.g., `RA---TAN` and `DEC--TAN`, a
 (Sect. 8.3). The projections are those of Table 23 of the standard; a pair of axes whose types have no algorithm code is linear. An axis that has a non-linear
 algorithm that is not a celestial projection, e.g., `FREQ-F2W`, is not implemented yet, and is read as a linear axis, with a warning.
 
-The fields are the `keywords` and the `forward` and `backward` transformations.
+The fields are the keywords:
+
+- `version`, `name` (WCSNAMEa, default `""`), and `naxes`, the number of axes of the WCS (WCSAXESa, default NAXIS or the largest index of the
+  keywords, which is more than the number of axes of the array when the WCS has more)
+- `ctype`, `cunit`, and `cname`, the strings of each axis (`""` if there is none), `crpix`, the reference pixel of each pixel axis (default 0.0), `crval`,
+  the world coordinate of the reference point of each axis (default 0.0), `cdelt`, the increment of each axis (default 1.0), `crder` and `csyer`, the
+  random and systematic errors of each axis (default 0.0), and `crota`, the rotation of each axis (default 0.0), which is deprecated and is read for the
+  primary description only
+- `pc`, the linear-transformation matrix of the pixel axes to the intermediate-coordinate axes (default the identity), and `cd`, the matrix that has the
+  scale, which is `nothing` if the header does not have a CDi_ja keyword, and has zeros for the elements that it does not have if it does; the
+  header is in the CDi_ja form if there is one and in the PCi_ja form otherwise (see [`linearmatrix`](@ref))
+- `pv` and `ps`, the numeric and string parameters of the axes, whose keys are the tuples of the axis and the number of the parameter
+- `lonpole` and `latpole`, which are `nothing` if the header does not have them, since their default values depend on the projection, `radesys`, which
+  is ICRS if the header has neither a RADESYS nor an EQUINOX, and FK4 or FK5 for an EQUINOX before or after 1984, and `equinox`, which is 1950.0 for FK4 and
+  FK4-NO-E, and 2000.0 for FK5, if it is not given, and `nothing` for the other systems
+- `restfrq` and `restwav`, `specsys`, `ssysobs` (default `"TOPOCENT"`), `ssyssrc`, `velosys`, `zsource`, and `velangl` (default 90.0) of a spectral
+  axis (Sect. 8.4), and `obsgeo`, the position of the observation, `mjdobs` and `dateobs`, and `mjdavg` and `dateavg`, which are `nothing` if they
+  are not given, except for `mjdobs`, which is that of `dateobs` if the header has a DATE-OBS only (Sect. 8.3)
+- `forward` and `backward`, the transformations of the pixel to the world coordinates, and of the world to the pixel coordinates
+
+A keyword that is deprecated, i.e., CROTAi, EPOCH, RADECSYS, and RESTFREQ, is read for the primary description, with a warning, since a new FITS file
+should not have it. A keyword that has an axis whose number is more than WCSAXESa is not used.
 """
 struct WCS{F, B}
-    keywords::WCSKeywords
+    version::Char
+    name::String
+    naxes::Int
+    ctype::Vector{String}
+    cunit::Vector{String}
+    cname::Vector{String}
+    crpix::Vector{Float64}
+    crval::Vector{Float64}
+    cdelt::Vector{Float64}
+    crder::Vector{Float64}
+    csyer::Vector{Float64}
+    crota::Vector{Float64}
+    pc::Matrix{Float64}
+    cd::Union{Matrix{Float64}, Nothing}
+    pv::Dict{Tuple{Int, Int}, Float64}
+    ps::Dict{Tuple{Int, Int}, String}
+    lonpole::Union{Float64, Nothing}
+    latpole::Union{Float64, Nothing}
+    radesys::String
+    equinox::Union{Float64, Nothing}
+    restfrq::Union{Float64, Nothing}
+    restwav::Union{Float64, Nothing}
+    specsys::Union{String, Nothing}
+    ssysobs::String
+    ssyssrc::Union{String, Nothing}
+    velosys::Union{Float64, Nothing}
+    zsource::Union{Float64, Nothing}
+    velangl::Float64
+    obsgeo::Union{NTuple{3, Float64}, Nothing}
+    mjdobs::Union{Float64, Nothing}
+    dateobs::Union{String, Nothing}
+    mjdavg::Union{Float64, Nothing}
+    dateavg::Union{String, Nothing}
     forward::F
     backward::B
 end
 
+"""
+    linearmatrix(wcs::WCS)
+
+The matrix of the linear transformation of the pixel coordinates `p` to the intermediate world coordinates `x`, which is `x = M (p - r)` for the
+reference pixel `r` (`crpix`) (Eqs. 9 to 11 of the standard): the `cd` matrix, which has the scale, if the keywords are in the CDi_ja form, and the product of
+`cdelt` and the `pc` matrix, `M[i, j] = cdelt[i] pc[i, j]`, if they are in the PCi_ja form.
+"""
+linearmatrix(wcs::Union{WCS, NamedTuple}) = isnothing(wcs.cd) ? wcs.cdelt .* wcs.pc : copy(wcs.cd)
+
 (wcs::WCS)(pixel::AbstractVector{<:Real}) = wcs.forward(pixel)
 
 #  The inverse of a `WCS` is the transformation of the world coordinates to the pixel coordinates, and the inverse of that is the `WCS`
-WC.inverse(wcs::WCS) = WCS(wcs.keywords, wcs.backward, wcs.forward)
+WC.inverse(wcs::WCS) = WCS((getfield(wcs, i) for i in 1:fieldcount(WCS) - 2)..., wcs.backward, wcs.forward)
 
-Base.show(io::IO, wcs::WCS) = print(io, "WCS(", wcs.keywords, ")")
+Base.show(io::IO, wcs::WCS) = print(io, "WCS(version ", repr(wcs.version), ", ", wcs.naxes, " axes: ", join(repr.(wcs.ctype), ", "), ")")
 
 #  The coordinate type and the algorithm code of CTYPEia, which has the code in characters 6 to 8 if the fifth is a hyphen (Sect. 8.2), or an empty code
 function splitctype(ctype::AbstractString)
@@ -51,7 +120,7 @@ end
 
 #  The axes of the celestial system and their algorithm code, which are the longitude and latitude axes with the same algorithm code, or `nothing` (Sect. 8.3). An
 #  axis that has only one of them, or different codes, is linear, with a warning.
-function celestialaxes(keywords::WCSKeywords)
+function celestialaxes(keywords)
     types = splitctype.(keywords.ctype)
     longitude = findall(t -> occursin(WCSLONGITUDE, t[1]) && !isempty(t[2]), types)
     latitude = findall(t -> occursin(WCSLATITUDE, t[1]) && !isempty(t[2]), types)
@@ -103,7 +172,15 @@ const WCSPROJECTIONS = Dict{String, Function}(
 const WCSZENITHAL = ("AZP", "SZP", "TAN", "STG", "SIN", "ARC", "ZPN", "ZEA", "AIR", "XPH")
 const WCSCONIC = ("COP", "COE", "COD", "COO")
 
-function WCS(keywords::WCSKeywords)
+WCS(hdu::HDU, version::Char = ' ') = WCS(getfield(hdu, :cards), version)
+function WCS(cards::Cards, version::Char = ' ')
+    keywords = wcskeywords(cards, version)
+    forward, backward = transforms(keywords)
+    WCS(values(keywords)..., forward, backward)
+end
+
+#  The transformation of the pixel coordinates to the world coordinates of the keywords, and its inverse
+function transforms(keywords)
     naxes = keywords.naxes
     naxes > 0 || throw(ArgumentError("The WCS of version $(repr(keywords.version)) has no axes."))
     celestial = celestialaxes(keywords)
@@ -129,12 +206,12 @@ function WCS(keywords::WCSKeywords)
     if !isnothing(celestial)
         forward = WC.onaxes(WC.inverse(celestialtransform(keywords, celestial...)), celestial[1:2], (:x, :y)) ∘ forward
     end
-    WCS(keywords, forward, WC.inverse(forward))
+    forward, WC.inverse(forward)
 end
 
 #  The matrix of the pixel to intermediate world coordinates with the rotation of the old headers, CROTAi of the latitude axis, which the standard translates
 #  as Eq. 187 of Calabretta & Greisen (2002), with λ = CDELT2/CDELT1, if the header has no PC or CD keywords
-function pixelmatrix(keywords::WCSKeywords, celestial)
+function pixelmatrix(keywords, celestial)
     matrix = copy(keywords.pc)
     longitude, latitude = isnothing(celestial) ? (1, 2) : celestial[1:2]
     latitude <= keywords.naxes && longitude <= keywords.naxes || return matrix
@@ -152,7 +229,7 @@ end
 #  Calabretta & Greisen 2002, Sects. 2.2 to 2.5): the native longitude and latitude, PVi_1 and PVi_2 of the longitude axis, have the defaults of Table 23, the
 #  native longitude of the celestial pole is LONPOLEa, or PVi_3 of the longitude axis, and has the default of Sect. 8.3, and the native latitude, LATPOLEa, or PVi_4,
 #  chooses between two solutions.
-function celestialtransform(keywords::WCSKeywords, longitude::Integer, latitude::Integer, code::AbstractString)
+function celestialtransform(keywords, longitude::Integer, latitude::Integer, code::AbstractString)
     haskey(WCSPROJECTIONS, code) || throw(ArgumentError("The algorithm code $code of CTYPE$longitude, $(repr(keywords.ctype[longitude])), is not a celestial " *
         "projection of Table 23 of the standard."))
     #  The parameters of the projection are those of the latitude axis
@@ -176,11 +253,194 @@ function celestialtransform(keywords::WCSKeywords, longitude::Integer, latitude:
     WC.affine(origin) ∘ WC.project(projection) ∘ WC.rotate(WC.Spherical(ϕ0, θ0, α0, δ0, ϕp, δp, αp, δp))
 end
 
-"""
-    wcs(hdu::HDU, version = ' ')
+#  The key of the version of a WCS in `hdu.wcs`: `default` for the primary description, and the letter for an alternative description
+wcskey(version::Char) = version == ' ' ? :default : Symbol(version)
 
-The [`WCS`](@ref), which is the transformation of the pixel coordinates to the world coordinates, of the version of the world-coordinate system of the header of an
-HDU, or `nothing` if the header does not have the version (see [`wcsversions`](@ref)). The primary description has a blank version, and an alternative description
-has a letter from `'A'` to `'Z'` (Sect. 8.2.1 of the standard).
+#  The WCSs that the keyword `wcs` of an HDU gives, which is a `WCS`, or a `NamedTuple`, a tuple, or a vector of them
+function givenwcs(wcs)
+    list = isnothing(wcs) ? () : wcs isa WCS ? (wcs,) : wcs isa NamedTuple ? values(wcs) : wcs
+    (list isa Union{Tuple, AbstractVector} && all(w -> w isa WCS, list)) || throw(ArgumentError(
+        "The keyword wcs is a WCS, or a NamedTuple, a tuple, or a vector of WCSs, but it is $(repr(wcs))."))
+    allunique(w.version for w in list) || throw(ArgumentError("The keyword wcs has more than one WCS of the same version."))
+    list
+end
+
+#  The WCSs of an HDU, which it has when it is made: the WCSs that are given, and those of the other versions of the header, which has been read, and whose problems
+#  have been warned about by `verify!`, so the warnings of the keywords are not repeated. A WCS of a header that cannot be made, e.g., a projection that has no
+#  parameter, is a warning and is not used, since an HDU is always read.
+function makewcs(cards::Cards, given = ())
+    made = Pair{Char, WCS}[w.version => w for w in given]
+    for version in wcsversions(cards)
+        any(w -> w.version == version, given) && continue
+        try
+            keywords = Logging.with_logger(Logging.NullLogger()) do
+                wcskeywords(cards, version)
+            end
+            forward, backward = transforms(keywords)
+            push!(made, version => WCS(values(keywords)..., forward, backward))
+        catch e
+            e isa InterruptException && rethrow()
+            message = e isa ArgumentError ? e.msg : sprint(showerror, e)
+            @warn "The WCS of version $(repr(version)) cannot be made: $message$(endswith(message, '.') ? "" : ".") It is not used."
+        end
+    end
+    sort!(made; by = first)
+    (; (wcskey(version) => wcs for (version, wcs) in made)...)
+end
+
 """
-wcs(hdu::HDU, version::Char = ' ') = version in wcsversions(hdu) ? WCS(WCSKeywords(hdu, version)) : nothing
+    WCS(; version = ' ', <keywords>)
+
+A world-coordinate system (WCS) that is made from its keywords, which have the default values of the standard (Sect. 8), instead of from a header. It is given to an HDU
+with the keyword `wcs` of [`HDU`](@ref), and its cards are made when the HDU is written (see [`wcscards`](@ref)).
+
+The keywords are the fields of [`WCS`](@ref): `name`, `naxes`, `ctype`, `cunit`, `cname`, `crpix`, `crval`, `cdelt`, `crder`, `csyer`, `pc`, `cd`, `pv`, `ps`, `lonpole`,
+`latpole`, `radesys`, `equinox`, `restfrq`, `restwav`, `specsys`, `ssysobs`, `ssyssrc`, `velosys`, `zsource`, `velangl`, `obsgeo`, `mjdobs`, `dateobs`, `mjdavg`, and
+`dateavg`. The vectors have an element for each axis, and the number of axes, `naxes`, is the length of the longest one, if it is not given. `pv` and `ps` are dictionaries,
+or vectors of pairs, whose keys are the tuples of the axis and of the number of the parameter, e.g., `pv = [(2, 1) => 45.0]` for PV2_1. The deprecated `crota` is not a keyword.
+
+```julia
+WCS(ctype = ["RA---TAN", "DEC--TAN"], crpix = [256.0, 257.0], cdelt = [-0.003, 0.003], crval = [45.83, 63.57], lonpole = 180.0)
+```
+"""
+function WCS(; version::Char = ' ', naxes = nothing, name = "", ctype = nothing, cunit = nothing, cname = nothing, crpix = nothing, crval = nothing, cdelt = nothing,
+    crder = nothing, csyer = nothing, pc = nothing, cd = nothing, pv = Pair{Tuple{Int, Int}, Float64}[], ps = Pair{Tuple{Int, Int}, String}[],
+    lonpole = nothing, latpole = nothing, radesys = nothing, equinox = nothing, restfrq = nothing, restwav = nothing, specsys = nothing, ssysobs = "TOPOCENT",
+    ssyssrc = nothing, velosys = nothing, zsource = nothing, velangl = 90.0, obsgeo = nothing, mjdobs = nothing, dateobs = nothing, mjdavg = nothing, dateavg = nothing)
+    (version == ' ' || 'A' <= version <= 'Z') || throw(ArgumentError(
+        "The version of a WCS is a blank, for the primary description, or a letter from A to Z, but it is $(repr(version)) (Sect. 8.2.1)."))
+    vectors = (ctype = ctype, cunit = cunit, cname = cname, crpix = crpix, crval = crval, cdelt = cdelt, crder = crder, csyer = csyer)
+    matrices = (pc = pc, cd = cd)
+    given = Int[length(v) for v in values(vectors) if !isnothing(v)]
+    append!(given, Int[size(m, 1) for m in values(matrices) if !isnothing(m)])
+    n = isnothing(naxes) ? maximum(given; init = 0) : Int(naxes)
+    n > 0 || throw(ArgumentError("The WCS has no axes: give the number of axes, naxes, or a keyword of the axes."))
+    function peraxis(key, value, default, T)
+        isnothing(value) && return fill(default, n)
+        length(value) == n || throw(ArgumentError("The keyword $key of the WCS has $(length(value)) elements, but it has $n axes."))
+        T[value...]
+    end
+    function matrix(key, value, default)
+        isnothing(value) && return default
+        size(value) == (n, n) || throw(ArgumentError("The keyword $key of the WCS has the size $(size(value)), but it has $n axes."))
+        Matrix{Float64}(value)
+    end
+    #  The reference frame is FK4 before 1984, FK5 after it, and ICRS if the equinox is not given, and the equinox is 1950.0 for FK4 and FK4-NO-E, and 2000.0 for FK5
+    #  (Sect. 8.3), and the MJD-OBS is that of DATE-OBS if it is not given
+    isnothing(radesys) && (radesys = isnothing(equinox) ? "ICRS" : equinox < 1984 ? "FK4" : "FK5")
+    isnothing(equinox) && (equinox = radesys in ("FK4", "FK4-NO-E") ? 1950.0 : radesys == "FK5" ? 2000.0 : nothing)
+    isnothing(mjdobs) && !isnothing(dateobs) && (mjdobs = datetomjd(dateobs))
+    optional(T, value) = isnothing(value) ? nothing : convert(T, value)
+    keywords = (; version, name = String(name), naxes = n,
+        ctype = peraxis(:ctype, ctype, "", String), cunit = peraxis(:cunit, cunit, "", String), cname = peraxis(:cname, cname, "", String),
+        crpix = peraxis(:crpix, crpix, 0.0, Float64), crval = peraxis(:crval, crval, 0.0, Float64), cdelt = peraxis(:cdelt, cdelt, 1.0, Float64),
+        crder = peraxis(:crder, crder, 0.0, Float64), csyer = peraxis(:csyer, csyer, 0.0, Float64), crota = zeros(n),
+        pc = matrix(:pc, pc, Matrix{Float64}(I, n, n)), cd = isnothing(cd) ? nothing : matrix(:cd, cd, nothing),
+        pv = Dict{Tuple{Int, Int}, Float64}(pv), ps = Dict{Tuple{Int, Int}, String}(ps),
+        lonpole = optional(Float64, lonpole), latpole = optional(Float64, latpole), radesys = String(radesys), equinox = optional(Float64, equinox),
+        restfrq = optional(Float64, restfrq), restwav = optional(Float64, restwav), specsys = optional(String, specsys), ssysobs = String(ssysobs),
+        ssyssrc = optional(String, ssyssrc), velosys = optional(Float64, velosys), zsource = optional(Float64, zsource), velangl = Float64(velangl),
+        obsgeo = isnothing(obsgeo) ? nothing : NTuple{3, Float64}(obsgeo), mjdobs = optional(Float64, mjdobs), dateobs = optional(String, dateobs),
+        mjdavg = optional(Float64, mjdavg), dateavg = optional(String, dateavg))
+    forward, backward = transforms(keywords)
+    WCS(values(keywords)..., forward, backward)
+end
+
+#  The keywords of a WCS, which are its fields but the transformations
+keywordsof(wcs::WCS) = ntuple(i -> getfield(wcs, i), fieldcount(WCS) - 2)
+
+"""
+    wcscards(wcs::WCS)
+
+The cards of the keywords of a [`WCS`](@ref), which an HDU writes when the HDU does not have them as they are, i.e., when the WCS was given to the HDU, or is not the
+one that its cards describe (Sect. 8). The keywords that have their default values are not written, except WCSAXESa, CRPIXia, CRVALia, and CDELTia, and the
+keywords of the observation, which do not have the version code (OBSGEO-X, OBSGEO-Y, OBSGEO-Z, DATE-OBS, MJD-OBS, MJD-AVG, and DATE-AVG), are those of every WCS.
+The deprecated CROTAi is not written, and a WCS that has it is an error: it has the PCi_ja matrix.
+"""
+function wcscards(wcs::WCS)
+    any(!iszero, wcs.crota) && throw(ArgumentError("CROTAi is deprecated (Sect. 8.2), and is not written: the WCS of version $(repr(wcs.version)) must have the PCi_j or " *
+        "CDi_j matrix instead."))
+    a = wcs.version == ' ' ? "" : string(wcs.version)
+    cards = Card{<:Any}[]
+    add(key, value) = push!(cards, Card(key, value))
+    add("WCSAXES" * a, wcs.naxes)
+    isempty(wcs.name) || add("WCSNAME" * a, wcs.name)
+    for i in 1:wcs.naxes
+        isempty(wcs.ctype[i]) || add("CTYPE$i$a", wcs.ctype[i])
+        isempty(wcs.cunit[i]) || add("CUNIT$i$a", wcs.cunit[i])
+        isempty(wcs.cname[i]) || add("CNAME$i$a", wcs.cname[i])
+        add("CRPIX$i$a", wcs.crpix[i])
+        add("CRVAL$i$a", wcs.crval[i])
+        (isnothing(wcs.cd) || wcs.cdelt[i] != 1.0) && add("CDELT$i$a", wcs.cdelt[i])
+        iszero(wcs.crder[i]) || add("CRDER$i$a", wcs.crder[i])
+        iszero(wcs.csyer[i]) || add("CSYER$i$a", wcs.csyer[i])
+    end
+    for i in 1:wcs.naxes, j in 1:wcs.naxes
+        if isnothing(wcs.cd)
+            wcs.pc[i, j] == (i == j ? 1.0 : 0.0) || add("PC$(i)_$j$a", wcs.pc[i, j])
+        else
+            iszero(wcs.cd[i, j]) || add("CD$(i)_$j$a", wcs.cd[i, j])
+        end
+    end
+    for ((i, m), value) in sort!(collect(wcs.pv))
+        add("PV$(i)_$m$a", value)
+    end
+    for ((i, m), value) in sort!(collect(wcs.ps))
+        add("PS$(i)_$m$a", value)
+    end
+    isnothing(wcs.lonpole) || add("LONPOLE" * a, wcs.lonpole)
+    isnothing(wcs.latpole) || add("LATPOLE" * a, wcs.latpole)
+    #  (the reference frame and the equinox that have the defaults of the other are not written)
+    wcs.radesys == "ICRS" || add("RADESYS" * a, wcs.radesys)
+    isnothing(wcs.equinox) || wcs.equinox == (wcs.radesys in ("FK4", "FK4-NO-E") ? 1950.0 : wcs.radesys == "FK5" ? 2000.0 : nothing) || add("EQUINOX" * a, wcs.equinox)
+    isnothing(wcs.restfrq) || add("RESTFRQ" * a, wcs.restfrq)
+    isnothing(wcs.restwav) || add("RESTWAV" * a, wcs.restwav)
+    isnothing(wcs.specsys) || add("SPECSYS" * a, wcs.specsys)
+    wcs.ssysobs == "TOPOCENT" || add("SSYSOBS" * a, wcs.ssysobs)
+    isnothing(wcs.ssyssrc) || add("SSYSSRC" * a, wcs.ssyssrc)
+    isnothing(wcs.velosys) || add("VELOSYS" * a, wcs.velosys)
+    isnothing(wcs.zsource) || add("ZSOURCE" * a, wcs.zsource)
+    wcs.velangl == 90.0 || add("VELANGL" * a, wcs.velangl)
+    if !isnothing(wcs.obsgeo)
+        add("OBSGEO-X", wcs.obsgeo[1])
+        add("OBSGEO-Y", wcs.obsgeo[2])
+        add("OBSGEO-Z", wcs.obsgeo[3])
+    end
+    isnothing(wcs.dateobs) || add("DATE-OBS", wcs.dateobs)
+    isnothing(wcs.mjdobs) || (!isnothing(wcs.dateobs) && wcs.mjdobs == datetomjd(wcs.dateobs)) || add("MJD-OBS", wcs.mjdobs)
+    isnothing(wcs.mjdavg) || add("MJD-AVG", wcs.mjdavg)
+    isnothing(wcs.dateavg) || add("DATE-AVG", wcs.dateavg)
+    cards
+end
+
+#  The cards that are written for the WCSs of an HDU, which are the cards of the header, with the cards of a version of the WCS that does not describe the same keywords
+#  as the cards of the header replaced by the cards of the WCS: a WCS that was read, and not changed, is written as its cards are (so a file is written as it is read),
+#  and a WCS that was given to the HDU has its cards made, which replace those of the version, at the place of the first of them, and are at the end of the header if the
+#  header has none. The keywords of the observation, which do not have the version code, replace the cards that have them.
+function writewcs(cards::Cards, wcs::NamedTuple)
+    isempty(wcs) && return cards
+    cards = Card{<:Any}[cards...]
+    for w in values(wcs)
+        version = w.version
+        current = version in wcsversions(cards) ?
+            Logging.with_logger(Logging.NullLogger()) do
+                wcskeywords(cards, version)
+            end : nothing
+        !isnothing(current) && keywordsof(w) == values(current) && continue
+        generated = wcscards(w)
+        indices = [i for (i, card) in enumerate(cards) if (found = wcscard(card.key, i); !isnothing(found) && found.version == version)]
+        position = isempty(indices) ? length(cards) + 1 : first(indices)
+        deleteat!(cards, indices)
+        splice!(cards, position:position - 1, filter(card -> !isnothing(wcscard(card.key, 0)), generated))
+        for card in generated
+            isnothing(wcscard(card.key, 0)) || continue
+            k = findfirst(other -> other.key == card.key, cards)
+            if isnothing(k)
+                push!(cards, card)
+            elseif joinvalue(cards, k) != joinvalue(Card{<:Any}[card], 1)
+                cards[k] = card
+            end
+        end
+    end
+    cards
+end

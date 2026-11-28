@@ -24,80 +24,6 @@ const WCSDEPRECATED = ["EPOCH" => "EQUINOX", "RADECSYS" => "RADESYS", "RESTFREQ"
 const WCSRADESYS = ["ICRS", "FK5", "FK4", "FK4-NO-E", "GAPPT"]
 const WCSSPECSYS = ["TOPOCENT", "GEOCENTR", "BARYCENT", "HELIOCEN", "LSRK", "LSRD", "GALACTOC", "LOCALGRP", "CMBDIPOL", "SOURCE"]
 
-"""
-    WCSKeywords(hdu::HDU, version = ' ')
-    WCSKeywords(cards, version = ' ')
-
-The keywords of the world-coordinate system (WCS) of an HDU, or of a vector of cards, with the default values of the standard (Sect. 8). The
-`version` is the version code of the description: a blank for the primary description, and a letter from `'A'` to `'Z'` for an alternative
-description (Sect. 8.2.1). [`wcsversions`](@ref) gives the versions that a header has.
-
-A header is always read: a value that is not of its type, e.g., a CRPIX that is a string, is a warning, and the keyword has its default value, and a
-value that does not satisfy the standard, e.g., a CDELT of 0, is a warning, and is read as it is. A WCS that is written is checked in the same way
-(`check = false` to `write` writes it as it is).
-
-The fields are:
-
-- `version`, `name` (WCSNAMEa, default `""`), and `naxes`, the number of axes of the WCS (WCSAXESa, default NAXIS or the largest index of the
-  keywords, which is more than the number of axes of the array when the WCS has more)
-- `ctype`, `cunit`, and `cname`, the strings of each axis (`""` if there is none), `crpix`, the reference pixel of each pixel axis (default 0.0), `crval`,
-  the world coordinate of the reference point of each axis (default 0.0), `cdelt`, the increment of each axis (default 1.0), `crder` and `csyer`, the
-  random and systematic errors of each axis (default 0.0), and `crota`, the rotation of each axis (default 0.0), which is deprecated and is read for the
-  primary description only
-- `pc`, the linear-transformation matrix of the pixel axes to the intermediate-coordinate axes (default the identity), and `cd`, the matrix that has the
-  scale, which is `nothing` if the header does not have a CDi_ja keyword, and has zeros for the elements that it does not have if it does; the
-  header is in the CDi_ja form if there is one and in the PCi_ja form otherwise (see [`linearmatrix`](@ref))
-- `pv` and `ps`, the numeric and string parameters of the axes, whose keys are the tuples of the axis and the number of the parameter
-- `lonpole` and `latpole`, which are `nothing` if the header does not have them, since their default values depend on the projection, `radesys`, which
-  is ICRS if the header has neither a RADESYS nor an EQUINOX, and FK4 or FK5 for an EQUINOX before or after 1984, and `equinox`, which is 1950.0 for FK4 and
-  FK4-NO-E, and 2000.0 for FK5, if it is not given, and `nothing` for the other systems
-- `restfrq` and `restwav`, `specsys`, `ssysobs` (default `"TOPOCENT"`), `ssyssrc`, `velosys`, `zsource`, and `velangl` (default 90.0) of a spectral
-  axis (Sect. 8.4), and `obsgeo`, the position of the observation, `mjdobs` and `dateobs`, and `mjdavg` and `dateavg`, which are `nothing` if they
-  are not given, except for `mjdobs`, which is that of `dateobs` if the header has a DATE-OBS only (Sect. 8.3)
-
-A keyword that is deprecated, i.e., CROTAi, EPOCH, RADECSYS, and RESTFREQ, is read for the primary description, with a warning, since a new FITS file
-should not have it. A keyword that has an axis whose number is more than WCSAXESa is not used.
-"""
-struct WCSKeywords
-    version::Char
-    name::String
-    naxes::Int
-    ctype::Vector{String}
-    cunit::Vector{String}
-    cname::Vector{String}
-    crpix::Vector{Float64}
-    crval::Vector{Float64}
-    cdelt::Vector{Float64}
-    crder::Vector{Float64}
-    csyer::Vector{Float64}
-    crota::Vector{Float64}
-    pc::Matrix{Float64}
-    cd::Union{Matrix{Float64}, Nothing}
-    pv::Dict{Tuple{Int, Int}, Float64}
-    ps::Dict{Tuple{Int, Int}, String}
-    lonpole::Union{Float64, Nothing}
-    latpole::Union{Float64, Nothing}
-    radesys::String
-    equinox::Union{Float64, Nothing}
-    restfrq::Union{Float64, Nothing}
-    restwav::Union{Float64, Nothing}
-    specsys::Union{String, Nothing}
-    ssysobs::String
-    ssyssrc::Union{String, Nothing}
-    velosys::Union{Float64, Nothing}
-    zsource::Union{Float64, Nothing}
-    velangl::Float64
-    obsgeo::Union{NTuple{3, Float64}, Nothing}
-    mjdobs::Union{Float64, Nothing}
-    dateobs::Union{String, Nothing}
-    mjdavg::Union{Float64, Nothing}
-    dateavg::Union{String, Nothing}
-end
-
-function Base.show(io::IO, wcs::WCSKeywords)
-    print(io, "WCSKeywords(version ", repr(wcs.version), ", ", wcs.naxes, " axes: ", join(repr.(wcs.ctype), ", "), ")")
-end
-
 #  A card of a WCS keyword: the name of the keyword, the axes i and j (0 if it has none), the version, and the index of the card
 struct WCSCard
     name::String
@@ -131,7 +57,7 @@ const WCSDEPRECATEDKEYS = Dict(WCSDEPRECATED)
     wcsversions(cards)
 
 The versions of the world-coordinate system (WCS) that a header has, sorted: `' '` for the primary description, if it has any of its keywords, and
-the letters `'A'` to `'Z'` of the alternative descriptions (Sect. 8.2.1). [`WCSKeywords`](@ref) reads a version.
+the letters `'A'` to `'Z'` of the alternative descriptions (Sect. 8.2.1). [`WCS`](@ref) reads a version.
 """
 function wcsversions(cards::Cards)
     versions = Set{Char}()
@@ -143,9 +69,10 @@ function wcsversions(cards::Cards)
 end
 wcsversions(hdu::HDU) = wcsversions(getfield(hdu, :cards))
 
-WCSKeywords(hdu::HDU, version::Char = ' ') = WCSKeywords(getfield(hdu, :cards), version)
+wcskeywords(hdu::HDU, version::Char = ' ') = wcskeywords(getfield(hdu, :cards), version)
 
-function WCSKeywords(cards::Cards, version::Char = ' ')
+#  The keywords of a version of a WCS, as a `NamedTuple` of the fields of a `WCS`, with the default values of the standard
+function wcskeywords(cards::Cards, version::Char = ' ')
     (version == ' ' || 'A' <= version <= 'Z') || throw(ArgumentError(
         "The version of a WCS is a blank, for the primary description, or a letter from A to Z, but it is $(repr(version)) (Sect. 8.2.1)."))
     #  The cards of the version, with their values
@@ -314,19 +241,9 @@ function WCSKeywords(cards::Cards, version::Char = ' ')
     #  The MJD-OBS is that of DATE-OBS if it is not given (Sect. 8.3)
     isnothing(mjdobs) && !isnothing(dateobs) && (mjdobs = datetomjd(dateobs))
 
-    WCSKeywords(version, name, naxes, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, lonpole, latpole,
-        radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, obsgeo, mjdobs, dateobs,
-        unversioned("MJD-AVG", Float64, nothing), unversioned("DATE-AVG", String, nothing))
+    (; version, name, naxes, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, lonpole, latpole, radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, obsgeo, mjdobs, dateobs,
+        mjdavg = unversioned("MJD-AVG", Float64, nothing), dateavg = unversioned("DATE-AVG", String, nothing))
 end
-
-"""
-    linearmatrix(wcs::WCSKeywords)
-
-The matrix of the linear transformation of the pixel coordinates `p` to the intermediate world coordinates `x`, which is `x = M (p - r)` for the
-reference pixel `r` (`crpix`) (Eqs. 9 to 11 of the standard): the `cd` matrix, which has the scale, if the keywords are in the CDi_ja form, and the product of
-`cdelt` and the `pc` matrix, `M[i, j] = cdelt[i] pc[i, j]`, if they are in the PCi_ja form.
-"""
-linearmatrix(wcs::WCSKeywords) = isnothing(wcs.cd) ? wcs.cdelt .* wcs.pc : copy(wcs.cd)
 
 #  The Modified Julian Date of a date of the standard, 'yyyy-mm-dd' or 'yyyy-mm-ddThh:mm:ss[.sss]' (Sect. 9.1.1), which the Gregorian calendar gives, or `nothing`
 #  if the text is not one (the old format, 'dd/mm/yy', is not read)
@@ -349,7 +266,7 @@ function verifywcs(cards::Cards)
     versions = wcsversions(cards)
     isempty(versions) && return cards
     for version in versions
-        WCSKeywords(cards, version)
+        wcskeywords(cards, version)
     end
     if ' ' ∉ versions
         @problem "The header has the WCS of version $(join(repr.(versions), ", ", " and ")), but an alternative description must not be specified unless " *
