@@ -41,6 +41,7 @@ function verify!(::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::Ab
     cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Image, cards,
         mankeys, reskeys)
     verifyarray(Image, mankeys, reskeys)
+    verifywcs(cards)
     #  An IMAGE extension has a single array and no parameters (Sect. 7.1.1)
     verifyvalue(mankeys, "PCOUNT", 0:0, "the integer 0")
     verifyvalue(mankeys, "GCOUNT", 1:1, "the integer 1")
