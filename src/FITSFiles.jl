@@ -17,9 +17,10 @@ export Primary, Conform, Random, Image, Table, Bintable, ZImage, ZTable
 export IUEImage, A3DTable, Foreign, Dump
 export Card, HDU, fits, mapdata
 export info, units
-export WCSKeywords, wcsversions, linearmatrix
+export WCSKeywords, wcsversions, linearmatrix, WCS, wcs, inverse
 
 using LinearAlgebra: I, det
+using WorldCoordinates: WorldCoordinates, inverse
 using Mmap: Mmap
 using Printf, Unitful, UnitfulAngles, UnitfulAstro, UnitfulAtomic
 
@@ -51,6 +52,7 @@ include("util/verify.jl")
 include("util/scale.jl")
 include("util/checksum.jl")
 include("wcs.jl")
+include("world.jl")
 include("hdu/primary.jl")
 include("hdu/conform.jl")
 include("hdu/image.jl")
