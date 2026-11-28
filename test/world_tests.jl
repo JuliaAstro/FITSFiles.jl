@@ -1,7 +1,7 @@
 @testset "WCS" begin
 
     cards(pairs...) = Card{<:Any}[Card(key, value) for (key, value) in pairs]
-    transform(pairs...; version = ' ') = WCS(WCSKeywords(cards(pairs...), version))
+    transform(pairs...; version = ' ') = WCS(cards(pairs...), version)
 
     #  the RA---TAN and DEC--TAN image of Greisen & Calabretta (2002), Sect. 7.3.1, and the values of its Table 6
     tan = ("CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", "CRPIX1" => 256.0, "CRPIX2" => 257.0, "CDELT1" => -0.003, "CDELT2" => 0.003,
@@ -10,7 +10,7 @@
 
     @testset "celestial" begin
         w = transform(tan...)
-        @test w isa WCS && sprint(show, w) == "WCS(WCSKeywords(version ' ', 2 axes: \"RA---TAN\", \"DEC--TAN\"))"
+        @test w isa WCS && sprint(show, w) == "WCS(version ' ', 2 axes: \"RA---TAN\", \"DEC--TAN\")"
         for (pixel, α, δ) in corners
             world = w(pixel)
             @test world[1] ≈ α atol = 1e-5
@@ -20,12 +20,12 @@
         #  the reference pixel is the reference value, and the inverse of the inverse is the transformation
         @test w([256.0, 257.0]) ≈ [45.83, 63.57] && inverse(inverse(w))([1.0, 2.0]) == w([1.0, 2.0])
         @test w([256, 257]) ≈ [45.83, 63.57]
-        #  an HDU has the transformation of a version, and nothing if it has no such version
+        #  an HDU has the transformation of each version that it has
         hdu = HDU(Image, ones(Int16, 3, 3), cards(tan...))
-        @test wcs(hdu)([1.0, 2.0]) == w([1.0, 2.0]) && isnothing(wcs(hdu, 'A')) && isnothing(wcs(HDU(Image, ones(Int16, 3, 3))))
-        alternative = HDU(Image, ones(Int16, 3, 3), cards(("CTYPE1A" => "RA---TAN", "CTYPE2A" => "DEC--TAN", "CRPIX1A" => 256.0, "CRPIX2A" => 257.0, "CDELT1A" => -0.003,
+        @test hdu.wcs.default([1.0, 2.0]) == w([1.0, 2.0]) && !haskey(hdu.wcs, :A) && isempty(HDU(Image, ones(Int16, 3, 3)).wcs)
+        alternative = @test_logs (:warn, r"version 'A', but an alternative description") HDU(Image, ones(Int16, 3, 3), cards(("CTYPE1A" => "RA---TAN", "CTYPE2A" => "DEC--TAN", "CRPIX1A" => 256.0, "CRPIX2A" => 257.0, "CDELT1A" => -0.003,
             "CDELT2A" => 0.003, "CRVAL1A" => 45.83, "CRVAL2A" => 63.57, "LONPOLEA" => 180.0)...))
-        @test isnothing(wcs(alternative)) && wcs(alternative, 'A')([1.0, 2.0]) ≈ w([1.0, 2.0])
+        @test !haskey(alternative.wcs, :default) && alternative.wcs.A([1.0, 2.0]) ≈ w([1.0, 2.0])
         #  the CD form has the scale
         cd = transform("CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", "CRPIX1" => 256.0, "CRPIX2" => 257.0, "CD1_1" => -0.003, "CD2_2" => 0.003,
             "CRVAL1" => 45.83, "CRVAL2" => 63.57, "LONPOLE" => 180.0)
@@ -70,7 +70,7 @@
         @test transform("NAXIS" => 1, "CRPIX1" => 1.0, "CDELT1" => 3.0, "CRVAL1" => 7.0)([4.0]) == [16.0]
         #  a keyword that is not a coordinate type, or an axis that has no coordinate type, is linear
         @test @test_logs(transform("NAXIS" => 2, "CTYPE1" => "STOKES", "CTYPE2" => "COMPLEX", "CRVAL1" => 1.0))([1.0, 1.0]) ≈ [2.0, 1.0]
-        @test_throws ArgumentError("The WCS of version ' ' has no axes.") WCS(WCSKeywords(Card{<:Any}[], ' '))
+        @test_throws ArgumentError("The WCS of version ' ' has no axes.") WCS(Card{<:Any}[], ' ')
     end
 
     @testset "projections" begin
@@ -94,9 +94,9 @@
         car = transform("CTYPE1" => "RA---CAR", "CTYPE2" => "DEC--CAR", "CRPIX1" => 1.0, "CRPIX2" => 1.0, "CDELT1" => 1.0, "CDELT2" => 1.0, "CRVAL1" => 10.0, "CRVAL2" => 0.0)
         @test car([6.0, 4.0]) ≈ [15.0, 3.0]
         #  the projections that are special cases of other projections are the same
-        tan(μ) = transform("CTYPE1" => "RA---AZP", "CTYPE2" => "DEC--AZP", "CRPIX1" => 50.0, "CRPIX2" => 60.0, "CDELT1" => -0.1, "CDELT2" => 0.1, "CRVAL1" => 120.0, "CRVAL2" => 35.0, "PV2_1" => μ)
+        azp(μ) = transform("CTYPE1" => "RA---AZP", "CTYPE2" => "DEC--AZP", "CRPIX1" => 50.0, "CRPIX2" => 60.0, "CDELT1" => -0.1, "CDELT2" => 0.1, "CRVAL1" => 120.0, "CRVAL2" => 35.0, "PV2_1" => μ)
         gnomonic = transform("CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", "CRPIX1" => 50.0, "CRPIX2" => 60.0, "CDELT1" => -0.1, "CDELT2" => 0.1, "CRVAL1" => 120.0, "CRVAL2" => 35.0)
-        @test tan(0.0)([45.0, 55.0]) ≈ gnomonic([45.0, 55.0]) && tan(0.5)([45.0, 55.0]) != gnomonic([45.0, 55.0])
+        @test azp(0.0)([45.0, 55.0]) ≈ gnomonic([45.0, 55.0]) && azp(0.5)([45.0, 55.0]) != gnomonic([45.0, 55.0])
         equidistant(code, extra...) = transform("CTYPE1" => "RA---$code", "CTYPE2" => "DEC--$code", "CRPIX1" => 50.0, "CRPIX2" => 60.0, "CDELT1" => -0.1, "CDELT2" => 0.1,
             "CRVAL1" => 120.0, "CRVAL2" => 35.0, extra...)
         @test equidistant("ZPN", "PV2_1" => 1.0)([45.0, 55.0]) ≈ equidistant("ARC")([45.0, 55.0])
@@ -115,6 +115,154 @@
         @test galactic([1.0, 1.0]) ≈ [100.0, 20.0]
         @test transform("CTYPE1" => "ELON-TAN", "CTYPE2" => "ELAT-TAN", "CRVAL1" => 10.0)([0.0, 0.0]) ≈ [10.0, 0.0] atol = 1e-8
         @test transform("CTYPE1" => "SOLN-TAN", "CTYPE2" => "SOLT-TAN")([0.0, 0.0]) ≈ [0.0, 0.0]
+    end
+
+    @testset "hdu.wcs" begin
+        data = ones(Int16, 3, 3)
+        both = (tan..., "CTYPE1A" => "GLON-CAR", "CTYPE2A" => "GLAT-CAR", "CRPIX1A" => 1.0, "CRPIX2A" => 1.0, "CRVAL1A" => 10.0)
+        hdu = HDU(Image, data, cards(both...))
+        #  the WCSs of the HDU are made when it is, and are the primary description, `default`, and the alternative descriptions, `A` to `Z`
+        @test hdu.wcs isa NamedTuple && keys(hdu.wcs) == (:default, :A) && hdu.wcs.default isa WCS && hdu.wcs.A isa WCS
+        @test hdu.wcs.default.version == ' ' && hdu.wcs.A.version == 'A' && wcsversions(hdu) == [' ', 'A']
+        @test hdu.wcs.A([1.0, 1.0]) ≈ [10.0, 0.0] && hdu.wcs.default([1.0, 2.0]) == transform(tan...)([1.0, 2.0])
+        #  a WCS has the keywords of its version, which it does not need the cards for, and the transformations
+        @test hdu.wcs.A.ctype == ["GLON-CAR", "GLAT-CAR"] && hdu.wcs.A.crval == [10.0, 0.0] && hdu.wcs.default.crpix == [256.0, 257.0] && hdu.wcs.A.naxes == 2
+        @test isnothing(hdu.wcs.default.cd) && linearmatrix(hdu.wcs.default) ≈ [-0.003 0.0; 0.0 0.003]
+        @test inverse(hdu.wcs.A).ctype == hdu.wcs.A.ctype && inverse(hdu.wcs.A)([10.0, 0.0]) ≈ [1.0, 1.0]
+        #  it is not made again when it is accessed, and it is not changed by the cards after it is made
+        @test hdu.wcs === hdu.wcs && getfield(hdu, :wcs) === hdu.wcs
+        #  an HDU that has no description has no WCS, and one that has only an alternative description has no default
+        @test isempty(HDU(Image, data).wcs) && isempty(HDU(data).wcs) && isempty(HDU(Bintable, (a = [1.0, 2.0],)).wcs) && isempty(HDU().wcs)
+        alternative = @test_logs (:warn, r"version 'B', but an alternative description must not be specified") HDU(Image, data, cards("CTYPE1B" => "GLON-CAR", "CTYPE2B" => "GLAT-CAR"))
+        @test keys(alternative.wcs) == (:B,) && !haskey(alternative.wcs, :default)
+        #  every type of HDU has them, and an HDU that is read, whose cards are not read again
+        @test keys(HDU(data, cards(both...)).wcs) == (:default, :A) && keys(HDU(Primary, data, cards(both...)).wcs) == (:default, :A)
+        @test keys(HDU(Image, missing, cards(both...)).wcs) == (:default, :A) && keys(HDU{Image}(cards(both...), data).wcs) == (:default, :A)
+        bytes = let io = IOBuffer(); write(io, [HDU(), hdu]); take!(io) end
+        for access in (:memory, :lazy)
+            read_ = fits(IOBuffer(bytes); access)[2]
+            @test keys(read_.wcs) == (:default, :A) && read_.wcs.default([1.0, 2.0]) ≈ hdu.wcs.default([1.0, 2.0]) && read_.wcs.A([1.0, 1.0]) ≈ [10.0, 0.0]
+        end
+        path = tempname()
+        write(path, [HDU(), hdu])
+        @test fits(path)[2].wcs.A.version == 'A'
+        rm(path)
+        #  the problems of the keywords are warned about once, when the header is read, and the WCS that cannot be made is a warning, and is not used, since a header is
+        #  always read
+        @test_logs (:warn, r"CRPIX1 must be a floating-point number") HDU(Image, data, cards(tan..., "CRPIX1" => "x"))
+        conic = @test_logs (:warn, r"The WCS of version 'B' cannot be made: PV2_1 is required by the projection COP, but the header does not have it\. It is not used\.") HDU(
+            Image, data, cards(both..., "CTYPE1B" => "RA---COP", "CTYPE2B" => "DEC--COP"))
+        @test keys(conic.wcs) == (:default, :A)
+    end
+
+    @testset "keyword constructor" begin
+        w = WCS(ctype = ["RA---TAN", "DEC--TAN"], crpix = [256.0, 257.0], cdelt = [-0.003, 0.003], crval = [45.83, 63.57], lonpole = 180.0)
+        @test w.version == ' ' && w.naxes == 2 && w.cunit == ["", ""] && w.pc == [1.0 0; 0 1] && isnothing(w.cd) && w.radesys == "ICRS" && isnothing(w.equinox)
+        @test w.ssysobs == "TOPOCENT" && w.velangl == 90.0 && isempty(w.pv) && isempty(w.ps) && w.crota == zeros(2)
+        #  it is the transformation of the same keywords of a header
+        @test w([1.0, 2.0]) ≈ transform(tan...)([1.0, 2.0]) && inverse(w)(w([5.0, 6.0])) ≈ [5.0, 6.0]
+        #  the number of axes is that of the longest vector, or is given, and the defaults depend on the others
+        @test WCS(crval = [1.0, 2.0, 3.0]).naxes == 3 && WCS(naxes = 4).crpix == zeros(4) && WCS(cd = [1.0 0; 0 2]).naxes == 2
+        @test WCS(equinox = 1950.0, naxes = 1).radesys == "FK4" && WCS(equinox = 2000, naxes = 1).radesys == "FK5" && WCS(radesys = "FK4", naxes = 1).equinox == 1950.0
+        @test WCS(radesys = "FK5", naxes = 1).equinox == 2000.0 && isnothing(WCS(radesys = "GAPPT", naxes = 1).equinox)
+        @test WCS(dateobs = "2000-01-01", naxes = 1).mjdobs == 51544.0 && WCS(mjdobs = 5.0, dateobs = "2000-01-01", naxes = 1).mjdobs == 5.0
+        @test WCS(pv = [(2, 1) => 45], ps = Dict((1, 0) => "x"), naxes = 2).pv == Dict((2, 1) => 45.0) && WCS(obsgeo = (1, 2, 3), naxes = 1).obsgeo == (1.0, 2.0, 3.0)
+        @test WCS(version = 'A', naxes = 1).version == 'A'
+        @test_throws ArgumentError("The WCS has no axes: give the number of axes, naxes, or a keyword of the axes.") WCS()
+        @test_throws ArgumentError("The keyword crpix of the WCS has 1 elements, but it has 2 axes.") WCS(ctype = ["", ""], crpix = [1.0])
+        @test_throws ArgumentError("The keyword pc of the WCS has the size (1, 1), but it has 2 axes.") WCS(naxes = 2, pc = ones(1, 1))
+        @test_throws ArgumentError WCS(version = 'a', naxes = 1)
+    end
+
+    @testset "cards" begin
+        #  the cards of a WCS are those that read the same keywords, for each form of the keywords
+        function roundtrip(w)
+            made = wcscards(w)
+            again = FITSFiles.wcskeywords(made, w.version)
+            @test values(again) == FITSFiles.keywordsof(w)
+            made
+        end
+        keys_(cards) = [card.key for card in cards]
+        w = WCS(ctype = ["RA---TAN", "DEC--TAN"], crpix = [256.0, 257.0], cdelt = [-0.003, 0.003], crval = [45.83, 63.57], lonpole = 180.0)
+        @test keys_(roundtrip(w)) == ["WCSAXES", "CTYPE1", "CRPIX1", "CRVAL1", "CDELT1", "CTYPE2", "CRPIX2", "CRVAL2", "CDELT2", "LONPOLE"]
+        @test wcscards(w)[1].value == 2 && wcscards(w)[2].value == "RA---TAN" && wcscards(w)[3].value == 256.0
+        #  the matrices, the parameters, the version, and the others
+        cd = roundtrip(WCS(ctype = ["RA---TAN", "DEC--TAN"], cd = [-0.003 0.0001; 0.0 0.003], crval = [1.0, 2.0], crpix = [3.0, 4.0]))
+        @test "CD1_1" in keys_(cd) && "CD1_2" in keys_(cd) && !("CD2_1" in keys_(cd)) && !("CDELT1" in keys_(cd)) && !("PC1_1" in keys_(cd))
+        pc = roundtrip(WCS(naxes = 2, pc = [0.8 -0.6; 0.6 0.8], cdelt = [0.1, 0.2], pv = [(2, 3) => 4.0, (2, 1) => 1.5], ps = [(1, 0) => "a b"]))
+        @test keys_(pc) == ["WCSAXES", "CRPIX1", "CRVAL1", "CDELT1", "CRPIX2", "CRVAL2", "CDELT2", "PC1_1", "PC1_2", "PC2_1", "PC2_2", "PV2_1", "PV2_3", "PS1_0"]
+        everything = WCS(version = 'B', name = "name", ctype = ["FREQ", "RA---SIN", "DEC--SIN"], cunit = ["Hz", "deg", "deg"], cname = ["f", "a", "d"],
+            crder = [0.1, 0.0, 0.0], csyer = [0.0, 0.2, 0.0], crpix = [1.0, 2.0, 3.0], crval = [1e9, 10.0, 20.0], cdelt = [1e6, -1.0, 1.0],
+            latpole = 30.0, lonpole = 160.0, equinox = 1950.0, restfrq = 1.4e9, restwav = 0.21, specsys = "LSRK", ssysobs = "BARYCENT", ssyssrc = "LSRD",
+            velosys = 100.0, zsource = 0.1, velangl = 45.0, obsgeo = (1.0, 2.0, 3.0), dateobs = "2020-05-06", mjdobs = 1.0, mjdavg = 2.0, dateavg = "2020-05-07")
+        every = roundtrip(everything)
+        @test "WCSNAMEB" in keys_(every) && "CTYPE1B" in keys_(every) && "CRDER1B" in keys_(every) && "CSYER2B" in keys_(every) && "RADESYSB" in keys_(every)
+        @test !("EQUINOXB" in keys_(every)) && "OBSGEO-X" in keys_(every) && "DATE-OBS" in keys_(every) && "MJD-OBS" in keys_(every) && "VELANGLB" in keys_(every)
+        #  (the MJD-OBS of the DATE-OBS, and the frame and equinox of the defaults, are not written)
+        defaults = roundtrip(WCS(naxes = 1, dateobs = "2000-01-01", equinox = 1950.0, radesys = "FK4"))
+        @test !("MJD-OBS" in keys_(defaults)) && "RADESYS" in keys_(defaults) && !("EQUINOX" in keys_(defaults))
+        roundtrip(WCS(naxes = 1, equinox = 1975.0, radesys = "FK4"))
+        @test "EQUINOX" in keys_(wcscards(WCS(naxes = 1, equinox = 1975.0, radesys = "FK4")))
+        #  the read WCSs are the same
+        for pairs in (tan, ("CTYPE1" => "RA---COP", "CTYPE2" => "DEC--COP", "PV2_1" => 45.0, "PV2_2" => 5.0), ("CTYPE1" => "GLON-CAR", "CTYPE2" => "GLAT-CAR", "CRPIX1" => 1.0))
+            roundtrip(transform(pairs...))
+        end
+        #  the deprecated rotation is not written
+        rotated = @test_logs (:warn, r"CROTAi is deprecated") transform("CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", "CROTA2" => 30.0, "CDELT1" => -1.0, "CDELT2" => 1.0)
+        @test_throws ArgumentError("CROTAi is deprecated (Sect. 8.2), and is not written: the WCS of version ' ' must have the PCi_j or CDi_j matrix instead.") wcscards(rotated)
+    end
+
+    @testset "write" begin
+        data = ones(Int16, 3, 3)
+        w = WCS(ctype = ["RA---TAN", "DEC--TAN"], crpix = [256.0, 257.0], cdelt = [-0.003, 0.003], crval = [45.83, 63.57], lonpole = 180.0)
+        bytes(hdus) = let io = IOBuffer(); write(io, hdus); take!(io) end
+        #  the cards of a WCS that an HDU is given are made when it is written, and are not the cards of the HDU
+        hdu = HDU(Image, data; wcs = w)
+        @test keys(hdu.wcs) == (:default,) && hdu.wcs.default === w && !any(card -> card.key == "CTYPE1", hdu.cards)
+        written = fits(IOBuffer(bytes([HDU(), hdu])))[2]
+        @test [card.key for card in written.cards][end - 9:end] == ["WCSAXES", "CTYPE1", "CRPIX1", "CRVAL1", "CDELT1", "CTYPE2", "CRPIX2", "CRVAL2", "CDELT2", "LONPOLE"]
+        @test FITSFiles.keywordsof(written.wcs.default) == FITSFiles.keywordsof(w) && written.wcs.default([1.0, 2.0]) ≈ w([1.0, 2.0])
+        #  and a file is written as it is read, with the cards that it has
+        original = bytes([HDU(), hdu])
+        @test bytes(fits(IOBuffer(original))) == original
+        @test bytes(fits(IOBuffer(original); access = :memory)) == original
+        path = tempname()
+        write(path, [HDU(), hdu])
+        @test bytes(fits(path)) == original
+        rm(path)
+        #  a header whose cards are not written as they would be made is written as it is
+        odd = HDU(Image, data, cards(tan..., "CRVAL1" => 45.83, "CUNIT1" => "deg"))
+        @test bytes([HDU(), odd]) == bytes(fits(IOBuffer(bytes([HDU(), odd]))))
+        @test [card.key for card in fits(IOBuffer(bytes([HDU(), odd])))[2].cards] == [card.key for card in odd.cards]
+        #  the WCS of a version that is given replaces the cards of that version, at the place of the first of them, and the others stay
+        header = cards(("CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", "OBJECT" => "M31", "CRVAL1" => 1.0, "CTYPE1A" => "GLON-CAR", "CTYPE2A" => "GLAT-CAR")...)
+        replaced = HDU(Image, data, header; wcs = WCS(ctype = ["RA---SIN", "DEC--SIN"], crval = [10.0, 20.0], crpix = [1.0, 1.0]))
+        again = fits(IOBuffer(bytes([HDU(), replaced])))[2]
+        keys_ = [card.key for card in again.cards]
+        @test count(==("CRVAL1"), keys_) == 1 && count(==("CTYPE1"), keys_) == 1 && findfirst(==("WCSAXES"), keys_) < findfirst(==("OBJECT"), keys_)
+        @test again.wcs.default.ctype == ["RA---SIN", "DEC--SIN"] && again.wcs.default.crval == [10.0, 20.0] && again.wcs.A.ctype == ["GLON-CAR", "GLAT-CAR"]
+        @test keys(replaced.wcs) == (:default, :A) && replaced.wcs.A.ctype == ["GLON-CAR", "GLAT-CAR"]
+        #  several WCSs, whose observation keywords are in the header once
+        several = HDU(Image, data; wcs = (WCS(naxes = 2, obsgeo = (1.0, 2.0, 3.0)), WCS(version = 'A', naxes = 2, obsgeo = (1.0, 2.0, 3.0), crval = [1.0, 1.0])))
+        @test keys(several.wcs) == (:default, :A)
+        keys_ = [card.key for card in fits(IOBuffer(bytes([HDU(), several])))[2].cards]
+        @test count(==("OBSGEO-X"), keys_) == 1 && "CRVAL1A" in keys_
+        #  and an observation keyword that the header has with another value is replaced
+        observed = HDU(Image, data, cards("OBSGEO-X" => 5.0, "DATE-OBS" => "2000-01-01"); wcs = WCS(naxes = 2, obsgeo = (1.0, 2.0, 3.0), dateobs = "2000-01-01"))
+        again = fits(IOBuffer(bytes([HDU(), observed])))[2]
+        @test again.wcs.default.obsgeo == (1.0, 2.0, 3.0) && count(card -> card.key == "OBSGEO-X", again.cards) == 1 && count(card -> card.key == "DATE-OBS", again.cards) == 1
+        #  the cards of the WCS that are written are checked, and are an error if they are not valid, unless the check is turned off
+        invalid = HDU(Image, data; wcs = WCS(cdelt = [0.0, 1.0]))
+        @test_throws ArgumentError("CDELT1 must not be zero (Sect. 8.2). Use check = false to write it as it is.") bytes([HDU(), invalid])
+        lenient = @test_logs (:warn, r"CDELT1 must not be zero") let io = IOBuffer(); write(io, [HDU(), invalid]; check = false); take!(io) end
+        @test_logs (:warn, r"CDELT1 must not be zero") fits(IOBuffer(lenient))
+        #  the keyword is checked
+        for wcs in (1, "A", [1], (w, w), (a = 1,))
+            @test_throws ArgumentError HDU(Image, data; wcs)
+        end
+        @test_throws ArgumentError("The keyword wcs has more than one WCS of the same version.") HDU(Image, data; wcs = [w, w])
+        @test isempty(HDU(Image, data; wcs = nothing).wcs) && isempty(HDU(Image, data; wcs = ()).wcs) && keys(HDU(Image, data; wcs = [w]).wcs) == (:default,)
+        @test keys(HDU(data; wcs = w).wcs) == (:default,) && keys(HDU(Image, missing; wcs = w).wcs) == (:default,) && keys(HDU(Bintable, (a = [1.0, 2.0],); wcs = w).wcs) == (:default,)
     end
 
     @testset "errors and warnings" begin

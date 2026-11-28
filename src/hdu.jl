@@ -42,6 +42,8 @@ HDU types are: Primary, Random, Image, Table, Bintable, and Conform.
 - `record::Bool=false`: structure the data as a list of records
 - `scale::Bool=true`: apply the scale and zero keywords to the data; floating-point data that have a scale and a zero that are not 1
   and 0 are a `FITSFiles.ScaledArray`, which has them, and is written as the stored values
+- `wcs=nothing`: the world-coordinate systems that the HDU has, instead of those that its cards describe: a [`WCS`](@ref), or a `NamedTuple`, a tuple, or a vector of them, whose
+  versions replace those of the cards (see `hdu.wcs`). Their cards are made when the HDU is written (see [`wcscards`](@ref))
 - `variable=nothing`: the fields of a binary table that are variable-length arrays, which are stored in the heap, and the type of their array
   descriptor, `'P'` (32-bit) or `'Q'` (64-bit), as a `NamedTuple` or a `Dict` of the name of the field, or its number, e.g.,
   `variable = (events = 'P', spectra = 'Q')`. The keyword has priority over the TFORMn card of the field, which has priority over the data, whose
@@ -66,6 +68,9 @@ struct HDU{S <: AbstractHDU}
 	cards::Cards
 	"The data, either an AbstractArray, LazyArray, Tuple, NamedTuple, or Missing"
 	data::Union{AbstractArray, LazyArray, Tuple, NamedTuple, Missing}
+	"The world-coordinate systems (WCS) of the header, as a `NamedTuple` of the [`WCS`](@ref) of each version that it has, which are made when the HDU is: `default` for the primary description, and `A` to `Z` for the alternative descriptions"
+	wcs::NamedTuple
+	HDU{S}(cards, data, wcs = ()) where S <: AbstractHDU = new{S}(cards, data, makewcs(cards, givenwcs(wcs)))
 end
 
 const BLOCKLEN    = 2880
@@ -128,7 +133,7 @@ scalecards!(::Type, cards::Cards, data) = cards
 
 function HDU(data::D = missing, cards::C = missing; record::B = false,
 	scale::B = true, append::B = false, fixed::B = true, slash::I = 32, lpad::I = 1,
-	rpad::I = 1, upad::I = 1, truncate::B = true, variable = nothing) where
+	rpad::I = 1, upad::I = 1, truncate::B = true, variable = nothing, wcs = nothing) where
 	{C <: Union{Missing, Card, Cards, Vector{Card{T}}} where T <: AbstractCardType,
 	D <: Union{Missing, AbstractArray, Tuple, NamedTuple}, B <: Bool, I <: Integer}
 
@@ -147,12 +152,12 @@ function HDU(data::D = missing, cards::C = missing; record::B = false,
 
 	#  Detect HDU type from either data or cards
 	type = typeofhdu(data, getreservedkeys(kards)[1])
-	HDU(type, data, kards; kwds...)
+	HDU(type, data, kards; wcs, kwds...)
 end
 
 HDU(cards::Cards; kwds...) = HDU(missing, cards; kwds...)
 
-function HDU(type::Type, ::Missing = missing, cards::C = missing; kwds...) where
+function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing, kwds...) where
 	C <: Union{Card, Vector{Card}, Vector{Card{<:Any}}, Missing}
 
 	kwds  = ismissing(kwds) ? (;) : kwds
@@ -173,7 +178,7 @@ function HDU(type::Type, ::Missing = missing, cards::C = missing; kwds...) where
 	kards  = createcards!(type, format, fields, kards; kwds...)
 	data   = createdata(type, format, fields; kwds...)
 
-	HDU{type}(kards, data)
+	HDU{type}(kards, data, wcs)
 end
 
 
@@ -184,7 +189,7 @@ keywordcards!(::Type{<:AbstractHDU}, cards::Cards, data; kwds...) = cards
 #  Name the data that is given as tuples. A type of HDU that has data in records of tuples defines its own
 namedata(::Type{<:AbstractHDU}, data, fields, format) = data
 
-function HDU(type::Type, data::AbstractArray, cards::C = missing; kwds...) where
+function HDU(type::Type, data::AbstractArray, cards::C = missing; wcs = nothing, kwds...) where
 	C <: Union{Card, Vector{Card}, Vector{Card{<:Any}}, Missing}
 
 	kwds  = ismissing(kwds) ? (;) : kwds
@@ -209,10 +214,10 @@ function HDU(type::Type, data::AbstractArray, cards::C = missing; kwds...) where
 	kards  = scalecards!(type, kards, data)
 	data   = namedata(type, data, fields, format)
 
-	HDU{type}(kards, data)
+	HDU{type}(kards, data, wcs)
 end
 
-function HDU(type::Type, data::U, cards::C = missing; kwds...) where
+function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) where
 	{U <: Union{Tuple, NamedTuple},
 	C <: Union{Card, Vector{Card}, Vector{Card{<:Any}}, Missing}}
 
@@ -238,7 +243,7 @@ function HDU(type::Type, data::U, cards::C = missing; kwds...) where
 	kards  = scalecards!(type, kards, data)
 	data   = namedata(type, data, fields, format)
 
-	HDU{type}(kards, data)
+	HDU{type}(kards, data, wcs)
 end
 
 """
@@ -550,7 +555,8 @@ end
 
 function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwds...)
 
-	cards = getfield(hdu, :cards)
+	#  The cards of the WCSs that the HDU was given, or that are not the cards of the header, are made when the HDU is written
+	cards = writewcs(getfield(hdu, :cards), getfield(hdu, :wcs))
 	mankeys, reskeys = getreservedkeys(cards)
 
 	type   = typeofhdu(hdu)

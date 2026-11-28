@@ -2,30 +2,33 @@
 
 An array of a FITS file can have a description of the world coordinates of its pixels, which is
 the keywords of Sect. 8 of the FITS Standard 4.0 and of the papers of the world-coordinate
-systems (WCS) that it incorporates. [`WCSKeywords`](@ref) reads the keywords of one version of
-the description from a header, with the default values of the standard, and checks them.
-[`wcsversions`](@ref) says which versions a header has, where the primary description has a blank
-version code and an alternative description has a letter from `A` to `Z` (Sect. 8.2.1).
+systems (WCS) that it incorporates. A header can have more than one description: the primary
+description, and the alternative descriptions, which have a letter from `A` to `Z` (Sect. 8.2.1).
+When an HDU is made, e.g., when it is read, a [`WCS`](@ref) is made for each version of the header,
+with the default values of the standard, and checked. A `WCS` has the keywords as its fields, so
+that it does not need the cards, and the transformation of the pixel coordinates to the world
+coordinates, and its inverse. `hdu.wcs` is a `NamedTuple` of them: `hdu.wcs.default` is the
+primary description, and `hdu.wcs.A` to `hdu.wcs.Z` are the alternative descriptions. It is empty
+if the header has no description, and it does not have `default` if the header has only
+alternative descriptions. [`wcsversions`](@ref) says which versions a header has.
 
 ```julia
 julia> hdu = fits("image.fits")[1];
 
-julia> wcsversions(hdu)
-2-element Vector{Char}:
- ' '
- 'A'
+julia> hdu.wcs
+(default = WCS(version ' ', 2 axes: "RA---TAN", "DEC--TAN"), A = WCS(version 'A', 2 axes: "GLON-CAR", "GLAT-CAR"))
 
-julia> wcs = WCSKeywords(hdu);   # the primary description
+julia> w = hdu.wcs.default;
 
-julia> wcs.ctype, wcs.crpix
+julia> w.ctype, w.crpix
 (["RA---TAN", "DEC--TAN"], [256.0, 257.0])
 
-julia> linearmatrix(wcs)         # the matrix of the pixel to the intermediate world coordinates
+julia> linearmatrix(w)     # the matrix of the pixel to the intermediate world coordinates
 2×2 Matrix{Float64}:
  -0.003  -0.0
   0.0     0.003
 
-julia> WCSKeywords(hdu, 'A').ctype
+julia> hdu.wcs.A.ctype
 2-element Vector{String}:
  "GLON-CAR"
  "GLAT-CAR"
@@ -33,20 +36,22 @@ julia> WCSKeywords(hdu, 'A').ctype
 
 The header is always read: a value that is not of its type is a warning, and the keyword has its
 default value, and a value that does not satisfy the standard is a warning, and is read as it is.
-The same checks are made when an HDU is written, where a problem is an error, unless the keyword
-`check` of `write` is `false`.
+A version that cannot be made, e.g., a projection that has no parameter, is a warning, and is not
+in `hdu.wcs`. The same checks are made when an HDU is written, where a problem is an error, unless
+the keyword `check` of `write` is `false`. The WCSs are made from the cards of the HDU when the HDU
+is made, and they are not made again if the cards are changed afterward.
 
 ## The transformation
 
-[`wcs`](@ref) makes the transformation of the pixel coordinates of an array to its world coordinates
-from the keywords of a version, with [WorldCoordinates](https://github.com/barrettp/WorldCoordinates.jl),
+A [`WCS`](@ref) is the transformation of the pixel coordinates of an array to its world coordinates,
+made with [WorldCoordinates](https://github.com/JuliaAstro/WorldCoordinates.jl),
 which has no knowledge of FITS, and the inverse transformation (`inverse`). The pixel coordinates are the
 FITS pixel coordinates, so the first pixel of an axis is 1.0, as the first index of an array is. The
 transformation does not change the data array: it gives the world coordinates of a position, e.g.,
 of a pixel.
 
 ```julia
-julia> w = wcs(hdu);              # a WCS, or nothing if the header has no such version
+julia> w = hdu.wcs.default;
 
 julia> w([1.0, 2.0])              # the pixel coordinates to the world coordinates
 2-element Vector{Float64}:
@@ -58,8 +63,36 @@ julia> inverse(w)(w([1.0, 2.0]))  # and back
  1.0000000000034
  2.0000000000045
 
-julia> wcs(hdu, 'A');             # the alternative description A
+julia> hdu.wcs.A([1.0, 2.0])      # the alternative description A
+2-element Vector{Float64}:
+ 10.0
+  0.0
 ```
+
+## Writing
+
+The cards of a header are the written form of the descriptions of an HDU, as the keywords of
+the data are the written form of its format. So a [`WCS`](@ref) can be made without a header, from its
+keywords, and given to an HDU with the keyword `wcs`. Its cards (see [`wcscards`](@ref)) are made
+when the HDU is written, and they are not in the cards of the HDU.
+
+```julia
+julia> w = WCS(ctype = ["RA---TAN", "DEC--TAN"], crpix = [256.0, 257.0],
+               cdelt = [-0.003, 0.003], crval = [45.83, 63.57], lonpole = 180.0);
+
+julia> hdu = HDU(Image, data; wcs = w);
+
+julia> hdu.wcs.default === w
+true
+
+julia> write("image.fits", [HDU(), hdu]);   # WCSAXES, CTYPE1, CRPIX1, ... are written
+```
+
+A version that is given replaces the cards of that version of the header, at the place of the
+first of them, and the cards of the other versions stay. A version that an HDU has from its cards
+is written with them, as they are, if they describe the same keywords as its `WCS`, so a file that is
+read is written as it is. The cards that are made are checked as the cards of a header are, which is an
+error unless the keyword `check` of `write` is `false`. The deprecated CROTAi is not written.
 
 The linear transformation of the pixel to the intermediate world coordinates is made from CRPIX,
 CDELT, and the PC or CD matrix, or the CROTA of an old header, the world coordinates of a linear axis
@@ -72,8 +105,7 @@ implemented yet, and the axes are linear, with a warning.
 
 ```@docs
 WCS
-wcs
-WCSKeywords
+wcscards
 wcsversions
 linearmatrix
 ```

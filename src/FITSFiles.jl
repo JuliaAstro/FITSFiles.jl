@@ -17,9 +17,10 @@ export Primary, Conform, Random, Image, Table, Bintable, ZImage, ZTable
 export IUEImage, A3DTable, Foreign, Dump
 export Card, HDU, fits, mapdata
 export info, units
-export WCSKeywords, wcsversions, linearmatrix, WCS, wcs, inverse
+export wcsversions, wcscards, linearmatrix, WCS, inverse
 
 using LinearAlgebra: I, det
+using Logging: Logging
 using WorldCoordinates: WorldCoordinates, inverse
 using Mmap: Mmap
 using Printf, Unitful, UnitfulAngles, UnitfulAstro, UnitfulAtomic
