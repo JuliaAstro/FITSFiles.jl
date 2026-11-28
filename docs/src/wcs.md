@@ -99,8 +99,34 @@ CDELT, and the PC or CD matrix, or the CROTA of an old header, the world coordin
 are the intermediate coordinates and CRVAL, and a celestial pair of axes, e.g., `RA---TAN` and
 `DEC--TAN`, is the projection of the algorithm code of CTYPE (Table 23 of the standard), which has
 the parameters PVi_m, and the rotation of the native coordinates to the celestial coordinates, whose
-parameters are CRVAL, LONPOLE, LATPOLE, and PVi_m. The non-linear spectral axes, the other
-non-linear algorithms, the conventions of the distortions, e.g., `-SIP`, and the time axes are not
+parameters are CRVAL, LONPOLE, LATPOLE, and PVi_m.
+
+## Spectral axes
+
+A spectral axis has a coordinate type of Table 25 of the standard (`FREQ`, `ENER`, `WAVN`, `VRAD`, `WAVE`,
+`VOPT`, `ZOPT`, `AWAV`, `VELO`, or `BETA`) and, if it is not linear, an algorithm code of Table 26 (Greisen
+et al. 2006). `FREQ-W2F` is a frequency that is regularly sampled in wavelength, and `WAVE-LOG` is a
+wavelength that is regularly sampled in its logarithm. The axis is linearly sampled in the variable of
+the first letter of the code, `X`, which is converted to the variable of the third letter, `P`, that
+the type of the coordinate is linearly related to, and then to the coordinate (Eqs. 42 to 47 of the
+paper), with the speed of light and the rest frequency or wavelength, `RESTFRQ` or `RESTWAV`, which the
+conversions of velocities need. The reference value `CRVAL`, the increment `CDELT` (or the matrix), and the
+world coordinates are in the units of `CUNIT`, whose prefixes and alternative units are converted, e.g.,
+`MHz`, `Angstrom`, `km/s`, and `eV`, and the dimensionless types, `ZOPT` and `BETA`, are not scaled.
+
+```julia
+julia> w = hdu.wcs.default;   # CTYPE1 = 'FREQ-W2F', CUNIT1 = 'MHz', CRVAL1 = 1400.0, CDELT1 = 10.0
+
+julia> w([3.0])               # the frequency of pixel 3, in MHz
+1-element Vector{Float64}:
+ 1420.2898550724638
+```
+
+A code or a coordinate type that is not valid for the other, e.g., `FREQ-F2W`, whose coordinate is
+related to frequency and not to wavelength, an axis that needs a rest frequency or wavelength that the
+header does not have, and a unit that is not one of the type, are warnings, and the axis is linear. The
+detector algorithms (`-GRI` and `-GRA`), the table lookup (`-TAB`), the conventions of the distortions,
+e.g., `-SIP`, the conversions of the spectral reference frames (`SPECSYS`), and the time axes are not
 implemented yet, and the axes are linear, with a warning.
 
 ```@docs
