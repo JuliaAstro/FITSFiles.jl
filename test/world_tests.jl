@@ -265,6 +265,63 @@
         @test keys(HDU(data; wcs = w).wcs) == (:default,) && keys(HDU(Image, missing; wcs = w).wcs) == (:default,) && keys(HDU(Bintable, (a = [1.0, 2.0],); wcs = w).wcs) == (:default,)
     end
 
+    @testset "spectral axes" begin
+        c = 299792458.0
+        axis(ctype, crval, cdelt, extra...; pixel = 1.0, unit = nothing) = transform("NAXIS" => 1, "CTYPE1" => ctype, "CRPIX1" => pixel, "CRVAL1" => crval, "CDELT1" => cdelt,
+            (isnothing(unit) ? () : ("CUNIT1" => unit,))..., extra...)
+        #  a linear axis is S = S_r + w (Eq. 4 of Paper III), and the logarithmic axis is S = S_r exp(w/S_r) (Eq. 5)
+        @test @test_logs(axis("FREQ", 1.4e9, 1e6))([3.0]) ≈ [1.402e9]
+        @test @test_logs(axis("WAVE-LOG", 5e-7, 1e-10))([3.0]) ≈ [5e-7 * exp(2e-10 / 5e-7)] && @test_logs(axis("FREQ-LOG", 1.4e9, 1e6))([1.0]) == [1.4e9]
+        #  the closed forms of Table 5 of Paper III, where w is the intermediate coordinate that has the units of S
+        νr, λr, zr, Zr, vr, w = 1.4e9, 0.21, 0.5, 1e7, 1e5, 1e3
+        @test axis("FREQ-W2F", νr, 1e7)([2.0]) ≈ [νr^2 / (νr - 1e7)]                                                             # Eq. 48
+        @test axis("WAVE-F2W", λr, 1e-3)([2.0]) ≈ [λr^2 / (λr - 1e-3)]                                                           # Eq. 52
+        @test axis("ZOPT-F2W", zr, 0.01, "RESTWAV" => λr)([2.0]) ≈ [(zr * (1 + zr) + 0.01) / (1 + zr - 0.01)]                    # Eq. 56
+        @test axis("VOPT-F2W", Zr, 1e5, "RESTWAV" => λr)([2.0]) ≈ [(Zr * (c + Zr) + c * 1e5) / (c + Zr - 1e5)]                   # Eq. 55
+        Aλ = (c^2 - vr^2 + c * w) / ((c - vr) * sqrt(c^2 - vr^2))
+        @test axis("VELO-W2V", vr, w, "RESTWAV" => λr)([2.0]) ≈ [c * (Aλ^2 - 1) / (Aλ^2 + 1)]                                    # Eqs. 49 and 50
+        @test axis("VRAD-W2F", vr, w, "RESTFRQ" => 1.4e9)([2.0]) ≈ [(vr * (c - vr) + c * w) / (c - vr + w)]                      # Eq. 51
+        #  the rest frequency and the rest wavelength are the same feature (Sect. 3.4.4)
+        @test axis("VELO-W2V", vr, w, "RESTFRQ" => c / λr)([2.0]) ≈ axis("VELO-W2V", vr, w, "RESTWAV" => λr)([2.0])
+        @test axis("VELO-F2V", vr, w, "RESTFRQ" => 1.4e9)([2.0]) ≈ axis("VELO-F2V", vr, w, "RESTWAV" => c / 1.4e9)([2.0])
+        #  the coordinate has the reference value at the reference pixel, and the slope of the increment there (Eq. 43), for every algorithm code of a type of
+        #  Table 1, with the air wavelength, and the other types, in the chain
+        reference = Dict("FREQ" => (1.4e9, 1e5), "ENER" => (1e-24, 1e-28), "WAVN" => (5.0, 1e-3), "VRAD" => (1e5, 1e2), "WAVE" => (0.21, 1e-5), "VOPT" => (1e5, 1e2),
+            "ZOPT" => (0.3, 1e-4), "AWAV" => (0.21, 1e-5), "VELO" => (1e5, 1e2), "BETA" => (0.01, 1e-5))
+        associate = Dict("FREQ" => 'F', "ENER" => 'F', "WAVN" => 'F', "VRAD" => 'F', "WAVE" => 'W', "VOPT" => 'W', "ZOPT" => 'W', "AWAV" => 'A', "VELO" => 'V', "BETA" => 'V')
+        count = 0
+        for (type, (crval, cdelt)) in reference, x in "FWVA"
+            x == associate[type] && continue
+            w = axis("$type-$(x)2$(associate[type])", crval, cdelt, "RESTFRQ" => 1.42e9; pixel = 5.0)
+            h = 1e-3
+            @test w([5.0]) ≈ [crval] rtol = 1e-12
+            @test (w([5.0 + h])[1] - w([5.0 - h])[1]) / 2h ≈ cdelt rtol = 1e-5
+            @test inverse(w)(w([8.0])) ≈ [8.0] rtol = 1e-6
+            count += 1
+        end
+        @test count == 30
+        #  the units of CUNIT are those of the algorithm: the world coordinates are in the units of CUNIT too
+        si = axis("FREQ-W2F", 1.4e9, 1e7)
+        mhz = axis("FREQ-W2F", 1400.0, 10.0; unit = "MHz")
+        @test mhz([3.0]) ≈ si([3.0]) ./ 1e6 && inverse(mhz)(mhz([3.0])) ≈ [3.0]
+        angstrom = axis("WAVE-F2W", 2100.0, 10.0, "RESTFRQ" => 1.4e9; unit = "Angstrom")
+        @test angstrom([4.0]) ≈ axis("WAVE-F2W", 2.1e-7, 1e-9, "RESTFRQ" => 1.4e9)([4.0]) .* 1e10
+        kms = axis("VELO-F2V", 100.0, 1.0, "RESTFRQ" => 1.4e9; unit = "km/s")
+        @test kms([4.0]) ≈ axis("VELO-F2V", 1e5, 1e3, "RESTFRQ" => 1.4e9)([4.0]) ./ 1e3
+        ev = axis("ENER-W2F", 1.0, 0.001, "RESTFRQ" => 1.4e9; unit = "eV")
+        @test ev([2.0]) ≈ axis("ENER-W2F", 1.602176634e-19, 1.602176634e-22, "RESTFRQ" => 1.4e9)([2.0]) ./ 1.602176634e-19
+        #  (the dimensionless types are not scaled)
+        @test axis("ZOPT-F2W", 0.5, 0.01, "RESTWAV" => 0.21; unit = "km/s")([2.0]) ≈ axis("ZOPT-F2W", 0.5, 0.01, "RESTWAV" => 0.21)([2.0])
+        #  a spectral axis with the celestial axes of a cube
+        cube = transform(tan..., "NAXIS" => 3, "CTYPE3" => "FREQ-W2F", "CRPIX3" => 1.0, "CRVAL3" => 1.4e9, "CDELT3" => 1e7)
+        @test cube([1.0, 2.0, 3.0])[1:2] ≈ transform(tan...)([1.0, 2.0]) && cube([1.0, 2.0, 3.0])[3] ≈ axis("FREQ-W2F", 1.4e9, 1e7)([3.0])[1]
+        @test inverse(cube)(cube([10.0, 20.0, 3.0])) ≈ [10.0, 20.0, 3.0]
+        #  the axis that can be made in another version, or is a matrix of the CD form
+        @test transform("NAXIS" => 1, "CTYPE1A" => "FREQ-W2F", "CRPIX1A" => 1.0, "CRVAL1A" => 1.4e9, "CDELT1A" => 1e7; version = 'A')([2.0]) ≈ si([2.0])
+        cd = transform("NAXIS" => 1, "CTYPE1" => "FREQ-W2F", "CRPIX1" => 1.0, "CRVAL1" => 1.4e9, "CD1_1" => 1e7)
+        @test cd([2.0]) ≈ si([2.0])
+    end
+
     @testset "errors and warnings" begin
         #  a parameter that has no default is an error, and a code that is not a projection, and the axes that are not a pair
         @test_throws ArgumentError("PV2_1 is required by the projection COP, but the header does not have it.") transform(
@@ -277,9 +334,19 @@
         @test_logs (:warn, r"are not one pair") transform("CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", "CTYPE3" => "GLON-TAN")
         #  and a linear axis that has the type of a celestial one is linear
         @test @test_logs((:warn, r"are not one pair"), transform("CTYPE1" => "RA---TAN", "CTYPE2" => "FREQ"))([2.0, 3.0]) ≈ [2.0, 3.0] atol = 1e-12 |> identity
-        #  the non-linear spectral axes and the distortions are not implemented yet, and are linear
-        w = @test_logs (:warn, r"CTYPE1 is \"FREQ-F2W\", whose algorithm code F2W is not implemented yet, so the axis is read as a linear axis\.") transform(
-            "NAXIS" => 1, "CTYPE1" => "FREQ-F2W", "CRVAL1" => 3.0, "CRPIX1" => 1.0)
+        #  a spectral axis whose algorithm code or keywords are not valid is linear, with a warning
+        @test @test_logs((:warn, r"CTYPE1 is \"FREQ-F2W\", whose algorithm code F2W is not an algorithm of FREQ, which is linearly related to ν, the variable that the last letter of the code must be"),
+            transform("NAXIS" => 1, "CTYPE1" => "FREQ-F2W", "CRVAL1" => 3.0, "CRPIX1" => 1.0))([2.0]) == [4.0]
+        @test_logs (:warn, r"CTYPE1 is \"ZOPT-F2V\", whose algorithm code F2V is not an algorithm of ZOPT") transform("NAXIS" => 1, "CTYPE1" => "ZOPT-F2V", "CRVAL1" => 3.0)
+        @test_logs (:warn, r"CTYPE1 is \"VELO-F2V\", the conversion of (v and ν|ν and v) needs the rest frequency or wavelength of the spectral feature, but the header does not have RESTFRQ or RESTWAV, so the axis is read as a linear axis\.") transform(
+            "NAXIS" => 1, "CTYPE1" => "VELO-F2V", "CRVAL1" => 1e5, "CRPIX1" => 1.0)
+        @test_logs (:warn, r"whose logarithmic algorithm needs a reference value that is not zero") transform("NAXIS" => 1, "CTYPE1" => "WAVE-LOG")
+        @test_logs (:warn, r"CUNIT1 is \"m\", which is not a unit of 𝐓.*, the dimension of the spectral coordinate type of CTYPE1.*It is read as Hz\.") transform(
+            "NAXIS" => 1, "CTYPE1" => "FREQ-W2F", "CUNIT1" => "m", "CRVAL1" => 1.4e9)
+        @test_logs (:warn, r"CUNIT1 is \"nonsense\"") transform("NAXIS" => 1, "CTYPE1" => "FREQ-W2F", "CUNIT1" => "nonsense", "CRVAL1" => 1.4e9)
+        #  the non-linear spectral axes of the detector, the table, and the distortions are not implemented yet, and are linear
+        w = @test_logs (:warn, r"CTYPE1 is \"FREQ-GRI\", whose algorithm code GRI is not implemented yet, so the axis is read as a linear axis\.") transform(
+            "NAXIS" => 1, "CTYPE1" => "FREQ-GRI", "CRVAL1" => 3.0, "CRPIX1" => 1.0)
         @test w([2.0]) == [4.0]
         @test_logs (:warn, r"CTYPE1 is \"RA---TAN-SIP\", which has a convention of a distortion that is not implemented yet, so it is not used\.") (:warn,
             r"CTYPE2 is \"DEC--TAN-SIP\", which has a convention") transform("CTYPE1" => "RA---TAN-SIP", "CTYPE2" => "DEC--TAN-SIP", "CRPIX1" => 1.0, "CRPIX2" => 1.0)

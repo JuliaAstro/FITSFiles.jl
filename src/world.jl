@@ -32,8 +32,11 @@ The transformation is the linear transformation of the pixel coordinates to the 
 CROTA of old headers, Eqs. 9 to 11), and then the world coordinates, which are the intermediate world coordinates and the reference value (CRVAL) of
 a linear axis, and the celestial coordinates (α, δ) of the pair of axes of a celestial system, which are the projection of the intermediate world
 coordinates by the algorithm code of CTYPEia, e.g., `RA---TAN` and `DEC--TAN`, and the rotation of the native coordinates, whose parameters are CRVAL, LONPOLE, LATPOLE, and PVi_m
-(Sect. 8.3). The projections are those of Table 23 of the standard; a pair of axes whose types have no algorithm code is linear. An axis that has a non-linear
-algorithm that is not a celestial projection, e.g., `FREQ-F2W`, is not implemented yet, and is read as a linear axis, with a warning.
+(Sect. 8.3). The projections are those of Table 23 of the standard; a pair of axes whose types have no algorithm code is linear. A spectral axis (Sect. 8.4, Table 25) that
+has an algorithm code of Table 26 is the chain of Greisen et al. (2006, Sect. 3.4.2): the axis is linearly sampled in the variable of the first letter of the code, and
+the coordinate is converted from it, with the rest frequency or wavelength (RESTFRQ or RESTWAV), where CRVAL, CDELT, and the matrix are in the units of CUNIT, and the
+logarithmic axis, `-LOG`, is S_r exp(w/S_r). An axis that has another non-linear algorithm, e.g., the detector algorithms `-GRI` and `-GRA`, and the table lookup `-TAB`, is
+not implemented yet, and is read as a linear axis, with a warning.
 
 The fields are the keywords:
 
@@ -184,7 +187,9 @@ function transforms(keywords)
     naxes = keywords.naxes
     naxes > 0 || throw(ArgumentError("The WCS of version $(repr(keywords.version)) has no axes."))
     celestial = celestialaxes(keywords)
-    #  The axes that have a non-linear algorithm are not implemented yet, and a coordinate type that is longer than 8 characters is a convention of a distortion
+    #  The spectral axes that have an algorithm (the ones that cannot be made have been warned about, and are linear)
+    spectral = Pair{Int, Any}[]
+    #  The axes that have another non-linear algorithm are not implemented yet, and a coordinate type that is longer than 8 characters is a convention of a distortion
     #  (e.g., RA---TAN-SIP), which is not implemented yet either
     for (i, ctype) in enumerate(keywords.ctype)
         #  (the axes of a longitude or a latitude that are not a pair have been warned about)
@@ -192,6 +197,11 @@ function transforms(keywords)
             (occursin(WCSLONGITUDE, splitctype(ctype)[1]) || occursin(WCSLATITUDE, splitctype(ctype)[1])))
         coordinate, code = splitctype(ctype)
         length(rstrip(ctype)) > 8 && @warn "CTYPE$i is $(repr(rstrip(ctype))), which has a convention of a distortion that is not implemented yet, so it is not used."
+        if haskey(WCSSPECTRAL, coordinate) && !isempty(code)
+            algorithm = spectralaxis(keywords, i, coordinate, code)
+            isnothing(algorithm) || push!(spectral, i => algorithm)
+            continue
+        end
         celestialaxis || isempty(code) || @warn "CTYPE$i is $(repr(rstrip(ctype))), whose algorithm code $code is not implemented yet, so the axis is read as a linear axis."
     end
 
@@ -201,10 +211,17 @@ function transforms(keywords)
     #  The world coordinates of a linear axis are the intermediate world coordinates and the reference value, and those of a celestial axis are the rotation
     offset = copy(keywords.crval)
     isnothing(celestial) || (offset[celestial[1]] = offset[celestial[2]] = 0.0)
+    #  (and that of a spectral axis of an algorithm is the chain that has the reference value)
+    for (i, _) in spectral
+        offset[i] = 0.0
+    end
     #  (the reference value is added by an Affine of the opposite shift, the identity, and the unit scale)
     forward = WC.affine_inv(WC.Affine(-offset, Matrix{Float64}(I, naxes, naxes), ones(naxes))) ∘ linear
     if !isnothing(celestial)
         forward = WC.onaxes(WC.inverse(celestialtransform(keywords, celestial...)), celestial[1:2], (:x, :y)) ∘ forward
+    end
+    for (i, algorithm) in spectral
+        forward = WC.onaxes(algorithm, (i,), (:x,)) ∘ forward
     end
     forward, WC.inverse(forward)
 end
