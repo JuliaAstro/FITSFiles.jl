@@ -61,7 +61,7 @@ Base.copy(records::ScaledRecords) = ScaledRecords(copy(records.parent), records.
 detectpriority(::Type{Random}) = 1
 function fromdata(::Type{Random}, data)
     record = firstrecord(data)
-    record !== nothing && record[end] isa AbstractArray && ndims(record[end]) >= 2
+    record !== nothing && !isempty(record) && record[end] isa AbstractArray && ndims(record[end]) >= 2
 end
 function frommandatory(::Type{Random}, mankeys)
     !haskey(mankeys, "XTENSION") && get(mankeys, "SIMPLE", nothing) === true &&

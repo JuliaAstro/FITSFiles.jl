@@ -797,6 +797,12 @@
             @test inverse(zpx)(zpx(p)) ≈ p atol = 1e-4
         end
 
+        #  a projp that is not a number is an error, and a card of the WAT convention that is not a string is not used
+        bad = replace(zlat, "projp1=1." => "projp1=abc")
+        @test_throws ArgumentError("projp1 of WAT2 is \"abc\", which must be a number.") WCS(; ctype = ["RA---ZPX", "DEC--ZPX"], crpix = [100.0, 100.0], crval = [320.0, 36.0], cd = [-5e-5 1e-7; 2e-7 5e-5],
+            wat = [wat(1, zlng; width = 68); wat(2, bad; width = 68)])
+        @test_logs (:warn, r"WAT1_001 must be a character string \(WAT convention\), but its value is 5\. It is not used\.") WCS(cards("CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", "WAT1_001" => 5))
+
         #  the cards are read as they are, and written with them; the lines of the string are not stripped
         wats = [wat(1, "wtype=tnx axtype=ra lngcor = \"" * polynomial(2, join(clng, " ")) * "\""); wat(2, "wtype=tnx axtype=dec latcor = \"" * polynomial(2, join(clat, " ")) * "\"")]
         header = [cards("CTYPE1" => "RA---TNX", "CTYPE2" => "DEC--TNX", "CRPIX1" => 100.0, "CRPIX2" => 100.0, "CRVAL1" => 310.0, "CRVAL2" => 20.0, "CD1_1" => -7e-5, "CD1_2" => 1e-6, "CD2_1" => 2e-6,
@@ -1342,6 +1348,38 @@
         #  (and a reframed and a retimed WCS are both derived)
         @test_throws ArgumentError wcscards(retime(reframe(WCS(; ctype = ["RA---TAN", "DEC--TAN", "FREQ", "UTC"], crval = [10.0, 20.0, 1.4e9, 0.0], specsys = "BARYCENT", ssysobs = "BARYCENT", dateobs = "2020-01-01",
             time = ["MJDREF" => 58849.0]), "HELIOCEN"); scale = "TT"))
+    end
+
+    @testset "versions of tables that cannot be made" begin
+        #  a version that cannot be made, e.g., a projection that needs a parameter, is a warning when the table is read, once, and the tables that the file has are not made again with
+        #  the other HDUs of the file (-TAB axes)
+        lookup = HDU(Bintable, (WAVELENGTH = [reshape([4000.0, 4010.0, 4025.0, 4045.0], 1, :)],), Card{<:Any}[Card("EXTNAME", "WCS-TAB")])
+        broken = FITSFiles.Logging.with_logger(FITSFiles.Logging.NullLogger()) do
+            HDU(Bintable, (id = Int32[1], image = [ones(Float32, 2, 2)]), Card{<:Any}[Card("1CTYP2", "RA---COP"), Card("2CTYP2", "DEC--COP"), Card("1CTYP2A", "FREQ")])
+        end
+        @test isempty(broken.wcs) || keys(broken.wcs) == (:image,)
+        io = IOBuffer()
+        write(io, [HDU(Primary), broken, lookup])
+        seekstart(io)
+        got = @test_logs (:warn, r"The WCS of version ' ' of the column image cannot be made: PV2_1 is required by the projection COP") fits(io)
+        @test length(got) == 3 && !haskey(getfield(got[2], :wcs), :default)
+    end
+
+    @testset "keywords that have no valid value" begin
+        #  the random and the systematic errors are not negative, and are read as they are with a warning
+        @test_logs (:warn, r"CRDER1 must not be negative \(Sect\. 8\.2\), but its value is -1\.0\. It is read as it is\.") (:warn, r"CSYER2 must not be negative \(Sect\. 8\.2\), but its value is -0\.5") WCS(
+            cards("CTYPE1" => "LINEAR", "CTYPE2" => "LINEAR", "CRDER1" => -1.0, "CSYER2" => -0.5))
+        #  the independent variables of a distortion of Paper IV are different axes of the WCS
+        @test_throws ArgumentError("DP1 has the axes 1, 1 of its independent variables, which must be different axes of the 2 axes of the WCS (Paper IV, Sect. 2.5.1).") WCS(; ctype = ["LINEAR", "LINEAR"],
+            distortions = [(:prior, 1) => (code = "Polynomial", parameters = ["NAXES" => 2, "AXIS.1" => 1, "AXIS.2" => 1])])
+        @test_throws ArgumentError("DQ2 has the axes 1, 3 of its independent variables, which must be different axes of the 2 axes of the WCS (Paper IV, Sect. 2.5.1).") WCS(; ctype = ["LINEAR", "LINEAR"],
+            distortions = [(:sequent, 2) => (code = "Polynomial", parameters = ["NAXES" => 2, "AXIS.1" => 1, "AXIS.2" => 3])])
+        #  the data of a table that is not a NamedTuple have no columns to read the keywords of a row or the coordinates of a table from
+        records = HDU(Bintable, [(a = 1.0f0, b = 2.0f0)], Card{<:Any}[Card("1CTYP1", "FREQ")])
+        @test_throws ArgumentError("The table does not have its columns as a NamedTuple, which the keywords that are columns need.") WCS(records, 1, 1)
+        lookup = HDU(Bintable, [(WAVELENGTH = Float64[4000.0, 4010.0],)], Card{<:Any}[Card("EXTNAME", "WCS-TAB")])
+        @test_throws ArgumentError("The binary table of the -TAB axes does not have its columns as a NamedTuple, which is the data of a table that is not structured as records.") WCS(
+            cards("CTYPE1" => "WAVE-TAB", "PS1_0" => "WCS-TAB", "PS1_1" => "WAVELENGTH"); tables = lookup)
     end
 
     @testset "time keywords of tables" begin
