@@ -718,4 +718,14 @@
         @test length(take!(io)) == 2880 * 2
     end
 
+    @testset "Conform without data" begin
+        #  a Conform HDU that has no data is written as its header, with the checksum too, which writes the data that are missing
+        hdu = HDU(FITSFiles.Conform, missing)
+        @test ismissing(hdu.data)
+        plain, summed = IOBuffer(), IOBuffer()
+        write(plain, hdu)
+        write(summed, hdu; checksum = true)
+        @test length(take!(plain)) == 2880 && length(take!(summed)) == 2880
+    end
+
 end

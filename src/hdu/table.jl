@@ -27,7 +27,7 @@ TTYPEn, in any order. The fields without a TTYPEn are named `column1`, `column2`
 struct Table <: AbstractHDU end
 
 #  The data of a Table HDU are strings
-fromdata(::Type{Table}, data) = eltype(data) <: AbstractString
+fromdata(::Type{Table}, data) = eltype(data) !== Union{} && eltype(data) <: AbstractString
 frommandatory(::Type{Table}, mankeys) = isequal(xtensionvalue(mankeys), "TABLE")
 registerhdu!(Table)
 

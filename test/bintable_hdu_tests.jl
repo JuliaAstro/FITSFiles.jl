@@ -2397,4 +2397,31 @@
         @test bytesof(fits(path)) == less
     end
 
+    ####    The data of a header that has no data, and the types of the columns that have no value    ####
+
+    @testset "header only" begin
+        #  a header that describes the fields and the rows has the data that are zeros: the integers, the floating-point numbers, the blank strings, the bits, and the arrays, as the
+        #  columns, or as the records
+        cards() = Card{<:Any}[Card("XTENSION", "BINTABLE"), Card("BITPIX", 8), Card("NAXIS", 2), Card("NAXIS1", 29), Card("NAXIS2", 2), Card("PCOUNT", 0), Card("GCOUNT", 1), Card("TFIELDS", 5),
+            Card("TFORM1", "1J"), Card("TTYPE1", "a"), Card("TFORM2", "3E"), Card("TTYPE2", "b"), Card("TFORM3", "4A"), Card("TTYPE3", "c"), Card("TFORM4", "5X"), Card("TTYPE4", "d"),
+            Card("TFORM5", "1D"), Card("TTYPE5", "e")]
+        columns = HDU(Bintable, missing, cards())
+        @test columns.data == (a = Int32[0, 0], b = zeros(Float32, 2, 3), c = ["    ", "    "], d = [BitVector(zeros(5)), BitVector(zeros(5))], e = [0.0, 0.0])
+        records = HDU(Bintable, missing, cards(); record = true)
+        @test length(records.data) == 2 && all(r -> r == (a = Int32(0), b = zeros(Float32, 3), c = "    ", d = BitVector(zeros(5)), e = 0.0), records.data)
+        #  (and they are written and read as the same, where the blank strings are empty, as the trailing blanks of a string are not part of its value)
+        io = IOBuffer()
+        write(io, [HDU(Primary), columns])
+        seekstart(io)
+        again = fits(io)[2].data
+        @test again.a == columns.data.a && again.b == columns.data.b && again.d == columns.data.d && again.e == columns.data.e && again.c == ["", ""]
+
+        #  the type of a column whose values are all missing is that of its element type: zero for numbers, an empty string, or an empty array, and a type that has no zero is an error
+        @test FITSFiles.definedvalue(Union{Missing, Float32}[missing, missing]) === 0.0f0
+        @test FITSFiles.definedvalue(Union{Missing, String}[missing]) == ""
+        @test FITSFiles.definedvalue(Union{Missing, Vector{Float32}}[missing]) isa Vector{Float32} && isempty(FITSFiles.definedvalue(Union{Missing, Vector{Float32}}[missing]))
+        @test FITSFiles.definedvalue(Union{Missing, Int16}[missing, Int16(3)]) === Int16(3)
+        @test_throws ArgumentError("the type of a field of missing values cannot be determined") FITSFiles.definedvalue(Union{Missing, Symbol}[missing])
+    end
+
 end
