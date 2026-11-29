@@ -17,11 +17,12 @@ export Primary, Conform, Random, Image, Table, Bintable, ZImage, ZTable
 export IUEImage, A3DTable, Foreign, Dump
 export Card, HDU, fits, mapdata
 export info, units
-export wcsversions, wcscards, linearmatrix, timeaxes, timereference, WCS, inverse
+export wcsversions, wcscards, reframe, linearmatrix, timeaxes, timereference, WCS, inverse
 
 using LinearAlgebra: I, det
 using Logging: Logging
 using Polynomials: Polynomials
+using SOFA: SOFA
 using SpecialPolynomials: SpecialPolynomials
 using WorldCoordinates: WorldCoordinates, inverse
 using Mmap: Mmap
@@ -58,6 +59,7 @@ include("wcs/wcs.jl")
 include("wcs/world.jl")
 include("wcs/spatial.jl")
 include("wcs/spectral.jl")
+include("wcs/frames.jl")
 include("wcs/tabular.jl")
 include("wcs/distortion.jl")
 include("wcs/temporal.jl")
