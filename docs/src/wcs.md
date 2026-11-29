@@ -140,8 +140,8 @@ julia> w([1.0])               # the first pixel, which is not 5225.2 + 0.4334 * 
 A code or a coordinate type that is not valid for the other, e.g., `FREQ-F2W`, whose coordinate is
 related to frequency and not to wavelength, an axis that needs a rest frequency or wavelength that the
 header does not have, and a unit that is not one of the type, are warnings, and the axis is linear. The
-conventions of the distortions,
-e.g., `-SIP`, the conversions of the spectral reference frames (`SPECSYS`), and the time axes are not
+other conventions of the distortions,
+e.g., `-ZPX`, the conversions of the spectral reference frames (`SPECSYS`), and the time axes are not
 implemented yet, and the axes are linear, with a warning.
 
 ## Table lookup axes
@@ -190,6 +190,30 @@ julia> fits("spectrum.fits")[2].wcs.default([2.5])
 A table that the file does not have, or has more than once, a column that the table does not have, a `PVi_3` that are not the `M` axes of the array, and
 a coordinate array that does not have the dimensions of the axes, are warnings when the HDU is read, and the WCS is not used, and they are errors for the constructor of a `WCS`. The axes of
 a binary table or of a pixel list that have their own table-lookup keywords (Sect. 6.1.4) are not implemented yet.
+
+## Distortions
+
+Two conventions of a distortion of the celestial axes that are polynomials are implemented. Neither is part of the standard.
+
+**SIP** (Shupe et al. 2005) is the suffix `-SIP` of the coordinate types of both axes of the celestial system, e.g., `RA---TAN-SIP` and `DEC--TAN-SIP`. The pixel offsets from the
+reference pixel, `u = p₁ - CRPIX₁` and `v = p₂ - CRPIX₂`, are corrected before the linear transformation: `u + f(u, v)` and `v + g(u, v)`, where `f` and `g` are the
+polynomials of the keywords `A_p_q` and `B_p_q` of the powers `u^p v^q` with `2 ≤ p + q ≤ A_ORDER` (or `B_ORDER`), which are zero if the header does not have them. `A_ORDER` and
+`B_ORDER` are required. The keywords have no version code, so every WCS that has the suffix has them, and the `sip` field of the WCS has them (see [`WCS`](@ref)). The inverse
+polynomials `AP_p_q` and `BP_p_q` are kept as they are, but are not used: the inverse of the WCS solves for the pixel, which is exact.
+
+**TPV** is the algorithm code `TPV` in place of `TAN`, e.g., `RA---TPV`. The parameters `PVi_m` for `m` from 0 to 39 of the axes are the coefficients of the polynomial of the
+terms 1, `x`, `y`, `r`, `x²`, `xy`, `y²`, `x³`, ..., `r⁷`, which corrects the intermediate world coordinates (in degrees) before the tangent-plane projection: the polynomial of the
+latitude axis has `x` and `y` the other way round, and the coefficient of `x` (`PVi_1`) is 1 if it is not given. The parameters are not those of a projection, so the fiducial point and
+the pole of the TAN projection have their defaults.
+
+```julia
+julia> w = hdu.wcs.default;    # CTYPE1 = 'RA---TAN-SIP', CTYPE2 = 'DEC--TAN-SIP', A_ORDER = 2, B_ORDER = 2, ...
+
+julia> w([50.0, 200.0])        # the pixel after the polynomials correct it
+2-element Vector{Float64}:
+ 45.02621176338889
+ 30.0207463255214
+```
 
 ```@docs
 WCS

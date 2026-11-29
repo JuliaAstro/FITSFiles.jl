@@ -14,6 +14,8 @@ const WCSPARAMETERPATTERN = r"^(PV|PS)([1-9]\d?)_(0|[1-9]\d?)([A-Z]?)$"
 #  The keywords of the description: WCSAXESa, WCSNAMEa, LONPOLEa, LATPOLEa, EQUINOXa, RADESYSa (Sect. 8.3), and RESTFRQa, RESTWAVa, SPECSYSa,
 #  SSYSOBSa, SSYSSRCa, VELOSYSa, ZSOURCEa, and VELANGLa (Sect. 8.4)
 const WCSGLOBALPATTERN = r"^(WCSAXES|WCSNAME|LONPOLE|LATPOLE|EQUINOX|RADESYS|RESTFRQ|RESTWAV|SPECSYS|SSYSOBS|SSYSSRC|VELOSYS|ZSOURCE|VELANGL)([A-Z]?)$"
+#  The keywords of the SIP convention of a distortion (Shupe et al. 2005): A_ORDER, A_p_q, B_ORDER, B_p_q, AP_ORDER, AP_p_q, BP_ORDER, and BP_p_q, which have no version code
+const WCSSIPPATTERN = r"^(A|B|AP|BP)_(ORDER|\d+_\d+)$"
 #  CROTAi has no version code. It is deprecated (Sect. 8.2).
 const WCSROTATIONPATTERN = r"^CROTA([1-9]\d?)$"
 
@@ -236,12 +238,23 @@ function wcskeywords(cards::Cards, version::Char = ' ')
     end
     obsgeo = (unversioned("OBSGEO-X", Float64, nothing), unversioned("OBSGEO-Y", Float64, nothing), unversioned("OBSGEO-Z", Float64, nothing))
     obsgeo = any(isnothing, obsgeo) ? nothing : obsgeo
+    #  (and the keywords of the SIP convention, whose orders are integers)
+    sip = Dict{String, Float64}()
+    for (k, card) in enumerate(cards)
+        occursin(WCSSIPPATTERN, card.key) || continue
+        value = joinvalue(cards, k)
+        if !(value isa Real) || value isa Bool || (endswith(card.key, "_ORDER") && !isinteger(value))
+            @problem "$(card.key) must be $(endswith(card.key, "_ORDER") ? "an integer" : "a floating-point number") (SIP convention), but its value is $(repr(value)). It is not used."
+        else
+            sip[card.key] = Float64(value)
+        end
+    end
     dateobs = unversioned("DATE-OBS", String, nothing)
     mjdobs = unversioned("MJD-OBS", Float64, nothing)
     #  The MJD-OBS is that of DATE-OBS if it is not given (Sect. 8.3)
     isnothing(mjdobs) && !isnothing(dateobs) && (mjdobs = datetomjd(dateobs))
 
-    (; version, name, naxes, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, lonpole, latpole, radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, obsgeo, mjdobs, dateobs,
+    (; version, name, naxes, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, sip, lonpole, latpole, radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, obsgeo, mjdobs, dateobs,
         mjdavg = unversioned("MJD-AVG", Float64, nothing), dateavg = unversioned("DATE-AVG", String, nothing))
 end
 

@@ -489,7 +489,82 @@
         @test WCS(; ctype = ["RA---TAB"], ps = [(1, 0) => "WCS-TAB", (1, 1) => "COORDS"], tables = [sky])([2.0]) == [11.0]
     end
 
+    @testset "distortions" begin
+        #  the SIP convention (Shupe et al. 2005): the polynomials of the pixel offsets from CRPIX correct the pixel coordinates before the linear transformation, and the
+        #  coefficients are those of the Spitzer IRAC channel 4 of the paper
+        sip = ["A_ORDER" => 2.0, "A_0_2" => 1.569e-5, "A_1_1" => 5.232e-5, "A_2_0" => 3.31e-5, "B_ORDER" => 2.0, "B_0_2" => 4.172e-5, "B_1_1" => 2.213e-5, "B_2_0" => -9.819e-7]
+        cd = [-2.9e-4 1e-6; 2e-6 2.9e-4]
+        w = WCS(; ctype = ["RA---TAN-SIP", "DEC--TAN-SIP"], crpix = [128.0, 128.0], crval = [45.0, 30.0], cd, sip)
+        plain = WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [128.0, 128.0], crval = [45.0, 30.0], cd)
+        f(u, v) = 1.569e-5v^2 + 5.232e-5u * v + 3.31e-5u^2
+        g(u, v) = 4.172e-5v^2 + 2.213e-5u * v - 9.819e-7u^2
+        for p in ([50.0, 200.0], [128.0, 128.0], [250.0, 10.0])
+            u, v = p .- 128.0
+            @test w(p) ≈ plain([p[1] + f(u, v), p[2] + g(u, v)]) atol = 1e-12
+            @test inverse(w)(w(p)) ≈ p atol = 1e-6
+        end
+        #  (there is no correction at the reference pixel, and the keywords of a polynomial that are not there are zero)
+        @test w([128.0, 128.0]) == plain([128.0, 128.0]) && w([50.0, 200.0]) != plain([50.0, 200.0])
+        @test WCS(; ctype = ["RA---TAN-SIP", "DEC--TAN-SIP"], crpix = [128.0, 128.0], crval = [45.0, 30.0], cd, sip = ["A_ORDER" => 3.0, "A_3_0" => 1e-9, "B_ORDER" => 2.0])([200.0, 128.0]) ≈
+            plain([200.0 + 1e-9 * 72.0^3, 128.0]) atol = 1e-12
+        #  the pair of the axes can be any two, and the other axes are not corrected
+        w3 = WCS(; ctype = ["FREQ", "RA---TAN-SIP", "DEC--TAN-SIP"], crpix = [1.0, 128.0, 128.0], crval = [1.4e9, 45.0, 30.0], cdelt = [1e6, 1.0, 1.0], pc = [1.0 0 0; 0 -2.9e-4 1e-6; 0 2e-6 2.9e-4],
+            sip)
+        @test w3([3.0, 50.0, 200.0])[2:3] ≈ w([50.0, 200.0]) && w3([3.0, 50.0, 200.0])[1] ≈ 1.402e9
+
+        #  the keywords are read from the cards, are written with them, and are kept as they were
+        keywords = ["CTYPE1" => "RA---TAN-SIP", "CTYPE2" => "DEC--TAN-SIP", "CRPIX1" => 128.0, "CRPIX2" => 128.0, "CRVAL1" => 45.0, "CRVAL2" => 30.0, "CD1_1" => -2.9e-4,
+            "CD1_2" => 1e-6, "CD2_1" => 2e-6, "CD2_2" => 2.9e-4, "A_ORDER" => 2, "A_0_2" => 1.569e-5, "A_1_1" => 5.232e-5, "A_2_0" => 3.31e-5, "B_ORDER" => 2, "B_0_2" => 4.172e-5,
+            "B_1_1" => 2.213e-5, "B_2_0" => -9.819e-7, "AP_ORDER" => 2, "AP_1_0" => 1e-3, "BP_ORDER" => 2]
+        hdu = HDU(Image, ones(Float32, 4, 4), cards(keywords...))
+        @test hdu.wcs.default.sip == Dict(sip..., "AP_ORDER" => 2.0, "AP_1_0" => 1e-3, "BP_ORDER" => 2.0) && hdu.wcs.default([50.0, 200.0]) ≈ w([50.0, 200.0])
+        io = IOBuffer()
+        write(io, [HDU(Primary), hdu])
+        seekstart(io)
+        @test getfield(fits(io)[2], :cards) == getfield(hdu, :cards)
+        generated = FITSFiles.wcscards(w)
+        @test [card.key for card in generated if occursin(r"^(A|B)_", card.key)] == ["A_ORDER", "A_0_2", "A_1_1", "A_2_0", "B_ORDER", "B_0_2", "B_1_1", "B_2_0"]
+        @test generated[findfirst(c -> c.key == "A_ORDER", generated)].value == 2
+        #  a WCS that is given to an HDU replaces the cards of the SIP keywords that the HDU has
+        replaced = HDU(Image, ones(Float32, 4, 4), cards(keywords...); wcs = WCS(; ctype = ["RA---TAN-SIP", "DEC--TAN-SIP"], crpix = [128.0, 128.0], cd, sip = ["A_ORDER" => 2.0, "A_2_0" => 7e-5, "B_ORDER" => 2.0]))
+        io = IOBuffer()
+        write(io, [HDU(Primary), replaced])
+        seekstart(io)
+        @test fits(io)[2].wcs.default.sip == Dict("A_ORDER" => 2.0, "A_2_0" => 7e-5, "B_ORDER" => 2.0)
+
+        #  the TPV convention: the polynomials of the parameters PVi_m correct the intermediate world coordinates, and the projection is the tangent plane, so the
+        #  polynomials are the same, and the parameters of the latitude axis are the other way round, with the coefficients of the Palomar Transient Factory of WCSLIB
+        pv1 = [1 => 1.0, 4 => -0.016169561788921, 5 => -0.0051747493874632, 6 => -0.00023850435805678, 7 => 0.00629760478963159, 8 => 0.00397207946734115, 9 => -0.00067729620645185,
+            10 => 0.00050354679706662, 12 => -0.00097355342974408, 13 => -0.00102312736844768, 14 => 0.00025362356834782, 15 => -0.00020021192475813, 16 => -6.2162660705097e-05]
+        pv2 = [1 => 1.0, 4 => -0.00074364565692291, 5 => 0.00018425002539649, 6 => 0.0219715919766664, 7 => -7.544977526374e-05, 8 => 0.00064935718511019, 9 => -0.00081219646536117,
+            10 => -0.0105098433615178, 12 => -2.1755521894303e-05, 13 => -7.9010371768005e-05, 14 => -0.00015571170306733, 15 => 0.00016933561718011, 16 => 0.00186540574051853,
+            3 => 0.001, 11 => 0.01]
+        pv = [[(1, m) => v for (m, v) in pv1]; [(2, m) => v for (m, v) in pv2]]
+        cd = [-2.9e-4 0.0; 0.0 2.9e-4]
+        tpv = WCS(; ctype = ["RA---TPV", "DEC--TPV"], crpix = [1024.0, 1024.0], crval = [80.0, -14.0], cd, pv)
+        tangent = WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [0.0, 0.0], crval = [80.0, -14.0])
+        terms(x, y) = (1.0, x, y, hypot(x, y), x^2, x * y, y^2, x^3, x^2 * y, x * y^2, y^3, hypot(x, y)^3, x^4, x^3 * y, x^2 * y^2, x * y^3, y^4)
+        polynomial(coefficients, x, y) = sum(get(coefficients, m, 0.0) * term for (m, term) in zip(0:16, terms(x, y)))
+        for p in ([1.0, 1.0], [1024.0, 1024.0], [1500.0, 300.0])
+            ξ, η = cd * (p .- 1024.0)
+            @test tpv(p) ≈ tangent([polynomial(Dict(pv1), ξ, η), polynomial(Dict(pv2), η, ξ)]) atol = 1e-10
+            @test inverse(tpv)(tpv(p)) ≈ p atol = 1e-6
+        end
+        #  (the keywords of the projection of the longitude axis are the coefficients, and the others are those of the header)
+        @test WCS(; ctype = ["RA---TPV", "DEC--TPV"], crpix = [1024.0, 1024.0], crval = [80.0, -14.0], cd)([1500.0, 300.0]) ≈
+            WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [1024.0, 1024.0], crval = [80.0, -14.0], cd)([1500.0, 300.0]) atol = 1e-12
+        #  a TPV WCS is written with the code and the parameters
+        @test any(card -> card.key == "CTYPE1" && card.value == "RA---TPV", FITSFiles.wcscards(tpv)) && count(card -> startswith(card.key, "PV"), FITSFiles.wcscards(tpv)) == length(pv)
+
+        #  the SIP convention needs the orders, which must be 2 or more, and keywords that are not numbers are not used
+        @test_throws ArgumentError("The SIP convention of the CTYPEs that end in -SIP needs A_ORDER, but the header does not have it.") WCS(; ctype = ["RA---TAN-SIP", "DEC--TAN-SIP"])
+        @test_throws ArgumentError("A_ORDER is 1, which must be an integer of 2 or more (SIP convention).") WCS(; ctype = ["RA---TAN-SIP", "DEC--TAN-SIP"], sip = ["A_ORDER" => 1.0, "B_ORDER" => 2.0])
+        @test_logs (:warn, r"A_ORDER must be an integer \(SIP convention\), but its value is \"two\"\. It is not used\.") (:warn, r"The WCS of version ' ' cannot be made: The SIP convention") HDU(
+            Image, ones(Float32, 2, 2), cards("CTYPE1" => "RA---TAN-SIP", "CTYPE2" => "DEC--TAN-SIP", "A_ORDER" => "two", "B_ORDER" => 2))
+    end
+
     @testset "errors and warnings" begin
+
 
         #  a parameter that has no default is an error, and a code that is not a projection, and the axes that are not a pair
         @test_throws ArgumentError("PV2_1 is required by the projection COP, but the header does not have it.") transform(
@@ -515,8 +590,13 @@
         #  the table lookup needs the table of another HDU
         @test_throws ArgumentError("CTYPE1 is \"FREQ-TAB\", whose coordinates are in a binary table of another HDU of the file, which is not given.") transform(
             "NAXIS" => 1, "CTYPE1" => "FREQ-TAB", "CRVAL1" => 3.0, "CRPIX1" => 1.0)
-        #  and the distortions are not implemented yet, and are linear
-        @test_logs (:warn, r"CTYPE1 is \"RA---TAN-SIP\", which has a convention of a distortion that is not implemented yet, so it is not used\.") (:warn,
-            r"CTYPE2 is \"DEC--TAN-SIP\", which has a convention") transform("CTYPE1" => "RA---TAN-SIP", "CTYPE2" => "DEC--TAN-SIP", "CRPIX1" => 1.0, "CRPIX2" => 1.0)
+        #  and the conventions of the distortions that are not implemented yet are linear
+        @test_logs (:warn, r"CTYPE1 is \"RA---TAN-ZPX\", which has a convention of a distortion that is not implemented yet, so it is not used\.") (:warn,
+            r"CTYPE2 is \"DEC--TAN-ZPX\", which has a convention") transform("CTYPE1" => "RA---TAN-ZPX", "CTYPE2" => "DEC--TAN-ZPX", "CRPIX1" => 1.0, "CRPIX2" => 1.0)
+        #  (the suffix -SIP is that of both of the axes of a celestial system)
+        @test_logs (:warn, r"are not one pair") (:warn, r"CTYPE1 is \"RA---TAN-SIP\", which has a convention of a distortion") transform(
+            "CTYPE1" => "RA---TAN-SIP", "CTYPE2" => "FREQ", "CRPIX1" => 1.0, "CRPIX2" => 1.0)
+        @test_logs (:warn, r"CTYPE1 is \"RA---TAN-SIP\", which has a convention") transform(
+            "CTYPE1" => "RA---TAN-SIP", "CTYPE2" => "DEC--TAN", "CRPIX1" => 1.0, "CRPIX2" => 1.0, "A_ORDER" => 2, "B_ORDER" => 2)
     end
 end
