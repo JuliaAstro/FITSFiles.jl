@@ -186,8 +186,21 @@ axis, `iCZPHn` and `iCPERn` (`iCZPna` and `iCPRna` of an alternative description
 system of the image of another column (Paper I, Sect. 3.5): `WCSTna` of the target has a value that `WCSXna` of the reference has, and the WCS of the version and the column of the
 reference has the keywords of the target, so `hdu.wcs.noise.A` of `WCSX4A = 'XREF2'` is the WCS of the target `WCST2B = 'XREF2'` of column 2 with the version `'A'` and the column 4, and the cards
 stay as they are. The reference must not have other keywords of its version, and a target that is itself a reference, a value that no target has, or more than one has, is a warning,
-and the WCS is not used. A WCS that is given to the column replaces the reference, and its cards, which have no `WCSXna`, are written. The parameter arrays (`iVn_Xa`), and the keywords that
-are the columns of a table that have a different value in each row (the Green Bank convention) are not read yet.
+and the WCS is not used. A WCS that is given to the column replaces the reference, and its cards, which have no `WCSXna`, are written.
+
+A keyword of a table may be a column that has its value in each row (the Green Bank convention, Appendix L of the standard), e.g., `1CRVL2`, a column of the reference values of the first axis of
+the images in column 2, which has precedence over the keyword of the header. The images of a column have the values of their row in `WCS(hdu, column, row, version = ' ')`, the column by its
+number or its name: the keywords of the axes, the matrix, the parameters, and the description, the keywords of the observation and the time (`DATE-OBS`, `OBSGEO-X`, `TIMESYS`, ...), and the array of
+the parameters `iVn_Xa`, whose cell has the parameters `PVi_0`, `PVi_1`, ... of the axis `i` of the image in column `n`. A version that has a keyword that is a column is not a WCS of the header,
+so it is not in `hdu.wcs`, which has the WCSs that are the same in every row.
+
+```julia
+julia> hdu = fits("spectra.fits")[2];    # the column 1CRVL2 has the reference values of the images of the column 2, which is `spec`
+
+julia> WCS(hdu, :spec, 3)([1.0])    # the world coordinates of the first pixel of the image of the third row
+1-element Vector{Float64}:
+ 3.0e9
+```
 
 `hdu.wcs` of a table has the WCSs of the pixel list as `hdu.wcs.default` and `hdu.wcs.A`, as for an image, whose axes are the columns of the coordinates in order of the column number,
 so `hdu.wcs.default.columns` gives them, and a WCS is called with the vector of the values of those columns. The image of a column of a binary table is the `NamedTuple` of its versions,

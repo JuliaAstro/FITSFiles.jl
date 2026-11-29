@@ -1073,6 +1073,40 @@
         @test FITSFiles.parse(FITSFiles.BintableForm(), "WCSX12B").column == 12 && isnothing(parse(FITSFiles.BintableForm(), "WCST12B")) && isnothing(parse(FITSFiles.PixelListForm(), "WCSX3"))
     end
 
+    @testset "keywords that are columns of tables" begin
+        #  a keyword of a binary table may be a column that has its value in each row (the Green Bank convention, Appendix L), which has precedence over the keyword of the header: the column
+        #  1CRVL2 is the reference value of the images of the column 2 in each row, and the column 2V3_X is the array of the parameters m = 0, 1, ... of the axis 2 of the images of the column 3
+        header = Card{<:Any}[Card("1CTYP2", "FREQ"), Card("1CRPX2", 1.0), Card("1CDLT2", 1.0e6), Card("1CRVL2", 5.0), Card("1CTYP4", "FREQ"), Card("1CRPX4", 1.0), Card("1CRVL4", 1.0e9),
+            Card("1CDLT4", 1.0e6), Card("1CTYP3", "RA---ZPN"), Card("2CTYP3", "DEC--ZPN"), Card("1CDLT3", -0.01), Card("2CDLT3", 0.01), Card("1CRPX3", 1.0), Card("2CRPX3", 1.0)]
+        data = NamedTuple{(:id, :spec, :sky, :flux, Symbol("1CRVL2"), Symbol("2V3_X"), Symbol("DATE-OBS"))}((Int32[1, 2], [ones(Float32, 4) for _ in 1:2], [ones(Float32, 2, 2) for _ in 1:2],
+            [ones(Float32, 4) for _ in 1:2], [1.0e9, 2.0e9], [Float32[0, 1, 0.1], Float32[0, 1, 0.2]], ["2020-01-01", "2020-01-02"]))
+        table = HDU(Bintable, data, header)
+        #  (the version of the keywords that are in each row is not a WCS of the header, which the others are, and the keyword that is a column of the observation does not make one)
+        @test :spec ∉ keys(table.wcs) && :sky ∉ keys(table.wcs) && keys(table.wcs) == (:flux,)
+        #  the images have the values of their row
+        for (row, crval, date, parameter) in ((1, 1.0e9, "2020-01-01", 0.1), (2, 2.0e9, "2020-01-02", 0.2))
+            w = WCS(table, :spec, row)
+            @test w.crval == [crval] && w.cdelt == [1.0e6] && w.ctype == ["FREQ"] && w.columns == [2] && w([3.0]) ≈ [crval + 2.0e6] && w.dateobs == date
+            @test WCS(table, 2, row).crval == [crval] && WCS(table, "spec", row)([1.0]) ≈ [crval]
+            z = WCS(table, :sky, row)
+            @test z.pv == Dict((2, 0) => 0.0, (2, 1) => 1.0, (2, 2) => Float64(Float32(parameter))) && z.columns == [3]
+        end
+        #  (the transformation depends on the row, since the parameter does)
+        @test WCS(table, :sky, 1)([2.0, 2.0]) != WCS(table, :sky, 2)([2.0, 2.0])
+        #  the column that is not a keyword of the header has its value, and the keyword of the header that is not a column keeps its value
+        @test WCS(table, :flux, 2).crval == [1.0e9] && WCS(table, :flux, 2).dateobs == "2020-01-02"
+        #  the rows and the columns that the table does not have are errors
+        @test_throws ArgumentError("The row 3 is not one of the 2 rows of the table.") WCS(table, :spec, 3)
+        @test_throws ArgumentError("The row 0 is not one of the 2 rows of the table.") WCS(table, :spec, 0)
+        @test_throws ArgumentError("The table has no column named \"nothere\" (TTYPEn).") WCS(table, :nothere, 1)
+        @test_throws ArgumentError("The column 9 is not one of the 7 columns of the table.") WCS(table, 9, 1)
+        @test_throws ArgumentError("The WCS of the image in the cell of a row is that of a binary table, and the HDU is a Image.") WCS(HDU(Image, ones(Float32, 2, 2)), 1, 1)
+        #  the names of the columns that are keywords
+        @test FITSFiles.rowkeyword("1CRVL2") == (2, ' ') && FITSFiles.rowkeyword("1CRV2B") == (2, 'B') && FITSFiles.rowkeyword("2V3_XA") == (3, 'A') && FITSFiles.rowkeyword("2V3_X") == (3, ' ') && isnothing(FITSFiles.rowkeyword("FLUX"))
+        @test isnothing(parse(FITSFiles.BintableForm(), "")) && isnothing(parse(FITSFiles.PixelListForm(), "")) && !FITSFiles.wcsrowname("") && isnothing(FITSFiles.rowkeyword(""))
+        @test FITSFiles.wcsrowname("DATE-OBS") && FITSFiles.wcsrowname("DOBS3") && FITSFiles.wcsrowname("TIMESYS") && FITSFiles.wcsrowname("TRPOS2") && !FITSFiles.wcsrowname("FLUX")
+    end
+
     @testset "time keywords of tables" begin
         #  a column has its own reference position and direction (TRPOSn and TRDIRn, Sects. 9.2.3 and 9.2.4), which override those of the header, and the zero point and the period of
         #  a phase axis (iCZPHn and iCPERn, and iCZPna and iCPRna of an alternative description), and the keywords of a table, TIMEOFFS, TIMEDEL, and TIMEPIXR, are allowed

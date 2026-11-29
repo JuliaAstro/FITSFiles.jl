@@ -84,6 +84,7 @@ end
 
 #  The keyword of a key in the form of the image of a column of a binary table, whose column is that of the keyword
 function Base.parse(::BintableForm, key::AbstractString, index::Integer = 0)
+    isempty(key) && return nothing
     for (name, primary, alternative) in BINTABLEAXISKEYS, pattern in (primary, alternative)
         m = match(pattern, key)
         isnothing(m) || return WCSCard(name, parse(Int, m[1]), 0, versioncode(m[3]), index, parse(Int, m[2]))
@@ -111,6 +112,7 @@ function Base.parse(form::PixelListForm, key::AbstractString, index::Integer = 0
 end
 
 function parsepixellist(key::AbstractString, index::Integer)
+    isempty(key) && return nothing
     for (name, primary, alternative) in PIXELLISTAXISKEYS, pattern in (primary, alternative)
         m = match(pattern, key)
         isnothing(m) || return WCSCard(name, parse(Int, m[1]), 0, versioncode(m[2]), index, 0)
@@ -177,6 +179,107 @@ function columnversions(cards::Cards)
         isnothing(wcs) || wcs.name in shared || push!(pixels, wcs.version)
     end
     images, pixels
+end
+
+####    The keywords that are the columns of a table (the Green Bank convention, Appendix L of the standard)
+
+#  The column of the array of the parameters of an image, iVn_Xa, whose cell has the parameters m = 0, 1, ... of the axis i of the image in the column n (Paper I, Sect. 3.4)
+const WCSROWPARAMETERS = r"^(\d)(?:PV|V)(\d{1,3})_X([A-Z]?)$"
+const WCSROWOBSERVATION = Regex("^(?:" * join(values(WCSOBSERVATIONKEYS), "|") * ")\\d{1,3}\$")
+
+#  The image column and the version that a keyword of a binary table, whose name is that of a column, gives the values of in each row, or `nothing` if the name is not one of a keyword
+#  of a WCS version: the keywords of the axes, the matrix, the parameters, and the description (Table 22 of the standard), and the arrays of the parameters
+function rowkeyword(name::AbstractString)
+    m = match(WCSROWPARAMETERS, name)
+    isnothing(m) || return (parse(Int, m[2]), versioncode(m[3]))
+    card = parse(BintableForm(), name)
+    isnothing(card) ? nothing : (card.column, card.version)
+end
+
+#  The names of the columns that are the keywords that a WCS reads in each row: those of a version, and the keywords of the observation and the time, which every version has
+wcsrowname(name::AbstractString) = !isnothing(rowkeyword(name)) || haskey(WCSOBSERVATIONKEYS, name) || occursin(WCSROWOBSERVATION, name) || name in WCSTIMEORDER || occursin(r"^TR(POS|DIR)\d{1,3}$", name)
+
+#  The versions of the images of the columns of a table whose keywords have a value in each row, which are not those of a WCS of the header (see `WCS(hdu, column, row)`)
+function rowversions(cards::Cards)
+    versions = Set{Tuple{Int, Char}}()
+    for n in 1:get(cards, "TFIELDS", 0)
+        name = get(cards, "TTYPE$n", nothing)
+        name isa AbstractString || continue
+        found = rowkeyword(strip(name))
+        isnothing(found) || push!(versions, found)
+    end
+    versions
+end
+
+#  The value of a cell of a row of a column, which is the number or the text of the keyword, or the values of an array
+function rowvalue(column::AbstractArray, row::Integer)
+    cell = eltype(column) <: AbstractArray ? column[row] : ndims(column) > 1 ? vec(selectdim(column, 1, row)) : column[row]
+    cell isa AbstractString ? String(strip(cell)) : cell isa AbstractArray ? cell : cell isa Bool ? cell : cell isa Integer ? Int(cell) : cell isa Real ? Float64(cell) : cell
+end
+
+#  The cards of the header with the values of the row for the keywords that are columns, which have precedence over the keywords of the header (Appendix L of the standard)
+function rowcards(hdu::HDU, row::Integer)
+    cards = Card{<:Any}[getfield(hdu, :cards)...]
+    data = hdu.data
+    data isa NamedTuple || throw(ArgumentError("The table does not have its columns as a NamedTuple, which the keywords that are columns need."))
+    rows = get(cards, "NAXIS2", 0)
+    1 <= row <= rows || throw(ArgumentError("The row $row is not one of the $rows rows of the table."))
+    function put(key, value)
+        k = findfirst(card -> card.key == key, cards)
+        isnothing(k) ? push!(cards, Card(key, value)) : (cards[k] = Card(key, value))
+    end
+    for n in 1:get(cards, "TFIELDS", 0)
+        name = strip(string(get(cards, "TTYPE$n", "")))
+        wcsrowname(name) && haskey(data, Symbol(name)) || continue
+        value = rowvalue(data[Symbol(name)], row)
+        m = match(WCSROWPARAMETERS, name)
+        if isnothing(m)
+            put(name, value)
+        else
+            value isa AbstractArray || throw(ArgumentError("The column $name is the array of the parameters of an axis, so its cells are arrays."))
+            for (k, parameter) in enumerate(value)
+                put("$(m[1])V$(m[2])_$(k - 1)$(m[3])", Float64(parameter))
+            end
+        end
+    end
+    cards
+end
+
+#  The number of the column of a binary table that is given by the number or by the name (TTYPEn)
+function columnnumber(hdu::HDU, column)
+    cards = getfield(hdu, :cards)
+    fields = get(cards, "TFIELDS", 0)
+    if column isa Integer
+        1 <= column <= fields || throw(ArgumentError("The column $column is not one of the $fields columns of the table."))
+        return Int(column)
+    end
+    name = string(column)
+    for n in 1:fields
+        strip(string(get(cards, "TTYPE$n", ""))) == name && return n
+    end
+    throw(ArgumentError("The table has no column named $(repr(name)) (TTYPEn)."))
+end
+
+"""
+    WCS(hdu::HDU, column, row, version = ' '; tables = nothing)
+
+The [`WCS`](@ref) of the image in the cell of the `row` of the `column` of a binary table (a `Bintable`), which is given by its number or its name (`TTYPEn`), for a version. The keywords of the WCS that are columns
+of the table have their value in the row, and have precedence over the keywords of the header (the Green Bank convention, Appendix L of the standard): a column named as the keyword of
+the table, e.g., `1CRVL2` for the reference value of the first axis of the image in column 2, and the column `2V3_X` of the array of the parameters of the second axis of the image in
+column 3, whose cell has the parameters `PV2_0`, `PV2_1`, ... Their values are those of the observation too: the columns `DATE-OBS`, `OBSGEO-X`, `TIMESYS`, ... A version whose keywords have
+a value in each row is not in `hdu.wcs`.
+
+```julia
+julia> hdu = fits("spectra.fits")[2];    # the column 1CRVL2 has the reference value of the images of the column 2 in each row
+
+julia> WCS(hdu, :flux, 3)([1.0])
+```
+"""
+function WCS(hdu::HDU, column, row::Integer, version::Char = ' '; tables = nothing)
+    typeofhdu(hdu) === Bintable || throw(ArgumentError("The WCS of the image in the cell of a row is that of a binary table, and the HDU is a $(typeofhdu(hdu))."))
+    keywords = wcskeywords(rowcards(hdu, row), version; form = BintableForm(columnnumber(hdu, column)))
+    forward, backward = transforms(keywords, tables)
+    WCS(values(keywords)..., forward, backward)
 end
 
 #  The WCS of a version in a form, which cannot be made if it has a problem of the keywords that the transformation needs, as for an image: a warning that says why, and is not used
@@ -265,6 +368,7 @@ end
 #  are read (see `maketables!`), with the `tables` that have their tables.
 function makecolumnwcs(cards::Cards, given, S::Type = Bintable, tables = nothing)
     images, pixels = columnversions(cards)
+    rowwise = rowversions(cards)
     givenpixels, givenimages = givencolumnwcs(cards, given, S)
     pixelwcs = Dict{Char, WCS}()
     for version in sort!(collect(pixels))
@@ -282,6 +386,7 @@ function makecolumnwcs(cards::Cards, given, S::Type = Bintable, tables = nothing
         versions = Dict{Char, WCS}()
         for version in sort!(collect(get(images, column, Set{Char}())))
             any(w -> w.version == version, get(givenimages, column, WCS[])) && continue
+            (column, version) in rowwise && continue
             wcs = columnwcs(cards, version, BintableForm(column), "the column $label", tables)
             isnothing(wcs) || (versions[version] = wcs)
         end
