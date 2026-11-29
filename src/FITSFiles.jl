@@ -17,7 +17,7 @@ export Primary, Conform, Random, Image, Table, Bintable, ZImage, ZTable
 export IUEImage, A3DTable, Foreign, Dump
 export Card, HDU, fits, mapdata
 export info, units
-export wcsversions, wcscards, linearmatrix, WCS, inverse
+export wcsversions, wcscards, linearmatrix, timeaxes, timereference, WCS, inverse
 
 using LinearAlgebra: I, det
 using Logging: Logging
@@ -57,6 +57,7 @@ include("wcs/world.jl")
 include("wcs/spectral.jl")
 include("wcs/tab.jl")
 include("wcs/distortion.jl")
+include("wcs/time.jl")
 include("hdu/primary.jl")
 include("hdu/conform.jl")
 include("hdu/image.jl")

@@ -62,6 +62,11 @@ The fields are the keywords:
 - `distortions`, the distortions of Paper IV, whose keys are the tuples of `:prior` or `:sequent` and the axis, and whose values are the `NamedTuple` of the `code` (CPDISja
   or CQDISia), the largest correction, `error` (CPERRja or CQERRia, or `nothing`), and the `parameters` of its record-valued keywords (DPja or DQia), which is the dictionary of the
   field-specifier, e.g., `"TERM.1.COEFF"`, and its value; and `dverr`, the largest error of all of them in pixels (DVERRa, or `nothing`)
+- `time`, the global time keywords (Sect. 9), which have no version code, with the keyword as the key and its value: `TIMESYS`, `MJDREF`, `MJDREFI`, `MJDREFF`, `JDREF`,
+  `JDREFI`, `JDREFF`, `DATEREF`, `TREFPOS`, `TREFDIR`, `PLEPHEM`, `TIMEUNIT`, `TIMEOFFS`, `TIMSYER`, `TIMRDER`, `TIMEDEL`, `TIMEPIXR`, `DATE-BEG`, `DATE-END`, `MJD-BEG`,
+  `MJD-END`, `TSTART`, `TSTOP`, `XPOSURE`, `TELAPSE`, `JEPOCH`, `BEPOCH`, `OBSGEO-B`, `OBSGEO-L`, `OBSGEO-H`, and `OBSORBIT`, whose defaults, e.g., the time scale `UTC`, are those of
+  the standard and are not stored; the dictionary has only the keywords that the header has (see [`timereference`](@ref), and [`timeaxes`](@ref) for the time axes); and `phase`, the zero
+  point (CZPHSia) and the period (CPERIia) of a phase axis, with the keys `(:zero, i)` and `(:period, i)`
 - `sip`, the keywords of the SIP convention of a distortion, which have no version code, with the keyword as the key, e.g., `"A_ORDER"` and `"A_2_0"`, and are empty if the
   header does not have them
 - `lonpole` and `latpole`, which are `nothing` if the header does not have them, since their default values depend on the projection, `radesys`, which
@@ -112,6 +117,8 @@ struct WCS{F, B}
     dateobs::Union{String, Nothing}
     mjdavg::Union{Float64, Nothing}
     dateavg::Union{String, Nothing}
+    time::Dict{String, Union{Float64, String}}
+    phase::Dict{Tuple{Symbol, Int}, Float64}
     forward::F
     backward::B
 end
@@ -356,7 +363,7 @@ with the keyword `wcs` of [`HDU`](@ref), and its cards are made when the HDU is 
 
 The keywords are the fields of [`WCS`](@ref): `name`, `naxes`, `ctype`, `cunit`, `cname`, `crpix`, `crval`, `cdelt`, `crder`, `csyer`, `pc`, `cd`, `pv`, `ps`, `sip`, `distortions`, `lonpole`,
 `latpole`, `radesys`, `equinox`, `restfrq`, `restwav`, `specsys`, `ssysobs`, `ssyssrc`, `velosys`, `zsource`, `velangl`, `dverr`, `obsgeo`, `mjdobs`, `dateobs`, `mjdavg`, and
-`dateavg`. The vectors have an element for each axis, and the number of axes, `naxes`, is the length of the longest one, if it is not given. `pv` and `ps` are dictionaries,
+`dateavg`, and the global time keywords `time`, e.g., `time = ["TIMESYS" => "TT", "MJDREF" => 55197.0]`, and `phase`. The vectors have an element for each axis, and the number of axes, `naxes`, is the length of the longest one, if it is not given. `pv` and `ps` are dictionaries,
 or vectors of pairs, whose keys are the tuples of the axis and of the number of the parameter, e.g., `pv = [(2, 1) => 45.0]` for PV2_1, and `sip` is the dictionary, or the vector of
 pairs, of the keywords of the SIP convention, e.g., `sip = ["A_ORDER" => 2, "A_2_0" => 3.3e-5, "B_ORDER" => 2]`. The deprecated `crota` is not a keyword. The keyword `tables` is the HDU, or the collection of HDUs, that have the coordinate arrays of the axes of the table lookup (`-TAB`), and the distortion arrays of the lookups of
 Paper IV. `distortions` is a dictionary, or a vector of pairs, of the key, `(:prior, j)` or `(:sequent, i)`, and a `NamedTuple` of `code`, and optionally `parameters` and `error`, e.g.,
@@ -370,7 +377,7 @@ function WCS(; version::Char = ' ', naxes = nothing, name = "", ctype = nothing,
     crder = nothing, csyer = nothing, pc = nothing, cd = nothing, pv = Pair{Tuple{Int, Int}, Float64}[], ps = Pair{Tuple{Int, Int}, String}[], sip = Pair{String, Float64}[], distortions = Pair{Tuple{Symbol, Int}, NamedTuple}[],
     lonpole = nothing, latpole = nothing, radesys = nothing, equinox = nothing, restfrq = nothing, restwav = nothing, specsys = nothing, ssysobs = "TOPOCENT",
     ssyssrc = nothing, velosys = nothing, zsource = nothing, velangl = 90.0, dverr = nothing, obsgeo = nothing, mjdobs = nothing, dateobs = nothing, mjdavg = nothing, dateavg = nothing,
-    tables = nothing)
+    time = Pair{String, Any}[], phase = Pair{Tuple{Symbol, Int}, Float64}[], tables = nothing)
     (version == ' ' || 'A' <= version <= 'Z') || throw(ArgumentError(
         "The version of a WCS is a blank, for the primary description, or a letter from A to Z, but it is $(repr(version)) (Sect. 8.2.1)."))
     vectors = (ctype = ctype, cunit = cunit, cname = cname, crpix = crpix, crval = crval, cdelt = cdelt, crder = crder, csyer = csyer)
@@ -405,7 +412,7 @@ function WCS(; version::Char = ' ', naxes = nothing, name = "", ctype = nothing,
         restfrq = optional(Float64, restfrq), restwav = optional(Float64, restwav), specsys = optional(String, specsys), ssysobs = String(ssysobs),
         ssyssrc = optional(String, ssyssrc), velosys = optional(Float64, velosys), zsource = optional(Float64, zsource), velangl = Float64(velangl), dverr = optional(Float64, dverr),
         obsgeo = isnothing(obsgeo) ? nothing : NTuple{3, Float64}(obsgeo), mjdobs = optional(Float64, mjdobs), dateobs = optional(String, dateobs),
-        mjdavg = optional(Float64, mjdavg), dateavg = optional(String, dateavg))
+        mjdavg = optional(Float64, mjdavg), dateavg = optional(String, dateavg), time = maketime(time), phase = makephase(phase))
     forward, backward = transforms(keywords, tables)
     WCS(values(keywords)..., forward, backward)
 end
@@ -489,6 +496,15 @@ function wcscards(wcs::WCS)
     isnothing(wcs.mjdobs) || (!isnothing(wcs.dateobs) && wcs.mjdobs == datetomjd(wcs.dateobs)) || add("MJD-OBS", wcs.mjdobs)
     isnothing(wcs.mjdavg) || add("MJD-AVG", wcs.mjdavg)
     isnothing(wcs.dateavg) || add("DATE-AVG", wcs.dateavg)
+    #  (the global time keywords, which have no version code, and the phase keywords of the axes, which have it)
+    for key in WCSTIMEORDER
+        haskey(wcs.time, key) || continue
+        value = wcs.time[key]
+        add(key, value isa Float64 && WCSTIMEKEYWORDS[key] == Int ? Int(value) : value)
+    end
+    for ((kind, i), value) in sort!(collect(wcs.phase); by = x -> (x[1][2], x[1][1] == :zero ? 0 : 1))
+        add("$(kind == :zero ? "CZPHS" : "CPERI")$i$a", value)
+    end
     cards
 end
 

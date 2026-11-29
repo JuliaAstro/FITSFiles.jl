@@ -6,7 +6,7 @@
 #  The keywords are the input of the transformation from the pixel coordinates to the world coordinates, which is made from them by another package.
 
 #  The keywords of an axis: CTYPEia, CUNITia, CRVALia, CDELTia, CRPIXja, CNAMEia, CRDERia, and CSYERia (Sect. 8.2)
-const WCSAXISPATTERN = r"^(CTYPE|CUNIT|CRVAL|CDELT|CRPIX|CNAME|CRDER|CSYER)([1-9]\d?)([A-Z]?)$"
+const WCSAXISPATTERN = r"^(CTYPE|CUNIT|CRVAL|CDELT|CRPIX|CNAME|CRDER|CSYER|CZPHS|CPERI)([1-9]\d?)([A-Z]?)$"
 #  The keywords of a matrix and of the parameters: PCi_ja and CDi_ja, which have the pixel and world axes, and PVi_ma and PSi_ma, which have the
 #  axis and the number of the parameter, which is from 0 to 99 (Sect. 8.2)
 const WCSMATRIXPATTERN = r"^(PC|CD)([1-9]\d?)_([1-9]\d?)([A-Z]?)$"
@@ -157,6 +157,7 @@ function wcskeywords(cards::Cards, version::Char = ' ')
     cd = nothing
     pv, ps = Dict{Tuple{Int, Int}, Float64}(), Dict{Tuple{Int, Int}, String}()
     #  The distortions of Paper IV: the code, the largest correction, and the parameters of each axis of the prior (CPDISja) and sequent (CQDISia) corrections
+    phase = Dict{Tuple{Symbol, Int}, Float64}()
     codes, errors, parameters = Dict{Tuple{Symbol, Int}, String}(), Dict{Tuple{Symbol, Int}, Float64}(), Dict{Tuple{Symbol, Int}, Dict{String, Float64}}()
     for (m, wcs) in enumerate(found)
         used(wcs) || continue
@@ -173,6 +174,8 @@ function wcskeywords(cards::Cards, version::Char = ' ')
             value = number(m, 0.0)
             value < 0 && @problem "$(keyword(wcs)) must not be negative (Sect. 8.2), but its value is $value. It is read as it is."
             (name == "CRDER" ? crder : csyer)[i] = value
+        elseif name in ("CZPHS", "CPERI")
+            phase[(name == "CZPHS" ? :zero : :period, i)] = number(m, 0.0)
         elseif name == "CROTA"
             crota[i] = number(m, 0.0)
         elseif name == "PC"
@@ -225,6 +228,11 @@ function wcskeywords(cards::Cards, version::Char = ' ')
             @problem "The $(name)i_j$(version == ' ' ? "" : version) matrix must not be singular (Sect. 8.2), but its determinant is $(det(matrix)). It is read as it is."
         end
     end
+
+    #  An image has at most one time axis (Sect. 9.8.2)
+    axes = timeaxes((; ctype))
+    length(axes) > 1 && @problem "The WCS of version $(repr(version)) has the time axes $(join(axes, ", ", " and ")), but an image has at most one time axis (Sect. 9.8.2). " *
+        "It is read as it is."
 
     #  The keywords of the description
     name = fromheader("WCSNAME", text, "")
@@ -283,13 +291,15 @@ function wcskeywords(cards::Cards, version::Char = ' ')
             sip[card.key] = Float64(value)
         end
     end
+    #  (and the global time keywords of Sect. 9)
+    time = readtime(cards, message -> @problem message)
     dateobs = unversioned("DATE-OBS", String, nothing)
     mjdobs = unversioned("MJD-OBS", Float64, nothing)
     #  The MJD-OBS is that of DATE-OBS if it is not given (Sect. 8.3)
     isnothing(mjdobs) && !isnothing(dateobs) && (mjdobs = datetomjd(dateobs))
 
     (; version, name, naxes, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, sip, distortions, lonpole, latpole, radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, dverr, obsgeo, mjdobs, dateobs,
-        mjdavg = unversioned("MJD-AVG", Float64, nothing), dateavg = unversioned("DATE-AVG", String, nothing))
+        mjdavg = unversioned("MJD-AVG", Float64, nothing), dateavg = unversioned("DATE-AVG", String, nothing), time, phase)
 end
 
 #  The Modified Julian Date of a date of the standard, 'yyyy-mm-dd' or 'yyyy-mm-ddThh:mm:ss[.sss]' (Sect. 9.1.1), which the Gregorian calendar gives, or `nothing`
