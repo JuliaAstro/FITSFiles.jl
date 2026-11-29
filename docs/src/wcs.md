@@ -140,9 +140,56 @@ julia> w([1.0])               # the first pixel, which is not 5225.2 + 0.4334 * 
 A code or a coordinate type that is not valid for the other, e.g., `FREQ-F2W`, whose coordinate is
 related to frequency and not to wavelength, an axis that needs a rest frequency or wavelength that the
 header does not have, and a unit that is not one of the type, are warnings, and the axis is linear. The
-table lookup (`-TAB`), the conventions of the distortions,
+conventions of the distortions,
 e.g., `-SIP`, the conversions of the spectral reference frames (`SPECSYS`), and the time axes are not
 implemented yet, and the axes are linear, with a warning.
+
+## Table lookup axes
+
+The coordinate of an axis whose `CTYPE` ends in `-TAB`, e.g., `WAVE-TAB`, is not a function of the pixel, but is looked up in a table (Sect. 6 of Paper III), e.g., the wavelengths
+of a spectrograph that has no simple form. The table is a binary table extension of the same file that has one row, and a column whose only cell is the coordinate array, which
+has the dimensions `(M, K1, ..., KM)` for `M` axes that are not separable, e.g., `(1, K)` for one axis, with the dimensions in its `TDIMn`. The keywords of the axis `i` say which
+table and column:
+
+| Keyword | Value |
+|:--------|:------|
+| `PSi_0` | `EXTNAME` of the table, which has no default; the name should begin with `WCS-` |
+| `PVi_1`, `PVi_2` | `EXTVER` and `EXTLEVEL` of the table (default 1) |
+| `PSi_1` | `TTYPE` of the column of the coordinate array, which has no default, and is the same for the `M` axes of an array |
+| `PSi_2` | `TTYPE` of the column of the indexing vector of the axis (default none, so the index is 1, 2, ..., K) |
+| `PVi_3` | the axis `m` of the array that is the axis `i` (default 1) |
+
+The index of the axis is `ψ = x + CRVAL`, where `x` is the intermediate world coordinate, which is the pixel for the default `CRPIX`, `CDELT`, and `PC` (Eq. 87); the
+position in the indexing vector is interpolated linearly (Eq. 88), and so is the coordinate in the coordinate array (Eq. 89), which is extrapolated to the edge of the first
+and last pixels, and not beyond: the coordinate of a pixel that is more than half a pixel outside of the table is an error. `inverse(wcs)` finds the index of a coordinate by
+scanning the coordinate array. No unit conversion is made: the coordinates are in the units of the table, which are `CUNIT`.
+
+The table is in another HDU, which may follow the image, so the HDUs of a file that are read by [`fits`](@ref) have their `-TAB` WCSs made when all of the HDUs are read. A WCS
+that is made apart from the file, or of an HDU that is made in memory, is given the HDUs that have the tables with the keyword `tables`, and its cards are
+written with the HDU (see Writing), while the table is an HDU of the file that the user makes.
+
+```julia
+julia> table = HDU(Bintable, (WAVELENGTH = [reshape([4000.0, 4010.0, 4025.0, 4045.0], 1, :)],), Card[Card("EXTNAME", "WCS-TAB")]);
+
+julia> w = WCS(; ctype = ["WAVE-TAB"], cunit = ["Angstrom"], crpix = [1.0], crval = [1.0],
+               ps = [(1, 0) => "WCS-TAB", (1, 1) => "WAVELENGTH"], tables = table);
+
+julia> w([2.5])               # between the wavelengths of the pixels 2 and 3
+1-element Vector{Float64}:
+ 4017.5
+
+julia> image = HDU(Image, rand(Float32, 4); wcs = w);   # written with CTYPE1, PS1_0, and PS1_1
+
+julia> write("spectrum.fits", [HDU(Primary), image, table]);
+
+julia> fits("spectrum.fits")[2].wcs.default([2.5])
+1-element Vector{Float64}:
+ 4017.5
+```
+
+A table that the file does not have, or has more than once, a column that the table does not have, a `PVi_3` that are not the `M` axes of the array, and
+a coordinate array that does not have the dimensions of the axes, are warnings when the HDU is read, and the WCS is not used, and they are errors for the constructor of a `WCS`. The axes of
+a binary table or of a pixel list that have their own table-lookup keywords (Sect. 6.1.4) are not implemented yet.
 
 ```@docs
 WCS

@@ -379,7 +379,114 @@
         @test_logs (:warn, r"CTYPE1 is \"WAVE-GRI\", DomainError") axis("WAVE-GRI", 5e-3, 1e-12, "PV1_0" => 3.16e5, "PV1_1" => 1, "PV1_2" => 13.9)
     end
 
+    @testset "table lookup axes" begin
+        #  the coordinate array of a table is the only cell of its column (Sect. 6.1.3)
+        wcstable(columns...; extname = "WCS-TAB", cards...) = HDU(Bintable, NamedTuple(columns), Card{<:Any}[Card("EXTNAME", extname), (Card(string(key), value) for (key, value) in cards)...])
+        wave = [4000.0, 4010.0, 4025.0, 4045.0]
+        table = wcstable(:WAVELENGTH => [reshape(wave, 1, :)], :INDEX => [[1.0, 2.0, 4.0, 5.0]])
+        image = @test_logs (:warn, r"cannot be made") HDU(Image, ones(Float32, 4), cards("CTYPE1" => "WAVE-TAB", "CUNIT1" => "Angstrom", "PS1_0" => "WCS-TAB", "PS1_1" => "WAVELENGTH"))
+
+        #  the coordinate array has the pixel as its index, and it is interpolated linearly in between (Eq. 89) and extrapolated to the edges of the pixels (Sect. 6.1.2)
+        w = WCS(image; tables = [table])
+        @test w([1.0]) == [4000.0] && w([3.0]) == [4025.0] && w([2.5]) ≈ [4017.5] && w([0.6]) ≈ [3996.0] && w([4.5]) ≈ [4055.0]
+        @test inverse(w)([4017.5]) ≈ [2.5] && inverse(w)([4045.0]) ≈ [4.0] && inverse(inverse(w))([2.5]) ≈ [4017.5]
+        @test WCS(image; tables = table)([2.5]) == w([2.5])
+        #  the pixel that is not in the table is not defined
+        @test_throws ErrorException w([5.0])
+
+        #  the HDUs of a file that have the table after them, or before them, have the WCS, and an HDU alone does not have it
+        for hdus in ([HDU(Primary), image, table], [HDU(Primary), table, image])
+            io = IOBuffer()
+            write(io, hdus)
+            seekstart(io)
+            got = fits(io)
+            @test keys(got[findfirst(h -> h isa HDU{Image}, got)].wcs) == (:default,)
+            @test got[findfirst(h -> h isa HDU{Image}, got)].wcs.default([2.5]) ≈ [4017.5]
+            #  (and the file is written as it is)
+            io2 = IOBuffer()
+            write(io2, got)
+            @test take!(io2) == take!(io)
+        end
+        @test_logs (:warn, r"The WCS of version ' ' cannot be made: CTYPE1 is \"WAVE-TAB\", whose coordinates are in a binary table of another HDU of the file, which is not given\. It is not used\.") HDU(
+            Image, ones(Float32, 4), cards("CTYPE1" => "WAVE-TAB", "PS1_0" => "WCS-TAB", "PS1_1" => "WAVELENGTH"))
+        io = IOBuffer()
+        write(io, [HDU(Primary), image])
+        seekstart(io)
+        @test_logs (:warn, r"The WCS of version ' ' cannot be made: The file has no binary table with the EXTNAME \"WCS-TAB\", the EXTVER 1, and the EXTLEVEL 1 \(Sect\. 6\.1\.3\)") isempty(fits(io)[2].wcs)
+
+        #  the reference value is added to the index, and the indexing vector (Eqs. 87 and 88), with the pixel scale
+        indexed = WCS(; ctype = ["WAVE-TAB"], crpix = [1.0], crval = [1.0], cdelt = [0.5], ps = [(1, 0) => "WCS-TAB", (1, 1) => "WAVELENGTH", (1, 2) => "INDEX"], tables = [table])
+        #  (the index is 1 + (p - 1) / 2, which is 1, 2, and 3, at the pixels 1, 3, and 5, and the index vector has 1, 2, 4, and 5 for the entries of the table)
+        @test indexed([1.0]) == [4000.0] && indexed([3.0]) == [4010.0] && indexed([5.0]) ≈ [4017.5] && indexed([7.0]) ≈ [4025.0] && indexed([9.0]) ≈ [4045.0] && indexed([8.0]) ≈ [4035.0]
+        @test inverse(indexed)([4035.0]) ≈ [8.0] && inverse(indexed)([4017.5]) ≈ [5.0]
+        #  the table that is selected by the EXTVER and the EXTLEVEL, whose default values are 1, and the name of a column is not case sensitive
+        other = wcstable(:wavelength => [reshape(wave .+ 1000.0, 1, :)]; EXTVER = 2, EXTLEVEL = 3)
+        selected = WCS(; ctype = ["WAVE-TAB"], crpix = [1.0], crval = [1.0], ps = [(1, 0) => "WCS-TAB", (1, 1) => "Wavelength"], pv = [(1, 1) => 2.0, (1, 2) => 3.0], tables = [table, other])
+        @test selected([2.0]) == [5010.0] && WCS(; ctype = ["WAVE-TAB"], crpix = [1.0], crval = [1.0], ps = [(1, 0) => "WCS-TAB", (1, 1) => "WAVELENGTH"], tables = [other, table])([2.0]) == [4010.0]
+
+        #  the coordinate array of two axes that are not separable (Sect. 6.2): the array (2, 3, 2) of the axes 2 and 4 of a four-dimensional image
+        C = zeros(2, 3, 2)
+        for j in 1:3, k in 1:2
+            C[1, j, k] = 10.0j + 0.5k
+            C[2, j, k] = 100.0k + 2.0j
+        end
+        joint = wcstable(:COORDS => [C], :INDEX2 => [[10.0, 20.0, 30.0]], :INDEX4 => [[1.0, 2.0]])
+        ps = [(2, 0) => "WCS-TAB", (4, 0) => "WCS-TAB", (2, 1) => "COORDS", (4, 1) => "COORDS", (2, 2) => "INDEX2", (4, 2) => "INDEX4"]
+        w4 = WCS(; ctype = ["X", "TIME-TAB", "Y", "FREQ-TAB"], crpix = [1.0, 1.0, 1.0, 1.0], cdelt = [1.0, 10.0, 1.0, 1.0], crval = [0.0, 10.0, 0.0, 1.0], ps, pv = [(2, 3) => 1.0, (4, 3) => 2.0],
+            tables = joint)
+        @test w4([3.0, 1.0, 7.0, 2.0]) ≈ [2.0, C[1, 1, 2], 6.0, C[2, 1, 2]] && w4([3.0, 3.0, 7.0, 1.0]) ≈ [2.0, C[1, 3, 1], 6.0, C[2, 3, 1]]
+        @test w4([3.0, 2.5, 7.0, 1.5]) ≈ [2.0, (C[1, 2, 1] + C[1, 3, 1] + C[1, 2, 2] + C[1, 3, 2]) / 4, 6.0, (C[2, 2, 1] + C[2, 3, 1] + C[2, 2, 2] + C[2, 3, 2]) / 4]
+        @test inverse(w4)(w4([3.0, 2.3, 7.0, 1.4])) ≈ [3.0, 2.3, 7.0, 1.4] atol = 1e-6
+        #  (the axes are in the order of PVi_3, and the others are linear)
+        swapped = WCS(; ctype = ["TIME-TAB", "FREQ-TAB"], crpix = [1.0, 1.0], cdelt = [1.0, 10.0], crval = [1.0, 10.0], ps = [(1, 0) => "WCS-TAB", (2, 0) => "WCS-TAB", (1, 1) => "COORDS",
+            (2, 1) => "COORDS", (1, 2) => "INDEX4", (2, 2) => "INDEX2"], pv = [(1, 3) => 2.0, (2, 3) => 1.0], tables = joint)
+        @test swapped([2.0, 1.0]) ≈ [C[2, 1, 2], C[1, 1, 2]]
+
+        #  a WCS that is given to an HDU has its cards when the HDU is written, and the table of a file is that of the cards
+        hdu = HDU(Image, ones(Float32, 4); wcs = indexed)
+        io = IOBuffer()
+        write(io, [HDU(Primary), hdu, table])
+        seekstart(io)
+        got = fits(io)
+        @test got[2].wcs.default.ctype == ["WAVE-TAB"] && got[2].wcs.default.ps == indexed.ps && got[2].wcs.default([5.0]) ≈ [4017.5]
+
+        #  the parameters, the table, and the coordinate array that are not valid are errors, since the result of the lookup is undefined (Sect. 6.1.3)
+        tab(; ps = [(1, 0) => "WCS-TAB", (1, 1) => "WAVELENGTH"], pv = Pair{Tuple{Int, Int}, Float64}[], tables = [table], ctype = ["WAVE-TAB"]) = WCS(; ctype, ps, pv, tables)
+        @test_throws ArgumentError("PS1_0, the EXTNAME of the table of the -TAB axis 1, is required (Sect. 6.1.3), but the header does not have it.") tab(ps = [(1, 1) => "WAVELENGTH"])
+        @test_throws ArgumentError("PS1_1, the column of the coordinate array of the -TAB axis 1, is required (Sect. 6.1.3), but the header does not have it.") tab(ps = [(1, 0) => "WCS-TAB"])
+        @test_throws ArgumentError("PV1_1 is 1.5, which must be an integer.") tab(pv = [(1, 1) => 1.5])
+        @test_throws ArgumentError("The file has no binary table with the EXTNAME \"OTHER\", the EXTVER 1, and the EXTLEVEL 1 (Sect. 6.1.3), which the -TAB axes need.") tab(
+            ps = [(1, 0) => "OTHER", (1, 1) => "WAVELENGTH"])
+        @test_throws ArgumentError("The file has no binary table with the EXTNAME \"WCS-TAB\", the EXTVER 2, and the EXTLEVEL 1 (Sect. 6.1.3), which the -TAB axes need.") tab(pv = [(1, 1) => 2.0])
+        @test_throws ArgumentError("The file has more than one binary table with the EXTNAME \"WCS-TAB\", the EXTVER 1, and the EXTLEVEL 1 (Sect. 6.1.3), which the -TAB axes need.") tab(
+            tables = [table, table])
+        @test_throws ArgumentError("The binary table has no column with the TTYPE \"NONE\" (Sect. 6.1.3).") tab(ps = [(1, 0) => "WCS-TAB", (1, 1) => "NONE"])
+        @test_throws ArgumentError("The binary table has no column with the TTYPE \"NONE\" (Sect. 6.1.3).") tab(ps = [(1, 0) => "WCS-TAB", (1, 1) => "WAVELENGTH", (1, 2) => "NONE"])
+        @test_throws ArgumentError("The -TAB axes 1 of the coordinate array \"WAVELENGTH\" have PVi_3 of 2, which must be the axes 1 to 1 of the array (Sect. 6.1.3).") tab(pv = [(1, 3) => 2.0])
+        @test_throws ArgumentError("The -TAB axes 1, 2 of the coordinate array \"WAVELENGTH\" have PVi_3 of 1, 1, which must be the axes 1 to 2 of the array (Sect. 6.1.3).") WCS(;
+            ctype = ["WAVE-TAB", "WAVE-TAB"], ps = [(1, 0) => "WCS-TAB", (1, 1) => "WAVELENGTH", (2, 0) => "WCS-TAB", (2, 1) => "WAVELENGTH"], tables = [table])
+        @test_throws ArgumentError("The coordinate array \"WAVELENGTH\" of the -TAB axes 1, 2 has the size (1, 4), but it must have the dimensions (M, K1, ..., KM) of M = 2 (Sect. 6.1.3).") WCS(;
+            ctype = ["WAVE-TAB", "WAVE-TAB"], ps = [(1, 0) => "WCS-TAB", (1, 1) => "WAVELENGTH", (2, 0) => "WCS-TAB", (2, 1) => "WAVELENGTH"], pv = [(2, 3) => 2.0], tables = [table])
+        #  (the index must have the length of the axis of the array)
+        short = wcstable(:WAVELENGTH => [reshape(wave, 1, :)], :INDEX => [[1.0, 2.0]])
+        @test_throws ArgumentError("The coordinate array \"WAVELENGTH\" of the -TAB axes 1: TableLookup: length(Ψ[1]) must equal size(C,2)") tab(
+            ps = [(1, 0) => "WCS-TAB", (1, 1) => "WAVELENGTH", (1, 2) => "INDEX"], tables = [short])
+        #  and the table must have one row, and real numbers
+        rows = wcstable(:WAVELENGTH => [reshape(wave, 1, :), reshape(wave, 1, :)])
+        @test_throws ArgumentError("The binary table must have only one row (Sect. 6.1.3), but it has 2.") tab(tables = [rows])
+        text = wcstable(:WAVELENGTH => ["a"])
+        @test_throws ArgumentError("The column \"WAVELENGTH\" of the binary table is not an array of real numbers.") tab(tables = [text])
+        #  a table that is not a binary table is not a table of the lookup
+        @test_throws ArgumentError tab(tables = [HDU(Image, ones(Float32, 4), Card{<:Any}[Card("EXTNAME", "WCS-TAB")])])
+
+
+        #  a celestial axis that is looked up is the coordinate of the table, and not a projection
+        sky = wcstable(:COORDS => [reshape([10.0, 11.0, 12.0], 1, 3)])
+        @test WCS(; ctype = ["RA---TAB"], ps = [(1, 0) => "WCS-TAB", (1, 1) => "COORDS"], tables = [sky])([2.0]) == [11.0]
+    end
+
     @testset "errors and warnings" begin
+
         #  a parameter that has no default is an error, and a code that is not a projection, and the axes that are not a pair
         @test_throws ArgumentError("PV2_1 is required by the projection COP, but the header does not have it.") transform(
             "CTYPE1" => "RA---COP", "CTYPE2" => "DEC--COP")
@@ -401,10 +508,10 @@
         @test_logs (:warn, r"CUNIT1 is \"m\", which is not a unit of 𝐓.*, the dimension of the spectral coordinate type of CTYPE1.*It is read as Hz\.") transform(
             "NAXIS" => 1, "CTYPE1" => "FREQ-W2F", "CUNIT1" => "m", "CRVAL1" => 1.4e9)
         @test_logs (:warn, r"CUNIT1 is \"nonsense\"") transform("NAXIS" => 1, "CTYPE1" => "FREQ-W2F", "CUNIT1" => "nonsense", "CRVAL1" => 1.4e9)
-        #  the non-linear spectral axes of the detector, the table, and the distortions are not implemented yet, and are linear
-        w = @test_logs (:warn, r"CTYPE1 is \"FREQ-TAB\", whose algorithm code TAB is not implemented yet, so the axis is read as a linear axis\.") transform(
+        #  the table lookup needs the table of another HDU
+        @test_throws ArgumentError("CTYPE1 is \"FREQ-TAB\", whose coordinates are in a binary table of another HDU of the file, which is not given.") transform(
             "NAXIS" => 1, "CTYPE1" => "FREQ-TAB", "CRVAL1" => 3.0, "CRPIX1" => 1.0)
-        @test w([2.0]) == [4.0]
+        #  and the distortions are not implemented yet, and are linear
         @test_logs (:warn, r"CTYPE1 is \"RA---TAN-SIP\", which has a convention of a distortion that is not implemented yet, so it is not used\.") (:warn,
             r"CTYPE2 is \"DEC--TAN-SIP\", which has a convention") transform("CTYPE1" => "RA---TAN-SIP", "CTYPE2" => "DEC--TAN-SIP", "CRPIX1" => 1.0, "CRPIX2" => 1.0)
     end
