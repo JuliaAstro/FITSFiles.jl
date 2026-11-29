@@ -19,7 +19,7 @@ const WCSEARTHRATE = 7.292115e-5
 #  The unit vector of the galactic longitude and latitude, in degrees, and the rotation of galactic Cartesian coordinates to those of the ICRS, which is the transpose of the matrix of
 #  the Hipparcos catalogue (ESA 1997)
 const WCSGALACTIC = [-0.0548755604162154 -0.8734370902348850 -0.4838350155487132; +0.4941094278755837 -0.4448296299600112 +0.7469822444972189; -0.8676661490190047 -0.1980763734312015 +0.4559837761750669]
-direction(longitude, latitude) = [cosd(latitude) * cosd(longitude), cosd(latitude) * sind(longitude), sind(latitude)]
+unitvector(longitude, latitude) = [cosd(latitude) * cosd(longitude), cosd(latitude) * sind(longitude), sind(latitude)]
 galactic(vector) = WCSGALACTIC' * vector
 
 #  The velocity of the Sun with respect to the frames of Table 12 (m/s): the local standard of rest of the kinematic definition, which is 20 km/s toward the position at 18 hours and
@@ -27,11 +27,11 @@ galactic(vector) = WCSGALACTIC' * vector
 #  III), the Galactic center, which the local standard of rest has 220 km/s from toward l = 90°, b = 0, the Local Group, 300 km/s toward the same direction, and the cosmic microwave
 #  background dipole, 368 km/s toward l = 263.85°, b = 48.25°, which the barycenter has
 const WCSSOLARMOTION = (
-    LSRK = 20.0e3 * direction(15 * (18 + 3 / 60 + 50.29 / 3600), 30 + 16.8 / 3600),
+    LSRK = 20.0e3 * unitvector(15 * (18 + 3 / 60 + 50.29 / 3600), 30 + 16.8 / 3600),
     LSRD = 1.0e3 * galactic([9.0, 12.0, 7.0]),
-    GALACTOC = 220.0e3 * galactic(direction(90.0, 0.0)),
-    LOCALGRP = 300.0e3 * galactic(direction(90.0, 0.0)),
-    CMBDIPOL = 368.0e3 * galactic(direction(263.85, 48.25)),
+    GALACTOC = 220.0e3 * galactic(unitvector(90.0, 0.0)),
+    LOCALGRP = 300.0e3 * galactic(unitvector(90.0, 0.0)),
+    CMBDIPOL = 368.0e3 * galactic(unitvector(263.85, 48.25)),
 )
 
 #  The frames that need the date, and the observatory: the frames of the Earth and the Sun, and those that are defined with respect to the Sun
@@ -71,14 +71,18 @@ end
 #  The velocity of the observatory, from the rotation of the Earth, in m/s in the celestial system: the position in the terrestrial system, OBSGEO-X, -Y, and -Z, is rotated by the
 #  Earth rotation angle to the intermediate system, whose velocity is that of the rotation, and the celestial-to-intermediate matrix gives the celestial system. The polar motion
 #  and the difference of the UT1 and the UTC, which are meters per second at most, are not applied.
-function observatoryvelocity(keywords, dates)
-    isnothing(keywords.obsgeo) && throw(ArgumentError("The velocity of the topocentric frame needs the position of the observatory, OBSGEO-X, OBSGEO-Y, and OBSGEO-Z, which the WCS does not have."))
-    x, y, z = keywords.obsgeo
-    era = SOFA.era00(dates.ut...)
+function observatorystate(obsgeo, tt, ut)
+    x, y, z = obsgeo
+    era = SOFA.era00(ut...)
     c, s = cos(era), sin(era)
     intermediate = [c * x - s * y, s * x + c * y, z]
     velocity = WCSEARTHRATE * [-intermediate[2], intermediate[1], 0.0]
-    collect(Float64, SOFA.c2i06a(dates.tt...))' * velocity
+    rotation = collect(Float64, SOFA.c2i06a(tt...))'
+    (rotation * intermediate, rotation * velocity)
+end
+function observatoryvelocity(keywords, dates)
+    isnothing(keywords.obsgeo) && throw(ArgumentError("The velocity of the topocentric frame needs the position of the observatory, OBSGEO-X, OBSGEO-Y, and OBSGEO-Z, which the WCS does not have."))
+    last(observatorystate(keywords.obsgeo, dates.tt, dates.ut))
 end
 
 #  The velocity of the frame with respect to the barycenter, which is zero for the barycenter, or `nothing` for the frame of the source, which is not a velocity
@@ -115,6 +119,25 @@ function framefactor(frame::AbstractString, keywords, dates)
     FrameFactor(framevelocity(frame, keywords, dates), 1.0)
 end
 
+#  The axes of the longitude and the latitude of the celestial coordinates of the WCS, whether they are galactic, and the unit vector of the celestial reference value in the ICRS, which the
+#  velocity of the frames and the light time of the reference positions need for the direction of the source: the axes must be equatorial (ICRS, or FK5 of the equinox 2000) or galactic
+function celestialreference(wcs::WCS, purpose::AbstractString)
+    keywords = NamedTuple{fieldnames(WCS)[1:fieldcount(WCS) - 2]}(keywordsof(wcs))
+    celestial = celestialaxes(keywords)
+    isnothing(celestial) && throw(ArgumentError("The WCS has no celestial axes, whose directions give $purpose."))
+    longitude, latitude = celestial[1:2]
+    equatorial = occursin(r"^RA", wcs.ctype[longitude])
+    galacticaxes = occursin(r"^GLON", wcs.ctype[longitude])
+    (equatorial || galacticaxes) || throw(ArgumentError("The celestial axes are $(repr(first(splitctype(wcs.ctype[longitude])))) and $(repr(first(splitctype(wcs.ctype[latitude])))), but " *
+        "they must be equatorial (RA and DEC) or galactic (GLON and GLAT) to give the direction of the source."))
+    equatorial && !(wcs.radesys == "ICRS" || (wcs.radesys == "FK5" && wcs.equinox == 2000.0)) && throw(ArgumentError("The equatorial coordinates are $(wcs.radesys) " *
+        "$(isnothing(wcs.equinox) ? "" : "of the equinox $(wcs.equinox) ")but they must be ICRS, or FK5 of the equinox 2000, to give the direction of the source."))
+    #  (the reference direction is the celestial reference value, in the system of the axes)
+    reference = unitvector(wcs.crval[longitude], wcs.crval[latitude])
+    galacticaxes && (reference = galactic(reference))
+    longitude, latitude, galacticaxes, reference
+end
+
 #  The conversion of a spectral coordinate S, in the units of CUNIT, to the frequency, and the converse, with the rest frequency or wavelength, through the variable P that the
 #  type is linearly related to (Table 1 of Paper III)
 function spectraltofrequency(T, P, scale, rest, value)
@@ -145,7 +168,7 @@ end
 
 #  The direction of the world coordinates of the longitude and latitude, in degrees, in the ICRS
 function framedirection(shift::FrameShift, world::AbstractVector)
-    n = direction(world[shift.axes[2]], world[shift.axes[3]])
+    n = unitvector(world[shift.axes[2]], world[shift.axes[3]])
     shift.galactic ? galactic(n) : n
 end
 
@@ -160,12 +183,12 @@ end
 
 #  The transformation of the pixel to the world coordinates of the WCS, and its inverse, of the frame of the spectral coordinate: the world coordinates have the spectral coordinate
 #  of the new frame
-struct ReframedForward{F, S}
+struct ReframedForward{F, S} <: DerivedTransform
     inner::F
     shift::S
 end
 (t::ReframedForward)(pixel::AbstractVector) = shiftworld!(t.shift, Vector{Float64}(t.inner(pixel)), false)
-struct ReframedBackward{B, S}
+struct ReframedBackward{B, S} <: DerivedTransform
     inner::B
     shift::S
 end
@@ -200,19 +223,10 @@ function reframe(wcs::WCS, frame::AbstractString)
     frame = String(frame)
     isnothing(wcs.specsys) && throw(ArgumentError("The WCS does not have SPECSYS, the reference frame of its spectral coordinate."))
     frame == wcs.specsys && return wcs
-    keywords = NamedTuple{fieldnames(WCS)[1:fieldcount(WCS) - 2]}(keywordsof(wcs))
     spectral = [i for (i, ctype) in enumerate(wcs.ctype) if haskey(WCSSPECTRAL, splitctype(ctype)[1])]
     isempty(spectral) && throw(ArgumentError("The WCS has no spectral axis, whose CTYPE is one of $(join(sort!(collect(keys(WCSSPECTRAL))), ", ", " or "))."))
     length(spectral) > 1 && throw(ArgumentError("The WCS has the spectral axes $(join(spectral, ", ", " and ")), but the frame is that of one of them."))
-    celestial = celestialaxes(keywords)
-    isnothing(celestial) && throw(ArgumentError("The WCS has no celestial axes, whose directions give the velocity of the frames."))
-    longitude, latitude = celestial[1:2]
-    equatorial = occursin(r"^RA", wcs.ctype[longitude])
-    galacticaxes = occursin(r"^GLON", wcs.ctype[longitude])
-    (equatorial || galacticaxes) || throw(ArgumentError("The celestial axes are $(repr(first(splitctype(wcs.ctype[longitude])))) and $(repr(first(splitctype(wcs.ctype[latitude])))), but " *
-        "they must be equatorial (RA and DEC) or galactic (GLON and GLAT) to give the direction of the source."))
-    equatorial && !(wcs.radesys == "ICRS" || (wcs.radesys == "FK5" && wcs.equinox == 2000.0)) && throw(ArgumentError("The equatorial coordinates are $(wcs.radesys) " *
-        "$(isnothing(wcs.equinox) ? "" : "of the equinox $(wcs.equinox) ")but they must be ICRS, or FK5 of the equinox 2000, to give the direction of the source."))
+    longitude, latitude, galacticaxes, reference = celestialreference(wcs, "the velocity of the frames")
     #  The velocity of the frames, which need the date if they are those of the Earth and the Sun
     observed = wcs.ssysobs
     frames = (wcs.specsys, observed, frame)
@@ -227,9 +241,6 @@ function reframe(wcs::WCS, frame::AbstractString)
         spectralscale(wcs.cunit[i], unit, i)
     end
     rest = spectralrest(wcs)
-    #  (the reference direction is the celestial reference value, in the system of the axes)
-    reference = direction(wcs.crval[longitude], wcs.crval[latitude])
-    galacticaxes && (reference = galactic(reference))
     shift = FrameShift{T, P}((i, longitude, latitude), galacticaxes, scale, rest, reference, factors...)
     fields = Any[keywordsof(wcs)...]
     fields[findfirst(==(:specsys), fieldnames(WCS))] = frame

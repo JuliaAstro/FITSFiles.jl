@@ -206,6 +206,39 @@ julia> w([1.0, 1.0, 12.0])[3]  # the time of the 12th frame, in seconds since MJ
 2522.3299
 ```
 
+### Time scales and units
+
+The world coordinate of a time axis is the time since the reference time, which is the same number of days in every scale (Sect. 4.1.2 of Paper VII), in the unit `CUNIT`, or `TIMEUNIT`. The
+scale of the axis is its `CTYPE`, or `TIMESYS` (`UTC`) if `CTYPE` is `TIME`. [`retime`](@ref) is the WCS whose time axis has another scale, and unit: the instant of the elapsed time in
+the scale of the keywords is converted to the instant in the other scale, and the result is the time of that instant since the same reference time.
+
+```julia
+julia> w = hdu.wcs.default;    # CTYPE3 = 'UTC', CUNIT3 = 's', MJDREF = 58849.0
+
+julia> retime(w; scale = "TT")([1.0, 1.0, 1.0])[3]    # TT is 69.184 s ahead of UTC in 2020 (37 s of leap seconds and 32.184 s)
+69.184
+
+julia> retime(w; scale = "TDB", unit = "d")([1.0, 1.0, 1.0])[3]    # the same instant in days of TDB since the reference time
+```
+
+The scales are `TAI` (`IAT`), `TT` (`TDT`, `ET`), `GPS`, `UTC` (`GMT`), `UT1`, `TCG`, `TDB`, and `TCB`, with the conversions of SOFA through TAI, and the units are those of Table 34. The
+leap seconds are those of the release of SOFA, the difference of TDB and TT is the SOFA model for the observatory (`OBSGEO-X`, `-Y`, and `-Z`) or the geocenter, and the UT1 needs UT1 − UTC
+(`dut1`, in seconds). `LOCAL`, which has no relation to the others, is an error.
+
+The reference position of the time (`TREFPOS`, Table 3 of Paper VII) is where the time is valid, and the time at another position is the time plus the light time between the two along the
+reference direction: `retime(w; position = "BARYCENTER", direction = (ra, dec))` is the time at the barycenter, for `TOPOCENTER` (the default), `GEOCENTER`, `BARYCENTER`, `HELIOCENTER`, or
+`EMBARYCENTER`, whose first three characters are the significant ones, and can be combined with the scale (`scale = "TDB", position = "BARYCENTER"`). The light time is `(r_A - r_B) · n / c`
+for the unit vector `n` to the source, `direction` in degrees of the ICRS, or the celestial reference value of the WCS if it is not given (`TREFDIR` refers to keywords that the WCS does not
+have), with the positions of the SOFA ephemeris (the Earth and the Sun), its model of the Moon (the Earth-Moon barycenter), and the observatory. The relativistic delay of the Sun, which is
+microseconds, is not applied. The positions of the other bodies, `CUSTOM`, `RELOCATABLE`, and `GALACTIC` have no position, and are errors.
+
+```julia
+julia> retime(w; scale = "TDB", position = "BARYCENTER", direction = (83.63, 22.01))([1.0, 1.0, 1.0])[3]    # the time at the barycenter, in TDB
+```
+
+Like [`reframe`](@ref), the keywords of the result are those of the original WCS, except the unit, the scale, and `TREFPOS`, and are not those of its transformation, so it cannot be given
+to an HDU.
+
 ## Table columns
 
 A binary table can have an image in the cell of a column, and a binary or ASCII table can be a list of pixels, whose coordinates are columns (Sect. 8.2 and Table 22 of the standard,
@@ -380,6 +413,7 @@ julia> w([50.0, 200.0])        # the pixel after the polynomials correct it
 WCS
 wcscards
 reframe
+retime
 wcsversions
 linearmatrix
 timeaxes
