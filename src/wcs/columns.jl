@@ -154,12 +154,18 @@ function columnversions(cards::Cards)
 end
 
 #  The WCS of a version in a form, which cannot be made if it has a problem of the keywords that the transformation needs, as for an image: a warning that says why, and is not used
-function columnwcs(cards::Cards, version::Char, form::WCSForm, label::AbstractString)
+function columnwcs(cards::Cards, version::Char, form::WCSForm, label::AbstractString, tables = nothing)
     try
         keywords = Logging.with_logger(Logging.NullLogger()) do
             wcskeywords(cards, version; form)
         end
-        forward, backward = transforms(keywords)
+        #  A WCS of a -TAB axis needs the table of another HDU of the file, so it is made after all of the HDUs are read (see `maketables!`), which makes only those
+        if needstables(keywords)
+            isnothing(tables) && get(task_local_storage(), TABLATER, false) && return nothing
+        elseif !isnothing(tables)
+            return nothing
+        end
+        forward, backward = transforms(keywords, tables)
         WCS(values(keywords)..., forward, backward)
     catch e
         e isa InterruptException && rethrow()
@@ -229,14 +235,15 @@ end
 
 #  The WCSs of a table: those of the pixel list, whose keys are `default` and the letters of the versions, and those of the image of each column of a binary table, whose key is the
 #  name of the column (TTYPEn, or `column` and its number if it has none), which is a `NamedTuple` of the versions in the same way. The WCSs are made from the cards, and those that
-#  are given replace the WCSs of the same version, and have their cards made when the table is written (see `writetablewcs`).
-function makecolumnwcs(cards::Cards, given, S::Type = Bintable)
+#  are given replace the WCSs of the same version, and have their cards made when the table is written (see `writewcs`). The WCSs of the -TAB axes are made after all of the HDUs of a file
+#  are read (see `maketables!`), with the `tables` that have their tables.
+function makecolumnwcs(cards::Cards, given, S::Type = Bintable, tables = nothing)
     images, pixels = columnversions(cards)
     givenpixels, givenimages = givencolumnwcs(cards, given, S)
     pixelwcs = Dict{Char, WCS}()
     for version in sort!(collect(pixels))
         any(w -> w.version == version, givenpixels) && continue
-        wcs = columnwcs(cards, version, PixelListForm(), "the pixel list")
+        wcs = columnwcs(cards, version, PixelListForm(), "the pixel list", tables)
         isnothing(wcs) || (pixelwcs[version] = wcs)
     end
     for w in givenpixels
@@ -249,7 +256,7 @@ function makecolumnwcs(cards::Cards, given, S::Type = Bintable)
         versions = Dict{Char, WCS}()
         for version in sort!(collect(get(images, column, Set{Char}())))
             any(w -> w.version == version, get(givenimages, column, WCS[])) && continue
-            wcs = columnwcs(cards, version, BintableForm(column), "the column $label")
+            wcs = columnwcs(cards, version, BintableForm(column), "the column $label", tables)
             isnothing(wcs) || (versions[version] = wcs)
         end
         for w in get(givenimages, column, WCS[])
