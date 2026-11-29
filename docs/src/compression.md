@@ -6,7 +6,7 @@ buffer for `decode`. The method that is called is that of the type. The paramete
 (`BITPIX`) is a type parameter (`Rice{Int32}`, `Gzip{Float32}`), and the number of pixels of the tile (`ZTILE`), which the compressed bytes of `Rice` and `PLIO` do not say, is a field `npix`.
 
 ```julia
-julia> using FITSFiles.Compression
+julia> using FITSFiles: Rice, encode, decode
 
 julia> data = Int32[10, 12, 11, 15, 15, 14, 100, 3];
 
@@ -32,16 +32,15 @@ program. The compressed buffer of `PLIO` is a vector of 16-bit integers, and the
 that compresses at the same time makes its own; its failures are an `HCompressError`.
 
 ```@docs
-FITSFiles.Compression
-FITSFiles.Compression.CompressionType
-FITSFiles.Compression.Rice
-FITSFiles.Compression.Gzip
-FITSFiles.Compression.NoCompression
-FITSFiles.Compression.PLIO
-FITSFiles.Compression.HCompress
-FITSFiles.Compression.HCompressError
-FITSFiles.Compression.encode
-FITSFiles.Compression.decode
+FITSFiles.CompressionType
+FITSFiles.Rice
+FITSFiles.Gzip
+FITSFiles.NoCompression
+FITSFiles.PLIO
+FITSFiles.HCompress
+FITSFiles.HCompressError
+FITSFiles.encode
+FITSFiles.decode
 ```
 
 Known limits of the algorithms as they were first implemented: the PLIO list does not decode a pixel value that is more than 4095, and an H-compress image is not decoded exactly as it was

@@ -1,3 +1,22 @@
+####    PLIO compression of the integers of a tile (Sect. 10.4.3 of the standard)
+
+"""
+    PLIO(; npix)
+
+The IRAF pixel list compression of the `npix` 16-bit integers of a tile (`ZCMPTYPE = 'PLIO_1'`, Sect. 10.4.3 of the standard), which compresses the masks and the pixels whose values are
+mostly repeated, as the lists of the values and the numbers of repeats, and has no parameters, but the number of pixels of the tile, which the list does not say (`ZTILE`).
+
+`encode(plio, data)` is the list of 16-bit integers of the `npix` pixels of `data`, and `decode(plio, list)` is the `npix` pixels.
+"""
+struct PLIO <: CompressionType
+    npix::Int
+    function PLIO(npix::Integer)
+        npix >= 1 || throw(ArgumentError("The number of pixels of the PLIO compression is a positive integer, but it is $npix."))
+        new(npix)
+    end
+end
+PLIO(; npix::Integer) = PLIO(npix)
+
 const MAX_VAL = 4096
 
 """

@@ -1,3 +1,26 @@
+####    Rice compression of the integers of a tile (Sect. 10.4.1 of the standard)
+
+"""
+    Rice{T}(; blocksize = 32, npix)
+
+The Rice compression of the `npix` integers of the type `T` of a tile (`ZCMPTYPE = 'RICE_1'`, Sect. 10.4.1 of the standard), where `T` is `Int8`, `Int16`, `Int32`, or `Int64`, the type of
+`BYTEPIX` of 1, 2, 4, or 8 bytes. The field `blocksize` is `ZNAME = 'BLOCKSIZE'`, the number of pixels in a block, which is 32 by default, and `npix` is the number of pixels of the tile,
+which the compressed bytes do not say (`ZTILE`; the last tile of an image is smaller than the others). The tile is encoded as the differences of adjacent pixels in blocks, whose smaller
+values take fewer bits, so a smaller block is better for a tile whose noise varies, but it stores more of the bits that say how many.
+
+`encode(rice, data)` is the bytes of the `npix` integers of `data`, and `decode(rice, bytes)` is the `npix` integers of the type `T`.
+"""
+struct Rice{T <: Union{Int8, Int16, Int32, Int64}} <: CompressionType
+    blocksize::Int
+    npix::Int
+    function Rice{T}(blocksize::Integer, npix::Integer) where T <: Union{Int8, Int16, Int32, Int64}
+        blocksize >= 1 || throw(ArgumentError("The block size of the Rice compression is a positive integer, but it is $blocksize."))
+        npix >= 1 || throw(ArgumentError("The number of pixels of the Rice compression is a positive integer, but it is $npix."))
+        new{T}(blocksize, npix)
+    end
+end
+Rice{T}(; blocksize::Integer = 32, npix::Integer) where T <: Union{Int8, Int16, Int32, Int64} = Rice{T}(blocksize, npix)
+
 """
     write!(encoded::Array{UInt8}, value::Integer, bit_length::Integer, pos::Integer, buffer::UInt8)
 

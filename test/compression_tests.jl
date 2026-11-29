@@ -1,7 +1,6 @@
-using FITSFiles.Compression
-using FITSFiles: Compression
-const GzipDecompressor = Compression.GzipDecompressor
-const transcode = Compression.transcode
+using FITSFiles: CompressionType, Rice, PLIO, HCompress, HCompressError, Gzip, NoCompression, encode, decode
+const GzipDecompressor = FITSFiles.GzipDecompressor
+const transcode = FITSFiles.transcode
 
 #  A number of three bytes, which no compression can shuffle or read
 primitive type Int24 <: Signed 24 end
@@ -34,8 +33,8 @@ end
         @test_throws ArgumentError("The number of pixels of the PLIO compression is a positive integer, but it is 0.") PLIO(; npix = 0)
         @test_throws UndefKeywordError Rice{Int32}()
         @test_throws TypeError Rice{Float32}(32, 4)
-        @test Compression.integertype(1) == Int8 && Compression.integertype(2) == Int16 && Compression.integertype(4) == Int32 && Compression.integertype(8) == Int64
-        @test_throws ArgumentError("There is no integer type of 3 bytes.") Compression.integertype(3)
+        @test FITSFiles.integertype(1) == Int8 && FITSFiles.integertype(2) == Int16 && FITSFiles.integertype(4) == Int32 && FITSFiles.integertype(8) == Int64
+        @test_throws ArgumentError("There is no integer type of 3 bytes.") FITSFiles.integertype(3)
         hcompress = HCompress(; scale = 2, smooth = true)
         @test hcompress.scale == 2 && hcompress.smooth && HCompress().scale == 0 && !HCompress().smooth
         @test_throws ArgumentError("The level of the gzip compression is from 1 to 9, but it is 0.") Gzip{Int32}(false, 0)
@@ -123,8 +122,8 @@ end
         example = Int16[0x0102, 0x0304, 0x0506, 0x0708, 0x090a]
         @test transcode(GzipDecompressor, encode(Gzip{Int16}(; shuffle = true), example)) == UInt8[0x01, 0x03, 0x05, 0x07, 0x09, 0x02, 0x04, 0x06, 0x08, 0x0a]
         @test transcode(GzipDecompressor, encode(Gzip{Int16}(; shuffle = false), example)) == UInt8[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a]
-        @test Compression.shufflebytes(UInt8[1, 2, 3, 4, 5, 6, 7, 8], 4) == UInt8[1, 5, 2, 6, 3, 7, 4, 8] && Compression.unshufflebytes(UInt8[1, 5, 2, 6, 3, 7, 4, 8], 4) == UInt8[1, 2, 3, 4, 5, 6, 7, 8]
-        @test Compression.shufflebytes(UInt8[1, 2, 3], 1) == UInt8[1, 2, 3] && Compression.unshufflebytes(UInt8[1, 2, 3], 1) == UInt8[1, 2, 3]
+        @test FITSFiles.shufflebytes(UInt8[1, 2, 3, 4, 5, 6, 7, 8], 4) == UInt8[1, 5, 2, 6, 3, 7, 4, 8] && FITSFiles.unshufflebytes(UInt8[1, 5, 2, 6, 3, 7, 4, 8], 4) == UInt8[1, 2, 3, 4, 5, 6, 7, 8]
+        @test FITSFiles.shufflebytes(UInt8[1, 2, 3], 1) == UInt8[1, 2, 3] && FITSFiles.unshufflebytes(UInt8[1, 2, 3], 1) == UInt8[1, 2, 3]
         #  the values of the types, shuffled and not, at any level, and arrays of any shape, come back, and the bytes of one level are decompressed by another
         for shuffle in (false, true), T in (Int8, UInt8, Int16, UInt16, Int32, UInt32, Int64, UInt64, Float16, Float32, Float64), level in (1, 6, 9)
             values = T <: AbstractFloat ? T.(range(-3, 3; length = 50)) : T.(draw(70, 0, 100))
@@ -202,87 +201,87 @@ end
     ####    the helpers of the bit stream, which have the state of it    ####
 
     @testset "bit stream" begin
-        state = Compression.BitState()
+        state = FITSFiles.BitState()
         #  writing: the integers in the byte order, the bytes, until there is no room, and the bits and the nybbles
         state.nchar, state.nmax = 0, 4
         out = zeros(UInt8, 4)
-        Compression.writeint!(state, out, 0x01020304)
+        FITSFiles.writeint!(state, out, 0x01020304)
         @test out == UInt8[0x01, 0x02, 0x03, 0x04]
         state.nchar, state.nmax = 0, 2
         out2 = zeros(UInt8, 2)
-        Compression.writeint!(state, out2, 0x1234, nbytes = 2)
+        FITSFiles.writeint!(state, out2, 0x1234, nbytes = 2)
         @test out2 == UInt8[0x12, 0x34]
 
         state.nchar, state.nmax = 0, 6
         out = zeros(UInt8, 6)
-        @test Compression.qwrite!(state, out, UInt8[0xAA, 0xBB]) == 2 && out[1:2] == UInt8[0xAA, 0xBB] && state.nchar == 2
+        @test FITSFiles.qwrite!(state, out, UInt8[0xAA, 0xBB]) == 2 && out[1:2] == UInt8[0xAA, 0xBB] && state.nchar == 2
         state.nmax = 5
-        @test Compression.qwrite!(state, out, UInt8[0xCC, 0xDD, 0xEE, 0xFF]) == 0 && out[3:6] == zeros(UInt8, 4)
+        @test FITSFiles.qwrite!(state, out, UInt8[0xCC, 0xDD, 0xEE, 0xFF]) == 0 && out[3:6] == zeros(UInt8, 4)
 
         state.nchar, state.nmax = 0, 8
         out = zeros(UInt8, 8)
-        Compression.start_outputting_bits(state)
+        FITSFiles.start_outputting_bits(state)
         @test state.buffer == 0 && state.togo == 8
-        Compression.output_nbits!(state, out, 0b101, 3)
-        Compression.output_nbits!(state, out, 0b10, 2)
+        FITSFiles.output_nbits!(state, out, 0b101, 3)
+        FITSFiles.output_nbits!(state, out, 0b10, 2)
         @test state.count == 5
-        Compression.done_outputting_bits!(state, out)
+        FITSFiles.done_outputting_bits!(state, out)
         @test state.nchar == 1 && out[1] == 0xB0
 
         state.nchar, state.nmax = 0, 8
         out = zeros(UInt8, 8)
-        Compression.start_outputting_bits(state)
-        Compression.output_nybble!(state, out, 0xA)
+        FITSFiles.start_outputting_bits(state)
+        FITSFiles.output_nybble!(state, out, 0xA)
         @test state.count == 4
-        Compression.done_outputting_bits!(state, out)
+        FITSFiles.done_outputting_bits!(state, out)
         @test out[1] == 0xA0
 
         input = Int32[-3, -2, -1, 0, 1, 2, 3]
         digitized = copy(input)
-        Compression.digitize!(digitized, 2)
+        FITSFiles.digitize!(digitized, 2)
         @test digitized == map(x -> div(x, 2, RoundNearest), input)
         unchanged = Int32[4, 5, 6]
-        Compression.digitize!(unchanged, 1)
+        FITSFiles.digitize!(unchanged, 1)
         @test unchanged == Int32[4, 5, 6]
 
         #  reading: the state is reset, the bits, the number of bits, the nybbles, the Huffman codes, the bytes, and the integers
         state.nchar, state.buffer, state.togo = 5, UInt64(0xAA), 3
-        Compression.start_inputing_bits(state)
+        FITSFiles.start_inputing_bits(state)
         @test state.nchar == 5 && state.buffer == 0 && state.togo == 0
         state.nchar, state.buffer, state.togo = 2, UInt64(0x55), 4
-        Compression.skip_to_byte_boundary(state)
+        FITSFiles.skip_to_byte_boundary(state)
         @test state.togo == 0 && state.buffer == 0
 
         state.nchar = 0
-        Compression.start_inputing_bits(state)
+        FITSFiles.start_inputing_bits(state)
         data = UInt8[0b10110010]
-        @test [Compression.input_bit!(state, data) for _ in 1:4] == [1, 0, 1, 1]
+        @test [FITSFiles.input_bit!(state, data) for _ in 1:4] == [1, 0, 1, 1]
         state.nchar = 0
-        Compression.start_inputing_bits(state)
+        FITSFiles.start_inputing_bits(state)
         data = UInt8[0b10110101]
-        @test Compression.input_nbits!(state, data, 3) == 0b101 && Compression.input_nbits!(state, data, 2) == 0b10
+        @test FITSFiles.input_nbits!(state, data, 3) == 0b101 && FITSFiles.input_nbits!(state, data, 2) == 0b10
         state.nchar = 0
-        Compression.start_inputing_bits(state)
+        FITSFiles.start_inputing_bits(state)
         data = UInt8[0b11010011]
-        @test Compression.input_nybble!(state, data) == 0b1101 && Compression.input_nybble!(state, data) == 0b0011
+        @test FITSFiles.input_nybble!(state, data) == 0b1101 && FITSFiles.input_nybble!(state, data) == 0b0011
         state.nchar = 0
-        Compression.start_inputing_bits(state)
-        @test Compression.input_huffman!(state, UInt8[0b10000000]) == 3
+        FITSFiles.start_inputing_bits(state)
+        @test FITSFiles.input_huffman!(state, UInt8[0b10000000]) == 3
         state.nchar = 0
-        Compression.start_inputing_bits(state)
-        @test Compression.input_huffman!(state, UInt8[0b00000000]) == 1
+        FITSFiles.start_inputing_bits(state)
+        @test FITSFiles.input_huffman!(state, UInt8[0b00000000]) == 1
         state.nchar = 0
-        Compression.start_inputing_bits(state)
+        FITSFiles.start_inputing_bits(state)
         data = UInt8[0x01, 0x02, 0x03, 0x04]
-        @test Compression.qread!(state, data, 2) == UInt8[0x01, 0x02] && Compression.readint!(state, data, nbytes = 2) == 0x0304
+        @test FITSFiles.qread!(state, data, 2) == UInt8[0x01, 0x02] && FITSFiles.readint!(state, data, nbytes = 2) == 0x0304
 
         #  the smoothing of the detail coefficients
         array = Int32[0 0 0 0 0; 0 0 0 0 0; 0 0 1 0 0; 0 0 -8 0 0; 0 0 4 0 0]
-        Compression.hsmooth!(array, 8)
+        FITSFiles.hsmooth!(array, 8)
         @test array[4, 3] == -4
         flat = fill(Int32(1), 5, 5)
         original = copy(flat)
-        Compression.hsmooth!(flat, 1)
+        FITSFiles.hsmooth!(flat, 1)
         @test flat == original
     end
 end
