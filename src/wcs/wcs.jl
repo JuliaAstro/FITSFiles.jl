@@ -33,7 +33,7 @@ const WCSDEPRECATED = ["EPOCH" => "EQUINOX", "RADECSYS" => "RADESYS", "RESTFREQ"
 const WCSRADESYS = ["ICRS", "FK5", "FK4", "FK4-NO-E", "GAPPT"]
 const WCSSPECSYS = ["TOPOCENT", "GEOCENTR", "BARYCENT", "HELIOCEN", "LSRK", "LSRD", "GALACTOC", "LOCALGRP", "CMBDIPOL", "SOURCE"]
 
-#  A card of a WCS keyword: the name of the keyword, the axes i and j (0 if it has none), the version, and the index of the card
+#  A card of a WCS keyword: the name of the keyword, the axes i and j (0 if it has none), the version, the index of the card, and the column that the keyword has in a table
 struct WCSCard
     name::String
     i::Int
@@ -44,11 +44,65 @@ struct WCSCard
 end
 WCSCard(name, i, j, version, index) = WCSCard(name, i, j, version, index, 0)
 
+#  The forms that the keywords of a WCS have (Sect. 8.2 and Table 22 of the standard): the image of an array, which has the axes and the version code in its keywords, the image in the
+#  cells of a column of a binary table, whose keywords have the axis and the column, and the list of the pixels in the columns of a table, whose keywords have the columns of the axes.
+#  A form gives the key of a keyword of a WCS, `key`, and reads the keyword of a key, `parse`.
+abstract type WCSForm end
+"The form of the keywords of the WCS of an image array (Sect. 8.2)."
+struct ImageForm <: WCSForm end
+"The form of the keywords of the WCS of the image in the cells of the column `column` of a binary table (Table 2 of Paper I, and Table 22 of the standard)."
+struct BintableForm <: WCSForm
+    column::Int
+end
+BintableForm() = BintableForm(0)
+"""
+The form of the keywords of the WCS of a list of pixels, whose coordinates are the columns `columns` of a table (Table 2 of Paper I, and Table 22 of the standard). The column of the
+time axis is `time`. A form that has no columns, the default, reads the keywords, whose axes are the numbers of the columns, and the columns are those of the keywords.
+"""
+struct PixelListForm <: WCSForm
+    columns::Vector{Int}
+    time::Int
+end
+PixelListForm() = PixelListForm(Int[], 0)
+PixelListForm(columns::AbstractVector{<:Integer}) = PixelListForm(Vector{Int}(columns), isempty(columns) ? 0 : first(columns))
+
+"""
+    key(form::WCSForm, name, i, j, version)
+
+The key of the keyword `name` of a WCS in a form: `name` is that of the keyword of an image without the axes and the version code, e.g., `"CTYPE"`, `"PC"`, `"PV"`, or
+`"LONPOLE"`, the axes are `i` and `j` (0 if the keyword has none, and `i` and the number of the parameter for `"PV"` and `"PS"`), and the version is `' '` for the primary
+description. The keywords that have no version code, e.g., `"DATE-OBS"`, `"TIMESYS"`, or `"A_ORDER"`, are given with their own names. The key is `nothing` if the form has no
+such keyword (WCSAXESa of a pixel list), and an `ArgumentError` if the form cannot have it (the SIP convention in a table, or a key of more than eight characters).
+
+```julia
+key(ImageForm(), "CTYPE", 1, 0, 'A')        # "CTYPE1A"
+key(BintableForm(2), "CTYPE", 1, 0, 'A')    # "1CTY2A"
+key(PixelListForm([3, 5]), "CTYPE", 2, 0, ' ')    # "TCTYP5"
+```
+"""
+function key end
+
+
 #  The version code of the text of a pattern, which is a blank if it has none
 versioncode(text::AbstractString) = isempty(text) ? ' ' : first(text)
 
-#  The WCS keyword of a card, or `nothing` if the key is not one (the tables of a binary table, which have other names, are not read)
-function wcscard(key::AbstractString, index::Integer)
+#  The names of the keywords of an image by their form: those of an axis, of the matrix and of the parameters, and of the description
+const WCSAXISNAMES = ["CTYPE", "CUNIT", "CRVAL", "CDELT", "CRPIX", "CNAME", "CRDER", "CSYER", "CZPHS", "CPERI", "CPDIS", "CQDIS", "CPERR", "CQERR", "DP", "DQ"]
+const WCSMATRIXNAMES = ["PC", "CD", "PV", "PS"]
+const WCSGLOBALNAMES = ["WCSAXES", "WCSNAME", "LONPOLE", "LATPOLE", "EQUINOX", "RADESYS", "RESTFRQ", "RESTWAV", "SPECSYS", "SSYSOBS", "SSYSSRC", "VELOSYS", "ZSOURCE", "VELANGL", "DVERR"]
+
+function key(::ImageForm, name::AbstractString, i::Integer, j::Integer, version::Char)
+    a = version == ' ' ? "" : string(version)
+    name in WCSAXISNAMES ? "$name$i$a" : name in WCSMATRIXNAMES ? "$name$(i)_$j$a" : name in WCSGLOBALNAMES ? "$name$a" : String(name)
+end
+
+"""
+    parse(form::WCSForm, key, index = 0)
+
+The keyword of a WCS that the key of a card is in a form, as a `FITSFiles.WCSCard` of the name, the axes, the version, the `index`, and the column in a table, or `nothing` if the key is not
+a keyword of the form: most cards of a header are not. It is the inverse of [`key`](@ref FITSFiles.key), and does not throw.
+"""
+function Base.parse(::ImageForm, key::AbstractString, index::Integer = 0)
     m = match(WCSAXISPATTERN, key)
     isnothing(m) || return WCSCard(m[1], parse(Int, m[2]), 0, versioncode(m[3]), index)
     m = match(WCSMATRIXPATTERN, key)
@@ -75,7 +129,7 @@ the letters `'A'` to `'Z'` of the alternative descriptions (Sect. 8.2.1). [`WCS`
 function wcsversions(cards::Cards)
     versions = Set{Char}()
     for (index, card) in enumerate(cards)
-        wcs = wcscard(card.key, index)
+        wcs = parse(ImageForm(), card.key, index)
         isnothing(wcs) || push!(versions, wcs.version)
     end
     #  (the plate solution of the DSS is the primary description, if the header has no keywords of the linear transformation)
@@ -86,34 +140,38 @@ wcsversions(hdu::HDU) = wcsversions(getfield(hdu, :cards))
 
 wcskeywords(hdu::HDU, version::Char = ' ') = wcskeywords(getfield(hdu, :cards), version)
 
-#  The keywords of a version of a WCS, as a `NamedTuple` of the fields of a `WCS`, with the default values of the standard. The form of the keywords is `:image`, for an image
-#  array, `:bintable`, for the image array of the column of a binary table, or `:pixellist`, for the columns of the coordinates of a pixel list (Sect. 8.2 and Table 22).
-function wcskeywords(cards::Cards, version::Char = ' '; form::Symbol = :image, column::Integer = 0)
-    (version == ' ' || 'A' <= version <= 'Z') || throw(ArgumentError(
-        "The version of a WCS is a blank, for the primary description, or a letter from A to Z, but it is $(repr(version)) (Sect. 8.2.1)."))
-    #  The cards of the version, with their values
-    classify = form == :bintable ? bintablecard : form == :pixellist ? pixellistcard : wcscard
+#  The cards of a version in a form, and their values. The image of a column is that of its column.
+function versioncards(cards::Cards, version::Char, form::WCSForm)
     found = WCSCard[]
     values = Any[]
     for (index, card) in enumerate(cards)
-        wcs = classify(card.key, index)
-        if !isnothing(wcs) && wcs.version == version && (form != :bintable || wcs.column == column)
+        wcs = parse(form, card.key, index)
+        if !isnothing(wcs) && wcs.version == version && (!(form isa BintableForm) || wcs.column == form.column)
             push!(found, wcs)
             push!(values, joinvalue(cards, index))
         end
     end
+    found, values
+end
+
+#  The keywords of a version of a WCS, as a `NamedTuple` of the fields of a `WCS`, with the default values of the standard. The form of the keywords is `ImageForm()`, for an image array,
+#  `BintableForm(column)`, for the image array of the column of a binary table, or `PixelListForm()`, for the columns of the coordinates of a pixel list, which are found from the
+#  keywords (Sect. 8.2 and Table 22).
+function wcskeywords(cards::Cards, version::Char = ' '; form::WCSForm = ImageForm())
+    (version == ' ' || 'A' <= version <= 'Z') || throw(ArgumentError(
+        "The version of a WCS is a blank, for the primary description, or a letter from A to Z, but it is $(repr(version)) (Sect. 8.2.1)."))
+    #  The cards of the version, with their values
+    found, values = versioncards(cards, version, form isa PixelListForm ? PixelListForm() : form)
     #  The plate solution of the DSS is the primary description of a header that has no keywords of the linear transformation (Paper IV, Sect. 5.2)
-    if form == :image && version == ' ' && !any(wcs -> wcs.name in ("CTYPE", "CRPIX", "CRVAL", "CDELT", "PC", "CD"), found)
+    if form isa ImageForm && version == ' ' && !any(wcs -> wcs.name in ("CTYPE", "CRPIX", "CRVAL", "CDELT", "PC", "CD"), found)
         dss = dsskeywords(cards)
         isnothing(dss) || return dss
     end
     #  The axes of a pixel list are the columns of its coordinates, which the keywords number, and the axes of the WCS are those columns in order
     axiscolumns = Int[]
-    if form == :pixellist
+    if form isa PixelListForm
         axiscolumns = sort!(unique!(reduce(vcat, (pixellistcolumns(wcs) for wcs in found); init = Int[])))
-        number = Dict(c => k for (k, c) in enumerate(axiscolumns))
-        found = [pixellistcolumns(wcs) |> isempty ? wcs : WCSCard(wcs.name, get(number, wcs.i, wcs.i), wcs.name in ("PC", "CD") ? get(number, wcs.j, wcs.j) : wcs.j, wcs.version,
-            wcs.index, wcs.column) for wcs in found]
+        found, values = versioncards(cards, version, PixelListForm(axiscolumns))
     end
     #  The keyword of a card, which the messages say
     keyword(wcs::WCSCard) = cards[wcs.index].key
@@ -156,11 +214,11 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::Symbol = :image, c
         @problem "WCSAXES$(version == ' ' ? "" : version) must be a positive integer (Sect. 8.2), but its value is $declared. It is read as the number of axes of the keywords."
         declared = nothing
     end
-    naxis = if form == :image
+    naxis = if form isa ImageForm
         naxis = findfirst(card -> card.key == "NAXIS", cards)
         isnothing(naxis) ? 0 : (v = joinvalue(cards, naxis); v isa Integer && !(v isa Bool) ? Int(v) : 0)
-    elseif form == :bintable
-        tabledimensions(cards, column)
+    elseif form isa BintableForm
+        tabledimensions(cards, form.column)
     else
         length(axiscolumns)
     end
@@ -258,7 +316,8 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::Symbol = :image, c
 
     #  An image has at most one time axis (Sect. 9.8.2)
     axes = timeaxes((; ctype))
-    form != :pixellist && length(axes) > 1 && @problem "The WCS of version $(repr(version)) has the time axes $(join(axes, ", ", " and ")), but an image has at most one time axis (Sect. 9.8.2). " *
+    form isa PixelListForm && (form = PixelListForm(axiscolumns, ctype))
+    !(form isa PixelListForm) && length(axes) > 1 && @problem "The WCS of version $(repr(version)) has the time axes $(join(axes, ", ", " and ")), but an image has at most one time axis (Sect. 9.8.2). " *
         "It is read as it is."
 
     #  The keywords of the description
@@ -292,19 +351,18 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::Symbol = :image, c
     dverr = fromheader("DVERR", number, nothing)
 
     #  The keywords of the observation, which do not have the version code
-    function unversioned(key, convert, default)
+    function unversioned(keyword, convert, default)
         #  (the keywords of the observation of a table have the column, DOBSn, MJDOBn, DAVGn, MJDAn, OBSGXn, OBSGYn, and OBSGZn, and the others are those of the header)
-        tablekey = form == :image || !haskey(WCSOBSERVATIONKEYS, key) ? key : WCSOBSERVATIONKEYS[key] * string(form == :bintable ? column : isempty(axiscolumns) ? 0 : first(axiscolumns))
-        k = findfirst(card -> card.key == tablekey, cards)
-        isnothing(k) && (k = findfirst(card -> card.key == key, cards))
+        k = findfirst(card -> card.key == key(form, keyword, 0, 0, ' '), cards)
+        isnothing(k) && (k = findfirst(card -> card.key == keyword, cards))
         isnothing(k) && return default
         value = joinvalue(cards, k)
         if convert === Float64
             value isa Real && !(value isa Bool) && return Float64(value)
-            @problem "$key must be a floating-point number, but its value is $(repr(value)). It is not used."
+            @problem "$keyword must be a floating-point number, but its value is $(repr(value)). It is not used."
         else
             value isa AbstractString && return String(strip(value))
-            @problem "$key must be a character string, but its value is $(repr(value)). It is not used."
+            @problem "$keyword must be a character string, but its value is $(repr(value)). It is not used."
         end
         default
     end
@@ -331,14 +389,13 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::Symbol = :image, c
     end
     #  (and the global time keywords of Sect. 9)
     #  (of a table, the keywords of the column of the time axis, which is the column of the image or the first time axis of the pixel list)
-    timecolumn = form == :bintable ? Int(column) : isempty(axiscolumns) ? 0 : get(axiscolumns, isempty(axes) ? 1 : first(axes), first(axiscolumns))
-    time = readtime(cards, message -> @problem message; table = form != :image, column = timecolumn)
+    time = readtime(cards, message -> @problem message; form)
     dateobs = unversioned("DATE-OBS", String, nothing)
     mjdobs = unversioned("MJD-OBS", Float64, nothing)
     #  The MJD-OBS is that of DATE-OBS if it is not given (Sect. 8.3)
     isnothing(mjdobs) && !isnothing(dateobs) && (mjdobs = datetomjd(dateobs))
 
-    (; version, name, naxes, columns = form == :bintable ? [Int(column)] : axiscolumns, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, sip, wat, distortions, lonpole, latpole, radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, dverr, obsgeo, mjdobs, dateobs,
+    (; version, name, naxes, columns = form isa BintableForm ? [form.column] : axiscolumns, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, sip, wat, distortions, lonpole, latpole, radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, dverr, obsgeo, mjdobs, dateobs,
         mjdavg = unversioned("MJD-AVG", Float64, nothing), dateavg = unversioned("DATE-AVG", String, nothing), time, phase)
 end
 

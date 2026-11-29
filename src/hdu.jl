@@ -43,7 +43,8 @@ HDU types are: Primary, Random, Image, Table, Bintable, and Conform.
 - `scale::Bool=true`: apply the scale and zero keywords to the data; floating-point data that have a scale and a zero that are not 1
   and 0 are a `FITSFiles.ScaledArray`, which has them, and is written as the stored values
 - `wcs=nothing`: the world-coordinate systems that the HDU has, instead of those that its cards describe: a [`WCS`](@ref), or a `NamedTuple`, a tuple, or a vector of them, whose
-  versions replace those of the cards (see `hdu.wcs`). Their cards are made when the HDU is written (see [`wcscards`](@ref))
+  versions replace those of the cards (see `hdu.wcs`). Their cards are made when the HDU is written (see [`wcscards`](@ref)). A table is given the WCSs of its pixel list, and of the images of
+  its columns under the name of the column (see [`wcscards`](@ref))
 - `variable=nothing`: the fields of a binary table that are variable-length arrays, which are stored in the heap, and the type of their array
   descriptor, `'P'` (32-bit) or `'Q'` (64-bit), as a `NamedTuple` or a `Dict` of the name of the field, or its number, e.g.,
   `variable = (events = 'P', spectra = 'Q')`. The keyword has priority over the TFORMn card of the field, which has priority over the data, whose
@@ -70,7 +71,7 @@ struct HDU{S <: AbstractHDU}
 	data::Union{AbstractArray, LazyArray, Tuple, NamedTuple, Missing}
 	"The world-coordinate systems (WCS) of the header, as a `NamedTuple` of the [`WCS`](@ref) of each version that it has, which are made when the HDU is: `default` for the primary description, and `A` to `Z` for the alternative descriptions. A table has those of the pixel list the same way, and the image in the cells of a column of a binary table as a `NamedTuple` of its versions under the name of the column, e.g., `hdu.wcs.flux.default`"
 	wcs::NamedTuple
-	HDU{S}(cards, data, wcs = ()) where S <: AbstractHDU = new{S}(cards, data, makewcs(S, cards, givenwcs(wcs)))
+	HDU{S}(cards, data, wcs = ()) where S <: AbstractHDU = new{S}(cards, data, makewcs(S, cards, wcs))
 end
 
 const BLOCKLEN    = 2880
@@ -556,7 +557,7 @@ end
 function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwds...)
 
 	#  The cards of the WCSs that the HDU was given, or that are not the cards of the header, are made when the HDU is written
-	cards = writewcs(getfield(hdu, :cards), getfield(hdu, :wcs))
+	cards = writewcs(typeofhdu(hdu), getfield(hdu, :cards), getfield(hdu, :wcs))
 	mankeys, reskeys = getreservedkeys(cards)
 
 	type   = typeofhdu(hdu)

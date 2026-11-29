@@ -61,33 +61,27 @@ function timereference(wcs::Union{WCS, NamedTuple})
     integer, mjd - integer
 end
 
-#  The keywords of a column of a table that override the global keyword of the reference position and direction (Sect. 9.2.3 and 9.2.4)
-const WCSTABLETIMEKEYS = Dict("TREFPOS" => "TRPOS", "TREFDIR" => "TRDIR")
-
-#  The time keywords of the cards that have them, with the problems that they have in an image (Sect. 9). The keywords of a table, `table`, are those of the column with the number
-#  `column`: TRPOSn and TRDIRn override TREFPOS and TREFDIR, and TIMEOFFS, TIMEDEL, and TIMEPIXR are allowed (Sects. 9.4 and 9.2.3)
-function readtime(cards, @nospecialize(problem); table::Bool = false, column::Integer = 0)
+#  The time keywords of the cards that have them, with the problems that they have in an image (Sect. 9). The keywords of a table, which has the form of a column, are those of the column
+#  of the form: TRPOSn and TRDIRn override TREFPOS and TREFDIR, and TIMEOFFS, TIMEDEL, and TIMEPIXR are allowed (Sects. 9.4 and 9.2.3)
+function readtime(cards, @nospecialize(problem); form::WCSForm = ImageForm())
+    table = !(form isa ImageForm)
     time = Dict{String, Union{Float64, String}}()
     named = Dict{String, String}()
-    for key in WCSTIMEORDER
-        type = WCSTIMEKEYWORDS[key]
-        name = key
-        k = nothing
-        if table && haskey(WCSTABLETIMEKEYS, key)
-            name = WCSTABLETIMEKEYS[key] * string(column)
-            k = findfirst(card -> card.key == name, cards)
-        end
-        isnothing(k) && (name = key; k = findfirst(card -> card.key == key, cards))
+    for keyword in WCSTIMEORDER
+        type = WCSTIMEKEYWORDS[keyword]
+        name = table ? key(form, keyword, 0, 0, ' ') : keyword
+        k = findfirst(card -> card.key == name, cards)
+        isnothing(k) && (name = keyword; k = findfirst(card -> card.key == keyword, cards))
         isnothing(k) && continue
         value = joinvalue(cards, k)
         if type == String
-            value isa AbstractString ? (time[key] = String(strip(value))) : problem("$name must be a character string, but its value is $(repr(value)). It is not used.")
+            value isa AbstractString ? (time[keyword] = String(strip(value))) : problem("$name must be a character string, but its value is $(repr(value)). It is not used.")
         elseif value isa Real && !(value isa Bool) && (type == Float64 || isinteger(value))
-            time[key] = Float64(value)
+            time[keyword] = Float64(value)
         else
             problem("$name must be $(type == Int ? "an integer" : "a floating-point number"), but its value is $(repr(value)). It is not used.")
         end
-        named[key] = name
+        named[keyword] = name
     end
     #  The reference position has three significant characters (Sect. 9.2.3), and the unit is one of Table 34 (Sect. 9.3)
     haskey(time, "TREFPOS") && !(uppercase(first(time["TREFPOS"], 3)) in WCSTIMEPOSITIONS) && problem("$(named["TREFPOS"]) must be one of the reference positions of Table 31 of " *
