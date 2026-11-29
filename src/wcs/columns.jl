@@ -56,7 +56,9 @@ function pixellistcard(key::AbstractString, index::Integer)
     isnothing(m) || return WCSCard(m[1] in ("PC", "P") ? "PC" : "CD", parse(Int, m[2]), parse(Int, m[3]), versioncode(m[4]), index, 0)
     m = match(r"^T(PV|V|PS|S)(\d{1,3})_(\d{1,2})([A-Z]?)$", key)
     isnothing(m) || return WCSCard(m[1] in ("PV", "V") ? "PV" : "PS", parse(Int, m[2]), parse(Int, m[3]), versioncode(m[4]), index, 0)
-    m = match(r"^T?WCS(\d{1,3})([A-Z]?)$", key)
+    #  (the name of the description is WCSNna, as for the image of a column, and TWCSna, which Table 2 of Paper I gave, must still be read, Paper I, erratum 3, and so is WCSna,
+    #  which Table 22 of the standard gives)
+    m = match(r"^(?:WCSN|TWCS|WCS)(\d{1,3})([A-Z]?)$", key)
     isnothing(m) || return WCSCard("WCSNAME", 0, 0, versioncode(m[2]), index, parse(Int, m[1]))
     tableglobal(key, index)
 end
@@ -70,10 +72,10 @@ function tabledimensions(cards::Cards, column::Integer)
     dims isa AbstractString ? count(==(','), dims) + 1 : 1
 end
 
-#  The versions of the WCS that the cards have in each form: the columns of the images of a binary table, and the pixel list. The keywords of the description that the forms share
-#  do not make a WCS by themselves.
+#  The versions of the WCS that the cards have in each form: the columns of the images of a binary table, and the pixel list.
 function columnversions(cards::Cards)
-    shared = Set(first.(TABLEGLOBALKEYS))
+    #  (the name of the description, WCSNna, is the same for the two forms, and the others are those of the description, so none of them makes a WCS by itself)
+    shared = Set([first.(TABLEGLOBALKEYS); "WCSNAME"])
     images = Dict{Int, Set{Char}}()
     pixels = Set{Char}()
     for (index, card) in enumerate(cards)

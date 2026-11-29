@@ -879,6 +879,11 @@
         @test p([100.0, 100.0]) == [80.0, -14.0] && p([101.0, 99.0]) ≈ WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [100.0, 100.0], crval = [80.0, -14.0], cdelt = [-0.001, 0.001], pc = [1.0 0.1; -0.1 1.0],
             lonpole = 180.0)([101.0, 99.0])
         @test list.wcs.A.columns == [3, 5] && list.wcs.A.crval == [5.0, 6.0] && list.wcs.A.cdelt == [-1.0, 1.0]
+        #  the name of the description of a pixel list is WCSNna, and TWCSna and WCSna are read too (erratum 3 of Paper I)
+        for key in ("WCSN3", "TWCS3", "WCS3")
+            @test HDU(Bintable, (a = Float32[1], b = Float32[2], x = Float32[3]), Card{<:Any}[Card("TCTYP3", "FREQ"), Card(key, "named")]).wcs.default.name == "named"
+        end
+        @test HDU(Bintable, (a = Float32[1], b = Float32[2], x = Float32[3]), Card{<:Any}[Card("TCTYP3", "FREQ"), Card("TCTY3A", "WAVE"), Card("WCSN3A", "alternative")]).wcs.A.name == "alternative"
         #  (the table of ASCII text has them too, and the cd form of the matrix)
         ascii = HDU(Table, (a = Float32[1, 2], b = Float32[3, 4]), Card{<:Any}[Card("TCTYP1", "RA---TAN"), Card("TCTYP2", "DEC--TAN"), Card("TCRPX1", 1.0), Card("TCRPX2", 1.0), Card("TCRVL1", 10.0),
             Card("TCRVL2", 20.0), Card("TCD1_1", -0.01), Card("TCD2_2", 0.01), Card("TV2_1", 1.0), Card("TS2_0", "x")])
@@ -895,7 +900,29 @@
             Card("TCTYP3", "RA---COP"), Card("TCTYP4", "DEC--COP")]).wcs
     end
 
+    @testset "errata of Papers I to III" begin
+        #  the default of LONPOLEa is φ0 for δ0 ≥ θ0 and φ0 + 180° for δ0 < θ0, where φ0 is PVi_1a of the longitude axis (erratum 1 of Paper II), shown by the cylindrical
+        #  projection, whose fiducial point is (0°, 0°), with the native longitude of the fiducial point 30° from the origin
+        function cylindrical(δ0; extra...)
+            WCS(; ctype = ["RA---CAR", "DEC--CAR"], crpix = [1.0, 1.0], crval = [100.0, δ0], pv = [(1, 1) => 30.0], extra...)
+        end
+        @test cylindrical(-20.0)([5.0, 7.0]) ≈ cylindrical(-20.0; lonpole = 210.0)([5.0, 7.0]) atol = 1e-12
+        @test cylindrical(-20.0)([5.0, 7.0]) != cylindrical(-20.0; lonpole = 150.0)([5.0, 7.0])
+        @test cylindrical(20.0)([5.0, 7.0]) ≈ cylindrical(20.0; lonpole = 30.0)([5.0, 7.0]) atol = 1e-12
+        @test cylindrical(0.0)([5.0, 7.0]) ≈ cylindrical(0.0; lonpole = 30.0)([5.0, 7.0]) atol = 1e-12
+        #  (and the fiducial point of a zenithal projection is the pole, θ0 = 90°, so δ0 < θ0 and the default is φ0 + 180° = 180°)
+        @test WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [1.0, 1.0], crval = [100.0, 40.0])([3.0, 2.0]) ≈
+            WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [1.0, 1.0], crval = [100.0, 40.0], lonpole = 180.0)([3.0, 2.0]) atol = 1e-12
+        #  LATPOLEa has no default when δ0 = θ0 = 0 and φp - φ0 = ±90°, and any value of it in [-90°, 90°] is valid, and a value outside is ±90° (erratum 6)
+        degenerate(latpole) = WCS(; ctype = ["RA---CAR", "DEC--CAR"], crpix = [1.0, 1.0], crval = [100.0, 0.0], lonpole = 90.0, latpole)
+        @test_throws ErrorException WCS(; ctype = ["RA---CAR", "DEC--CAR"], crpix = [1.0, 1.0], crval = [100.0, 0.0], lonpole = 90.0)
+        @test degenerate(120.0)([4.0, 5.0]) ≈ degenerate(90.0)([4.0, 5.0]) atol = 1e-12
+        @test degenerate(-200.0)([4.0, 5.0]) ≈ degenerate(-90.0)([4.0, 5.0]) atol = 1e-12
+        @test degenerate(30.0)([4.0, 5.0]) != degenerate(90.0)([4.0, 5.0])
+    end
+
     @testset "errors and warnings" begin
+
 
 
 
