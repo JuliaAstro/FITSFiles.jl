@@ -262,7 +262,7 @@
         end
         @test_throws ArgumentError("The keyword wcs has more than one WCS of the same version.") HDU(Image, data; wcs = [w, w])
         @test isempty(HDU(Image, data; wcs = nothing).wcs) && isempty(HDU(Image, data; wcs = ()).wcs) && keys(HDU(Image, data; wcs = [w]).wcs) == (:default,)
-        @test keys(HDU(data; wcs = w).wcs) == (:default,) && keys(HDU(Image, missing; wcs = w).wcs) == (:default,) && keys(HDU(Bintable, (a = [1.0, 2.0],); wcs = w).wcs) == (:default,)
+        @test keys(HDU(data; wcs = w).wcs) == (:default,) && keys(HDU(Image, missing; wcs = w).wcs) == (:default,)
     end
 
     @testset "spectral axes" begin
@@ -836,7 +836,67 @@
         @test_logs (:warn, r"WAT1_001 must be a character string \(WAT convention\), but its value is 5\. It is not used\.") WCS(cards("CTYPE1" => "RA---TNX", "CTYPE2" => "DEC--TNX", "WAT1_001" => 5, "CD1_1" => 1.0, "CD2_2" => 1.0))
     end
 
+    @testset "table columns" begin
+        #  the image in a column of a binary table has the keywords of an image with the axis as a prefix and the column as a suffix (Table 2 of Paper I), and the alternative descriptions have
+        #  the version code in place of a character of the name
+        celestial = Card{<:Any}[Card("WCAX2", 2), Card("1CTYP2", "RA---TAN"), Card("2CTYP2", "DEC--TAN"), Card("1CUNI2", "deg"), Card("2CUNI2", "deg"), Card("1CRPX2", 5.0), Card("2CRPX2", 6.0),
+            Card("1CRVL2", 45.0), Card("2CRVL2", 30.0), Card("1CDLT2", -0.01), Card("2CDLT2", 0.01), Card("12PC2", 0.1), Card("21PC2", -0.1), Card("LONP2", 180.0), Card("WCSN2", "sky"),
+            Card("1CNA2", "right ascension"), Card("1CRD2", 0.1), Card("2CSY2", 0.2), Card("OBSGX2", 1.0e6), Card("OBSGY2", 2.0e6), Card("OBSGZ2", 3.0e6), Card("DOBS2", "2020-01-02"),
+            Card("1CTY2A", "GLON-CAR"), Card("2CTY2A", "GLAT-CAR"), Card("1CRV2A", 10.0), Card("2CRV2A", 20.0), Card("1CDE2A", -1.0), Card("2CDE2A", 1.0), Card("1CRP2A", 1.0), Card("2CRP2A", 1.0),
+            Card("1CUN2A", "deg"), Card("2CUN2A", "deg"), Card("WCSN2A", "galactic")]
+        data = (id = Int32[1, 2], image = [ones(Float32, 3, 3), ones(Float32, 3, 3)], x = Float32[1, 2], y = Float32[3, 4])
+        table = HDU(Bintable, data, celestial)
+        @test keys(table.wcs) == (:image,) && keys(table.wcs.image) == (:default, :A)
+        w = table.wcs.image.default
+        image = WCS(; ctype = ["RA---TAN", "DEC--TAN"], cunit = ["deg", "deg"], crpix = [5.0, 6.0], crval = [45.0, 30.0], cdelt = [-0.01, 0.01], pc = [1.0 0.1; -0.1 1.0], lonpole = 180.0,
+            name = "sky", cname = ["right ascension", ""], crder = [0.1, 0.0], csyer = [0.0, 0.2], obsgeo = (1.0e6, 2.0e6, 3.0e6), dateobs = "2020-01-02", columns = [2])
+        @test FITSFiles.keywordsof(w) == FITSFiles.keywordsof(image) && w([3.0, 2.0]) == image([3.0, 2.0]) && w.columns == [2]
+        a = table.wcs.image.A
+        @test a.ctype == ["GLON-CAR", "GLAT-CAR"] && a.crval == [10.0, 20.0] && a.cdelt == [-1.0, 1.0] && a.name == "galactic" && a.version == 'A' && a([1.0, 1.0]) ≈ [10.0, 20.0]
+        #  (the cards are kept as they were read, and the WCSs of a table cannot be given)
+        io = IOBuffer()
+        write(io, [HDU(Primary), table])
+        seekstart(io)
+        got = fits(io)[2]
+        @test getfield(got, :cards) == getfield(table, :cards) && keys(got.wcs.image) == (:default, :A) && got.wcs.image.default([3.0, 2.0]) == w([3.0, 2.0])
+        @test_throws ArgumentError("The WCSs of the columns of a table cannot be given to the HDU: its keywords have the column numbers (Sect. 8.2).") HDU(Bintable, data; wcs = image)
+
+        #  the matrix, the parameters, and the CD form have the axes as two digits and the column, and the parameters have the number
+        zenithal = Card{<:Any}[Card("1CTYP1", "RA---ZPN"), Card("2CTYP1", "DEC--ZPN"), Card("1CRPX1", 1.0), Card("2CRPX1", 1.0), Card("1CRVL1", 10.0), Card("2CRVL1", 20.0), Card("11CD1", -0.01),
+            Card("22CD1", 0.01), Card("2V1_1", 1.0), Card("2PV1_3", 0.5), Card("2S1_0", "text"), Card("2PS1_1", "other")]
+        zpn = HDU(Bintable, (a = [ones(Float32, 2, 2)],), zenithal).wcs.a.default
+        @test zpn.pv == Dict((2, 1) => 1.0, (2, 3) => 0.5) && zpn.ps == Dict((2, 0) => "text", (2, 1) => "other") && zpn.cd == [-0.01 0.0; 0.0 0.01]
+        @test zpn([2.0, 3.0]) ≈ WCS(; ctype = ["RA---ZPN", "DEC--ZPN"], crpix = [1.0, 1.0], crval = [10.0, 20.0], cd = [-0.01 0.0; 0.0 0.01], pv = [(2, 1) => 1.0, (2, 3) => 0.5])([2.0, 3.0])
+
+        #  the axes of a pixel list are the columns of the coordinates, whose keywords have the column, and the matrix has the columns, in order
+        pixels = Card{<:Any}[Card("TCTYP3", "RA---TAN"), Card("TCTYP5", "DEC--TAN"), Card("TCUNI3", "deg"), Card("TCUNI5", "deg"), Card("TCRPX3", 100.0), Card("TCRPX5", 100.0), Card("TCRVL3", 80.0),
+            Card("TCRVL5", -14.0), Card("TCDLT3", -0.001), Card("TCDLT5", 0.001), Card("TPC3_5", 0.1), Card("TP5_3", -0.1), Card("TP3_3", 1.0), Card("TP5_5", 1.0), Card("LONP3", 180.0),
+            Card("TWCS3", "plate"), Card("TCTY3A", "GLON-CAR"), Card("TCTY5A", "GLAT-CAR"), Card("TCDE3A", -1.0), Card("TCDE5A", 1.0), Card("TCRV3A", 5.0), Card("TCRV5A", 6.0)]
+        list = HDU(Bintable, (a = Float32[1], b = Float32[2], x = Float32[3], c = Float32[4], y = Float32[5]), pixels)
+        @test keys(list.wcs) == (:default, :A)
+        p = list.wcs.default
+        @test p.columns == [3, 5] && p.naxes == 2 && p.ctype == ["RA---TAN", "DEC--TAN"] && p.name == "plate" && p.lonpole == 180.0 && p.pc == [1.0 0.1; -0.1 1.0]
+        @test p([100.0, 100.0]) == [80.0, -14.0] && p([101.0, 99.0]) ≈ WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [100.0, 100.0], crval = [80.0, -14.0], cdelt = [-0.001, 0.001], pc = [1.0 0.1; -0.1 1.0],
+            lonpole = 180.0)([101.0, 99.0])
+        @test list.wcs.A.columns == [3, 5] && list.wcs.A.crval == [5.0, 6.0] && list.wcs.A.cdelt == [-1.0, 1.0]
+        #  (the table of ASCII text has them too, and the cd form of the matrix)
+        ascii = HDU(Table, (a = Float32[1, 2], b = Float32[3, 4]), Card{<:Any}[Card("TCTYP1", "RA---TAN"), Card("TCTYP2", "DEC--TAN"), Card("TCRPX1", 1.0), Card("TCRPX2", 1.0), Card("TCRVL1", 10.0),
+            Card("TCRVL2", 20.0), Card("TCD1_1", -0.01), Card("TCD2_2", 0.01), Card("TV2_1", 1.0), Card("TS2_0", "x")])
+        @test ascii.wcs.default.cd == [-0.01 0.0; 0.0 0.01] && ascii.wcs.default.pv == Dict((2, 1) => 1.0) && ascii.wcs.default.ps == Dict((2, 0) => "x") && ascii.wcs.default.columns == [1, 2]
+
+        #  a column that has no name has the number, and a table that has no keywords has no WCS
+        @test keys(FITSFiles.makecolumnwcs(Card{<:Any}[Card("1CTYP4", "FREQ")], ())) == (:column4,)
+        @test isempty(HDU(Bintable, data).wcs) && isempty(HDU(Table, (a = Float32[1],)).wcs)
+        #  the keywords that are shared by the two forms do not make a WCS by themselves
+        @test isempty(HDU(Bintable, data, Card{<:Any}[Card("LONP2", 180.0), Card("EQUI3", 2000.0)]).wcs)
+        #  a WCS that cannot be made is a warning, and is not used
+        @test_logs (:warn, r"The WCS of version ' ' of the pixel list cannot be made: PV2_1 is required by the projection COP") (:warn,
+            r"The WCS of version ' ' of the column image cannot be made: PV2_1 is required by the projection COP") HDU(Bintable, data, Card{<:Any}[Card("1CTYP2", "RA---COP"), Card("2CTYP2", "DEC--COP"),
+            Card("TCTYP3", "RA---COP"), Card("TCTYP4", "DEC--COP")]).wcs
+    end
+
     @testset "errors and warnings" begin
+
 
 
 

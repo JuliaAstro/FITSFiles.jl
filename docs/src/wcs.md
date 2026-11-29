@@ -171,6 +171,37 @@ julia> w([1.0, 1.0, 12.0])[3]  # the time of the 12th frame, in seconds since MJ
 2522.3299
 ```
 
+## Table columns
+
+A binary table can have an image in the cell of a column, and a binary or ASCII table can be a list of pixels, whose coordinates are columns (Sect. 8.2 and Table 22 of the standard,
+and Table 2 of Paper I). Their WCS keywords have the names of the keywords of an image, abbreviated to eight characters, and the column in them. The axis is a digit before the
+keyword for the image in the cell of a column, and the column `n` is a number after it: `1CRVL3` is `CRVAL1` of the image of column 3, `12PC3` is `PC1_2`, `2V3_4` and `2PV3_4`
+are `PV2_4`, `WCAX3` is `WCSAXES`, and an alternative description, `1CRV3A` for `CRVAL1A`, has the version code in place of a character of the keyword. The coordinates of a
+pixel list are columns, so the axis is the column: `TCRVL3` is `CRVAL` of the axis that column 3 has, `TPC3_5` and `TP3_5` are the matrix element of the columns 3 and 5, and
+`TCRV3A` is its alternative description. The keywords that are shared by the two, `LONPna`, `LATPna`, `EQUIna`, `RADEna`, `RFRQna`, `RWAVna`, `SPECna`, `SOBSna`, `SSRCna`,
+`VSYSna`, `ZSOUna`, and `VANGna`, have the column of the image or of an axis, and the observation keywords `OBSGXn`, `OBSGYn`, `OBSGZn`, `DOBSn`, `MJDOBn`, `DAVGn`, and `MJDAn` have it
+too. The cross references of the columns (`WCSTna` and `WCSXna`), the parameter arrays (`iVn_Xa`), the keywords of the time, and the keywords that are the columns of a table
+that have a different value in each row (the Green Bank convention) are not read yet.
+
+`hdu.wcs` of a table has the WCSs of the pixel list as `hdu.wcs.default` and `hdu.wcs.A`, as for an image, whose axes are the columns of the coordinates in order of the column number,
+so `hdu.wcs.default.columns` gives them, and a WCS is called with the vector of the values of those columns. The image of a column of a binary table is the `NamedTuple` of its versions,
+under the name of the column (`TTYPEn`, or `column` and its number if it has none): `hdu.wcs.flux.default`, and `hdu.wcs.flux.A`. The keywords are read as they are, and the cards of a
+table are written as they were read, so the WCSs of the columns cannot be given to a table.
+
+```julia
+julia> hdu = fits("events.fits")[2];    # TCTYP1 = 'RA---TAN', TCTYP2 = 'DEC--TAN', TCRPX1 = 100, TCRVL1 = 80, TCDLT1 = -0.001, ...
+
+julia> hdu.wcs.default.columns
+2-element Vector{Int64}:
+ 1
+ 2
+
+julia> hdu.wcs.default([100.0, 100.0])    # the world coordinates of an event with the values (100, 100) of the columns
+2-element Vector{Float64}:
+  80.0
+ -14.0
+```
+
 ## Table lookup axes
 
 The coordinate of an axis whose `CTYPE` ends in `-TAB`, e.g., `WAVE-TAB`, is not a function of the pixel, but is looked up in a table (Sect. 6 of Paper III), e.g., the wavelengths
