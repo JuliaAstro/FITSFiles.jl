@@ -853,13 +853,13 @@
         @test FITSFiles.keywordsof(w) == FITSFiles.keywordsof(image) && w([3.0, 2.0]) == image([3.0, 2.0]) && w.columns == [2]
         a = table.wcs.image.A
         @test a.ctype == ["GLON-CAR", "GLAT-CAR"] && a.crval == [10.0, 20.0] && a.cdelt == [-1.0, 1.0] && a.name == "galactic" && a.version == 'A' && a([1.0, 1.0]) ≈ [10.0, 20.0]
-        #  (the cards are kept as they were read, and the WCSs of a table cannot be given)
+        #  (the cards are kept as they were read)
         io = IOBuffer()
         write(io, [HDU(Primary), table])
         seekstart(io)
         got = fits(io)[2]
         @test getfield(got, :cards) == getfield(table, :cards) && keys(got.wcs.image) == (:default, :A) && got.wcs.image.default([3.0, 2.0]) == w([3.0, 2.0])
-        @test_throws ArgumentError("The WCSs of the columns of a table cannot be given to the HDU: its keywords have the column numbers (Sect. 8.2).") HDU(Bintable, data; wcs = image)
+        @test_throws ArgumentError("The WCS of version ' ' that is given to the pixel list of a table has the columns [2], but it has 2 axes, and their columns must be different and in order, as the keyword columns of the WCS (WCS(; columns = [3, 5], ...)).") HDU(Bintable, data; wcs = image)
 
         #  the matrix, the parameters, and the CD form have the axes as two digits and the column, and the parameters have the number
         zenithal = Card{<:Any}[Card("1CTYP1", "RA---ZPN"), Card("2CTYP1", "DEC--ZPN"), Card("1CRPX1", 1.0), Card("2CRPX1", 1.0), Card("1CRVL1", 10.0), Card("2CRVL1", 20.0), Card("11CD1", -0.01),
@@ -900,6 +900,100 @@
             Card("TCTYP3", "RA---COP"), Card("TCTYP4", "DEC--COP")]).wcs
     end
 
+    @testset "cards of the WCSs of tables" begin
+        #  a WCS is given to a table as `hdu.wcs` has it: the WCSs of the pixel list, and those of the image of a column under its name, and the cards, which have the column and the axis
+        #  in their names (Table 22 of the standard), are made when the table is written, and read as the WCS has them
+        data = (id = Int32[1, 2], image = [ones(Float32, 3, 3), ones(Float32, 3, 3)], x = Float32[1, 2], y = Float32[3, 4])
+        shared = (obsgeo = (1.0e6, 2.0e6, 3.0e6), dateobs = "2020-01-02", time = ["TIMESYS" => "TT", "TREFPOS" => "BARYCENTER", "TREFDIR" => "RA,DEC"])
+        sky = (ctype = ["RA---TAN", "DEC--TAN"], cunit = ["deg", "deg"], crpix = [5.0, 6.0], crval = [45.0, 30.0], cdelt = [-0.01, 0.01], pc = [1.0 0.1; -0.1 1.0], lonpole = 180.0,
+            name = "sky", cname = ["right ascension", ""], crder = [0.1, 0.0], csyer = [0.0, 0.2])
+        reread(hdu) = (io = IOBuffer(); write(io, [HDU(Primary), hdu]); seekstart(io); fits(io)[2])
+        names(hdu, first) = (keys = [card.key for card in getfield(hdu, :cards)]; keys[findfirst(==(first), keys):end])
+        same(a, b) = FITSFiles.keywordsof(a) == FITSFiles.keywordsof(b)
+        card(hdu, key) = getfield(hdu, :cards)[key]
+        image = WCS(; sky..., shared...)
+        galactic = WCS(; version = 'A', ctype = ["GLON-CAR", "GLAT-CAR"], crval = [10.0, 20.0], cdelt = [-1.0, 1.0], crpix = [1.0, 1.0], name = "galactic", shared...)
+        table = HDU(Bintable, data; wcs = (; image = (image, galactic)))
+        @test keys(table.wcs) == (:image,) && keys(table.wcs.image) == (:default, :A) && table.wcs.image.default.columns == [2] && table.wcs.image.A.columns == [2]
+        read = reread(table)
+        @test names(read, "WCAX2") == ["WCAX2", "WCSN2", "1CTYP2", "1CUNI2", "1CNA2", "1CRPX2", "1CRVL2", "1CDLT2", "1CRD2", "2CTYP2", "2CUNI2", "2CRPX2", "2CRVL2", "2CDLT2", "2CSY2", "12PC2", "21PC2",
+            "LONP2", "OBSGX2", "OBSGY2", "OBSGZ2", "DOBS2", "TIMESYS", "TRPOS2", "TRDIR2", "WCAX2A", "WCSN2A", "1CTY2A", "1CRP2A", "1CRV2A", "1CDE2A", "2CTY2A", "2CRP2A", "2CRV2A", "2CDE2A"]
+        @test keys(read.wcs.image) == (:default, :A) && same(read.wcs.image.default, table.wcs.image.default) && same(read.wcs.image.A, table.wcs.image.A) && read.wcs.image.default([3.0, 2.0]) == image([3.0, 2.0])
+        @test card(read, "1CNA2") == "right ascension" && card(read, "WCSN2A") == "galactic" && card(read, "TRPOS2") == "BARYCENTER" && card(read, "TRDIR2") == "RA,DEC" && card(read, "12PC2") == 0.1
+        #  (a table that was read and is not changed is written as it was read)
+        @test getfield(reread(read), :cards) == getfield(read, :cards)
+        #  the cards of the version that a WCS replaces are replaced at their place, and the cards of the other versions and the other columns stay
+        other = HDU(Bintable, data, Card{<:Any}[Card("1CTYP2", "FREQ"), Card("OTHER", 1), Card("1CRVL2", 1.0e9), Card("1CTY2A", "WAVE"), Card("1CTYP3", "TIME")]; wcs = (; image = WCS(; version = ' ', ctype = ["VELO"],
+            crval = [3.0], crpix = [1.0], columns = [2])))
+        @test keys(other.wcs) == (:image, :x) && keys(other.wcs.image) == (:default, :A)
+        replaced = reread(other)
+        @test card(replaced, "1CTYP2") == "VELO" && card(replaced, "1CRVL2") == 3.0 && card(replaced, "OTHER") == 1 && card(replaced, "1CTY2A") == "WAVE" && card(replaced, "1CTYP3") == "TIME" && count(==("1CRVL2"), [c.key for c in getfield(replaced, :cards)]) == 1
+
+        #  the pixel list has the keywords of the columns of its axes, as T and the name for an axis and the matrix, parameter, and the other keywords that have the column of the first axis
+        pixels = (version = ' ', columns = [3, 5], ctype = ["RA---TAN", "DEC--TAN"], crpix = [100.0, 100.0], crval = [80.0, -14.0], cdelt = [-0.001, 0.001], pc = [1.0 0.1; -0.1 1.0],
+            lonpole = 180.0, name = "plate", ps = [(1, 0) => "x"], pv = [(2, 1) => 3.0], time = ["TIMESYS" => "UTC"])
+        p = WCS(; pixels...)
+        pa = WCS(; version = 'A', columns = [3, 5], ctype = ["GLON-CAR", "GLAT-CAR"], cd = [-1.0 0.0; 0.0 1.0], time = ["TIMESYS" => "UTC"])
+        columns = (a = Float32[1], b = Float32[2], x = Float32[3], c = Float32[4], y = Float32[5])
+        list = HDU(Bintable, columns; wcs = (p, pa))
+        @test keys(list.wcs) == (:default, :A) && list.wcs.default === p
+        read = reread(list)
+        @test names(read, "WCSN3") == ["WCSN3", "TCTYP3", "TCRPX3", "TCRVL3", "TCDLT3", "TCTYP5", "TCRPX5", "TCRVL5", "TCDLT5", "TP3_5", "TP5_3", "TV5_1", "TS3_0", "LONP3", "TIMESYS", "TCTY3A", "TCRP3A",
+            "TCRV3A", "TCTY5A", "TCRP5A", "TCRV5A", "TC3_3A", "TC5_5A"]
+        @test same(read.wcs.default, p) && same(read.wcs.A, pa) && read.wcs.default([101.0, 99.0]) == p([101.0, 99.0]) && card(read, "TS3_0") == "x" && card(read, "TV5_1") == 3.0
+        @test getfield(reread(read), :cards) == getfield(read, :cards)
+        #  (the same WCSs are given as a vector or a NamedTuple, and to a table of ASCII text, which has no images in its columns)
+        @test same(HDU(Bintable, columns; wcs = [p, pa]).wcs.A, pa) && same(HDU(Bintable, columns; wcs = (default = p, A = pa)).wcs.default, p) && same(reread(HDU(Bintable, columns; wcs = p)).wcs.default, p)
+        ascii = reread(HDU(Table, (a = Float32[1, 2], b = Float32[3, 4]); wcs = WCS(; version = ' ', columns = [1, 2], ctype = ["RA---TAN", "DEC--TAN"], crpix = [1.0, 1.0], crval = [10.0, 20.0], cdelt = [-0.01, 0.01])))
+        @test names(ascii, "TCTYP1") == ["TCTYP1", "TCRPX1", "TCRVL1", "TCDLT1", "TCTYP2", "TCRPX2", "TCRVL2", "TCDLT2"] && ascii.wcs.default.columns == [1, 2] && ascii.wcs.default([1.0, 1.0]) ≈ [10.0, 20.0]
+        @test_throws ArgumentError("The WCS of the image of the column image is given to a table of ASCII text, which has no images in its columns.") HDU(Table, (a = Float32[1, 2], image = Float32[3, 4]); wcs = (; image = image))
+        #  (the name of a column that has no name is `column` and its number)
+        @test keys(HDU(Bintable, (a = [ones(Float32, 2, 2)],); wcs = (; column1 = WCS(; ctype = ["FREQ"]))).wcs) in ((:column1,), (:a,))
+
+        #  the key of a keyword in a form, and the keyword that a key is, which are inverse: the image, the image of a column, and the pixel list, with the axes, the parameters, and the
+        #  version (Table 22 of the standard)
+        image, bintable, list = FITSFiles.ImageForm(), FITSFiles.BintableForm(2), FITSFiles.PixelListForm([3, 5])
+        for (name, i, j, version, keys) in (("CTYPE", 1, 0, ' ', ("CTYPE1", "1CTYP2", "TCTYP3")), ("CTYPE", 2, 0, 'A', ("CTYPE2A", "2CTY2A", "TCTY5A")), ("CNAME", 2, 0, ' ', ("CNAME2", "2CNA2", "TCNA5")),
+            ("CRPIX", 1, 0, 'B', ("CRPIX1B", "1CRP2B", "TCRP3B")), ("CDELT", 2, 0, ' ', ("CDELT2", "2CDLT2", "TCDLT5")), ("CZPHS", 1, 0, ' ', ("CZPHS1", "1CZPH2", "TCZPH3")),
+            ("CPERI", 1, 0, 'A', ("CPERI1A", "1CPR2A", "TCPR3A")), ("PC", 1, 2, ' ', ("PC1_2", "12PC2", "TP3_5")), ("CD", 2, 1, 'A', ("CD2_1A", "21CD2A", "TC5_3A")),
+            ("PV", 2, 3, ' ', ("PV2_3", "2V2_3", "TV5_3")), ("PS", 1, 0, 'A', ("PS1_0A", "1S2_0A", "TS3_0A")), ("LONPOLE", 0, 0, ' ', ("LONPOLE", "LONP2", "LONP3")),
+            ("RESTFRQ", 0, 0, 'A', ("RESTFRQA", "RFRQ2A", "RFRQ3A")), ("WCSNAME", 0, 0, 'B', ("WCSNAMEB", "WCSN2B", "WCSN3B")))
+            for (form, expected) in zip((image, bintable, list), keys)
+                @test FITSFiles.key(form, name, i, j, version) == expected
+                card = parse(form, expected)
+                @test (card.name, card.i, card.j, card.version) == (name, i, j, version)
+            end
+        end
+        #  (the keywords that have no version code are the same in an image, and have the column in a table, and a pixel list has no WCSAXES)
+        @test [FITSFiles.key(form, "OBSGEO-X", 0, 0, ' ') for form in (image, bintable, list)] == ["OBSGEO-X", "OBSGX2", "OBSGX3"]
+        @test [FITSFiles.key(form, "TREFPOS", 0, 0, ' ') for form in (image, bintable, list)] == ["TREFPOS", "TRPOS2", "TRPOS3"] && FITSFiles.key(FITSFiles.PixelListForm([3, 5], 5), "TREFDIR", 0, 0, ' ') == "TRDIR5"
+        @test FITSFiles.key(image, "WCSAXES", 0, 0, 'A') == "WCSAXESA" && FITSFiles.key(bintable, "WCSAXES", 0, 0, 'A') == "WCAX2A" && isnothing(FITSFiles.key(list, "WCSAXES", 0, 0, 'A'))
+        @test FITSFiles.key(image, "A_2_0", 0, 0, ' ') == "A_2_0" && FITSFiles.key(image, "TIMESYS", 0, 0, ' ') == "TIMESYS" && FITSFiles.key(bintable, "TIMESYS", 0, 0, ' ') == "TIMESYS"
+        @test_throws ArgumentError FITSFiles.key(bintable, "A_2_0", 0, 0, ' ')
+        #  (the column of the keyword is in the card, and a key that is not a keyword of the form is nothing, as are the keys of the other forms)
+        @test parse(bintable, "1CTYP7").column == 7 && parse(bintable, "LONP4").column == 4 && parse(FITSFiles.PixelListForm(), "TCTYP7").i == 7 && parse(list, "TCTYP5").i == 2 && parse(list, "TP3_5").j == 2
+        @test all(isnothing, parse(form, key) for (form, key) in ((image, "NAXIS1"), (image, "1CTYP2"), (bintable, "CTYPE1"), (bintable, "TTYPE2"), (list, "CTYPE1"), (list, "EXTNAME")))
+        @test parse(image, "CROTA2").name == "CROTA" && parse(image, "EPOCH").name == "EPOCH" && parse(image, "CTYPE1", 5).index == 5
+        @test_throws ArgumentError("The keyword PV2_12A of the WCS of version 'A' is 2V123_12A in the image of column 123, which has more than eight characters (9): the column number is too long for it.") FITSFiles.key(
+            FITSFiles.BintableForm(123), "PV", 2, 12, 'A')
+
+        #  the WCSs that cannot be given, or written, are errors
+        @test_throws ArgumentError("The table has no column named \"nothere\" (TTYPEn), which the keyword wcs gives a WCS of its image.") HDU(Bintable, data; wcs = (; nothere = image))
+        @test_throws ArgumentError("The WCS of version ' ' that is given as the image of column \"image\" has the columns [3], but its column is 2.") HDU(Bintable, data; wcs = (; image = WCS(; sky..., columns = [3])))
+        @test_throws ArgumentError("The WCS of version ' ' that is given to the pixel list of a table has the columns [5, 3], but it has 2 axes, and their columns must be different and in order, as the keyword columns of the WCS (WCS(; columns = [3, 5], ...)).") HDU(Bintable, columns; wcs = WCS(; pixels..., columns = [5, 3]))
+        @test_throws ArgumentError HDU(Bintable, columns; wcs = [p, p])
+        @test_throws ArgumentError HDU(Bintable, data; wcs = (; image = (image, image)))
+        @test_throws ArgumentError HDU(Bintable, data; wcs = 5)
+        @test_throws ArgumentError("The WCS of version ' ' has the SIP, WAT, or Paper IV distortions, which have no keywords in a table (Table 22 of the standard).") wcscards(WCS(; ctype = ["RA---TAN-SIP", "DEC--TAN-SIP"], sip = ["A_ORDER" => 2, "B_ORDER" => 2], columns = [2]); form = FITSFiles.BintableForm(2))
+        @test_throws ArgumentError write(IOBuffer(), [HDU(Primary), HDU(Bintable, data; wcs = (; image = WCS(; sky..., sip = ["A_ORDER" => 2])))])
+        @test_throws ArgumentError("The keyword PV2_12A of the WCS of version 'A' is 2V123_12A in the image of column 123, which has more than eight characters (9): the column number is too long for it.") wcscards(
+            WCS(; version = 'A', ctype = ["RA---TAN", "DEC--TAN"], pv = [(2, 12) => 1.0], columns = [123]); form = FITSFiles.BintableForm(123))
+        #  (the global keywords of the time have one value in a table)
+        two = (id = Int32[1], a = [ones(Float32, 2, 2)], b = [ones(Float32, 2, 2)])
+        @test_throws ArgumentError("The WCSs of the header have the global keyword TIMESYS with the values \"TT\" and \"TAI\", but it has one value.") write(IOBuffer(), [HDU(Primary),
+            HDU(Bintable, two; wcs = (; a = WCS(; ctype = ["TT"], time = ["TIMESYS" => "TT"]), b = WCS(; ctype = ["TAI"], time = ["TIMESYS" => "TAI"])))])
+    end
+
     @testset "time keywords of tables" begin
         #  a column has its own reference position and direction (TRPOSn and TRDIRn, Sects. 9.2.3 and 9.2.4), which override those of the header, and the zero point and the period of
         #  a phase axis (iCZPHn and iCPERn, and iCZPna and iCPRna of an alternative description), and the keywords of a table, TIMEOFFS, TIMEDEL, and TIMEPIXR, are allowed
@@ -919,13 +1013,13 @@
         seekstart(io)
         @test getfield(fits(io)[2], :cards) == getfield(table, :cards)
         #  the table has no warnings for the keywords of a table, and the image has
-        @test_logs FITSFiles.wcskeywords(Card{<:Any}[Card("1CTYP2", "TT"), Card("TIMEDEL", 0.1), Card("TIMEOFFS", 1.0)], ' '; form = :bintable, column = 2)
+        @test_logs FITSFiles.wcskeywords(Card{<:Any}[Card("1CTYP2", "TT"), Card("TIMEDEL", 0.1), Card("TIMEOFFS", 1.0)], ' '; form = FITSFiles.BintableForm(2))
         @test_logs (:warn, r"TIMEDEL must be used in a table and not in an image") FITSFiles.wcskeywords(Card{<:Any}[Card("CTYPE1", "TT"), Card("TIMEDEL", 0.1)], ' ')
         #  the keywords of a column that are not valid are problems, which name the keyword of the column
         @test_logs (:warn, r"TRPOS2 must be one of the reference positions of Table 31 of the standard, .* but its value is \"MOON\"") FITSFiles.wcskeywords(Card{<:Any}[Card("1CTYP2", "TT"),
-            Card("TRPOS2", "MOON"), Card("TREFPOS", "TOPOCENTER")], ' '; form = :bintable, column = 2)
+            Card("TRPOS2", "MOON"), Card("TREFPOS", "TOPOCENTER")], ' '; form = FITSFiles.BintableForm(2))
         @test_logs (:warn, r"TRDIR2 must be a character string, but its value is 5\. It is not used\.") FITSFiles.wcskeywords(Card{<:Any}[Card("1CTYP2", "TT"), Card("TRDIR2", 5)], ' ';
-            form = :bintable, column = 2)
+            form = FITSFiles.BintableForm(2))
 
         #  the columns of a pixel list are the axes, and the keywords of the column of the time axis, TRPOSn, TCZPHn, and TCPERn, and TCZPna and TCPRna, have its number, so the phase axis
         #  is renumbered with the others, and there may be more than one time axis, since each column has a time frame

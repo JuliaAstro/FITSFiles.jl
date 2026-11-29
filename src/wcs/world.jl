@@ -256,75 +256,88 @@ end
 keywordsof(wcs::WCS) = ntuple(i -> getfield(wcs, i), fieldcount(WCS) - 2)
 
 """
-    wcscards(wcs::WCS)
+    wcscards(wcs::WCS; form = FITSFiles.ImageForm())
 
 The cards of the keywords of a [`WCS`](@ref), which an HDU writes when the HDU does not have them as they are, i.e., when the WCS was given to the HDU, or is not the
 one that its cards describe (Sect. 8). The keywords that have their default values are not written, except WCSAXESa, CRPIXia, CRVALia, and CDELTia, and the
 keywords of the observation, which do not have the version code (OBSGEO-X, OBSGEO-Y, OBSGEO-Z, DATE-OBS, MJD-OBS, MJD-AVG, and DATE-AVG), are those of every WCS.
 The deprecated CROTAi is not written, and a WCS that has it is an error: it has the PCi_ja matrix.
+
+The keywords have the names of the `form` (see `FITSFiles.key`): the keywords of an image, `ImageForm()`, the default, the image in the column `n` of a binary table,
+`BintableForm(n)`, which is the column of the WCS, and the pixel list, `PixelListForm(columns)`, whose axes are the `columns` of the WCS (Table 22 of the standard). The SIP, WAT, and Paper IV distortions have no keywords in a table, and the names of the keywords of a table have
+at most eight characters, so a column number that is too long for one is an error.
+
+```julia
+wcscards(WCS(; ctype = ["FREQ"], columns = [3]); form = FITSFiles.BintableForm(3))    # 1CTYP3, 1CRPX3, 1CRVL3, 1CDLT3, and WCAX3
+```
 """
-function wcscards(wcs::WCS)
+function wcscards(wcs::WCS; form::WCSForm = ImageForm())
     any(!iszero, wcs.crota) && throw(ArgumentError("CROTAi is deprecated (Sect. 8.2), and is not written: the WCS of version $(repr(wcs.version)) must have the PCi_j or " *
         "CDi_j matrix instead."))
+    checkform(form, wcs)
     a = wcs.version == ' ' ? "" : string(wcs.version)
     cards = Card{<:Any}[]
-    add(key, value) = push!(cards, Card(key, value))
-    add("WCSAXES" * a, wcs.naxes)
-    isempty(wcs.name) || add("WCSNAME" * a, wcs.name)
+    #  (the keyword of a key that the form does not have is not written)
+    function add(name, value; i = 0, j = 0)
+        new = key(form, name, i, j, wcs.version)
+        isnothing(new) || push!(cards, Card(new, value))
+    end
+    add("WCSAXES", wcs.naxes)
+    isempty(wcs.name) || add("WCSNAME", wcs.name)
     for i in 1:wcs.naxes
-        isempty(wcs.ctype[i]) || add("CTYPE$i$a", wcs.ctype[i])
-        isempty(wcs.cunit[i]) || add("CUNIT$i$a", wcs.cunit[i])
-        isempty(wcs.cname[i]) || add("CNAME$i$a", wcs.cname[i])
-        add("CRPIX$i$a", wcs.crpix[i])
-        add("CRVAL$i$a", wcs.crval[i])
-        (isnothing(wcs.cd) || wcs.cdelt[i] != 1.0) && add("CDELT$i$a", wcs.cdelt[i])
-        iszero(wcs.crder[i]) || add("CRDER$i$a", wcs.crder[i])
-        iszero(wcs.csyer[i]) || add("CSYER$i$a", wcs.csyer[i])
+        isempty(wcs.ctype[i]) || add("CTYPE", wcs.ctype[i]; i)
+        isempty(wcs.cunit[i]) || add("CUNIT", wcs.cunit[i]; i)
+        isempty(wcs.cname[i]) || add("CNAME", wcs.cname[i]; i)
+        add("CRPIX", wcs.crpix[i]; i)
+        add("CRVAL", wcs.crval[i]; i)
+        (isnothing(wcs.cd) || wcs.cdelt[i] != 1.0) && add("CDELT", wcs.cdelt[i]; i)
+        iszero(wcs.crder[i]) || add("CRDER", wcs.crder[i]; i)
+        iszero(wcs.csyer[i]) || add("CSYER", wcs.csyer[i]; i)
     end
     for i in 1:wcs.naxes, j in 1:wcs.naxes
         if isnothing(wcs.cd)
-            wcs.pc[i, j] == (i == j ? 1.0 : 0.0) || add("PC$(i)_$j$a", wcs.pc[i, j])
+            wcs.pc[i, j] == (i == j ? 1.0 : 0.0) || add("PC", wcs.pc[i, j]; i, j)
         else
-            iszero(wcs.cd[i, j]) || add("CD$(i)_$j$a", wcs.cd[i, j])
+            iszero(wcs.cd[i, j]) || add("CD", wcs.cd[i, j]; i, j)
         end
     end
     for ((i, m), value) in sort!(collect(wcs.pv))
-        add("PV$(i)_$m$a", value)
+        add("PV", value; i, j = m)
     end
     for ((i, m), value) in sort!(collect(wcs.ps))
-        add("PS$(i)_$m$a", value)
+        add("PS", value; i, j = m)
     end
-    isnothing(wcs.lonpole) || add("LONPOLE" * a, wcs.lonpole)
-    isnothing(wcs.latpole) || add("LATPOLE" * a, wcs.latpole)
+    isnothing(wcs.lonpole) || add("LONPOLE", wcs.lonpole)
+    isnothing(wcs.latpole) || add("LATPOLE", wcs.latpole)
     #  (the reference frame and the equinox that have the defaults of the other are not written)
-    wcs.radesys == "ICRS" || add("RADESYS" * a, wcs.radesys)
-    isnothing(wcs.equinox) || wcs.equinox == (wcs.radesys in ("FK4", "FK4-NO-E") ? 1950.0 : wcs.radesys == "FK5" ? 2000.0 : nothing) || add("EQUINOX" * a, wcs.equinox)
-    isnothing(wcs.restfrq) || add("RESTFRQ" * a, wcs.restfrq)
-    isnothing(wcs.restwav) || add("RESTWAV" * a, wcs.restwav)
-    isnothing(wcs.specsys) || add("SPECSYS" * a, wcs.specsys)
-    wcs.ssysobs == "TOPOCENT" || add("SSYSOBS" * a, wcs.ssysobs)
-    isnothing(wcs.ssyssrc) || add("SSYSSRC" * a, wcs.ssyssrc)
-    isnothing(wcs.velosys) || add("VELOSYS" * a, wcs.velosys)
-    isnothing(wcs.zsource) || add("ZSOURCE" * a, wcs.zsource)
-    wcs.velangl == 90.0 || add("VELANGL" * a, wcs.velangl)
+    wcs.radesys == "ICRS" || add("RADESYS", wcs.radesys)
+    isnothing(wcs.equinox) || wcs.equinox == (wcs.radesys in ("FK4", "FK4-NO-E") ? 1950.0 : wcs.radesys == "FK5" ? 2000.0 : nothing) || add("EQUINOX", wcs.equinox)
+    isnothing(wcs.restfrq) || add("RESTFRQ", wcs.restfrq)
+    isnothing(wcs.restwav) || add("RESTWAV", wcs.restwav)
+    isnothing(wcs.specsys) || add("SPECSYS", wcs.specsys)
+    wcs.ssysobs == "TOPOCENT" || add("SSYSOBS", wcs.ssysobs)
+    isnothing(wcs.ssyssrc) || add("SSYSSRC", wcs.ssyssrc)
+    isnothing(wcs.velosys) || add("VELOSYS", wcs.velosys)
+    isnothing(wcs.zsource) || add("ZSOURCE", wcs.zsource)
+    wcs.velangl == 90.0 || add("VELANGL", wcs.velangl)
     #  (the distortions of Paper IV, the prior ones first, and the largest correction of all of them)
     for ((kind, i), distortion) in sort!(collect(wcs.distortions); by = x -> (x[1][1] == :prior ? 0 : 1, x[1][2]))
-        codekey, errorkey, parameterkey = kind == :prior ? ("CPDIS", "CPERR", "DP") : ("CQDIS", "CQERR", "DQ")
-        add("$codekey$i$a", distortion.code)
-        isnothing(distortion.error) || add("$errorkey$i$a", distortion.error)
+        codename, errorname, parametername = kind == :prior ? ("CPDIS", "CPERR", "DP") : ("CQDIS", "CQERR", "DQ")
+        add(codename, distortion.code; i)
+        isnothing(distortion.error) || add(errorname, distortion.error; i)
         for field in sort!(collect(keys(distortion.parameters)); by = distortionorder)
-            add("$parameterkey$i$a", "$field: $(distortionnumber(distortion.parameters[field]))")
+            add(parametername, "$field: $(distortionnumber(distortion.parameters[field]))"; i)
         end
     end
-    isnothing(wcs.dverr) || add("DVERR" * a, wcs.dverr)
+    isnothing(wcs.dverr) || add("DVERR", wcs.dverr)
     #  (the cards of the WAT convention, which have no version code, in the order of the axis and the number)
     for ((axis, number), text) in sort!(collect(wcs.wat))
         add("WAT$(axis)_$(lpad(number, 3, '0'))", text)
     end
     #  (the keywords of the SIP convention have no version code, and are in the order of the polynomials and the powers)
-    order(key) = (m = match(r"^(A|B|AP|BP)_(?:ORDER|(\d+)_(\d+))$", key); (findfirst(==(m[1]), ["A", "B", "AP", "BP"]), isnothing(m[2]) ? -1 : parse(Int, m[2]), isnothing(m[3]) ? 0 : parse(Int, m[3])))
-    for key in sort!(collect(keys(wcs.sip)); by = order)
-        add(key, endswith(key, "_ORDER") ? Int(wcs.sip[key]) : wcs.sip[key])
+    order(name) = (m = match(r"^(A|B|AP|BP)_(?:ORDER|(\d+)_(\d+))$", name); (findfirst(==(m[1]), ["A", "B", "AP", "BP"]), isnothing(m[2]) ? -1 : parse(Int, m[2]), isnothing(m[3]) ? 0 : parse(Int, m[3])))
+    for name in sort!(collect(keys(wcs.sip)); by = order)
+        add(name, endswith(name, "_ORDER") ? Int(wcs.sip[name]) : wcs.sip[name])
     end
     if !isnothing(wcs.obsgeo)
         add("OBSGEO-X", wcs.obsgeo[1])
@@ -336,52 +349,114 @@ function wcscards(wcs::WCS)
     isnothing(wcs.mjdavg) || add("MJD-AVG", wcs.mjdavg)
     isnothing(wcs.dateavg) || add("DATE-AVG", wcs.dateavg)
     #  (the global time keywords, which have no version code, and the phase keywords of the axes, which have it)
-    for key in WCSTIMEORDER
-        haskey(wcs.time, key) || continue
-        value = wcs.time[key]
-        add(key, value isa Float64 && WCSTIMEKEYWORDS[key] == Int ? Int(value) : value)
+    for name in WCSTIMEORDER
+        haskey(wcs.time, name) || continue
+        value = wcs.time[name]
+        add(name, value isa Float64 && WCSTIMEKEYWORDS[name] == Int ? Int(value) : value)
     end
     for ((kind, i), value) in sort!(collect(wcs.phase); by = x -> (x[1][2], x[1][1] == :zero ? 0 : 1))
-        add("$(kind == :zero ? "CZPHS" : "CPERI")$i$a", value)
+        add(kind == :zero ? "CZPHS" : "CPERI", value; i)
     end
     cards
 end
 
-#  The cards that are written for the WCSs of an HDU, which are the cards of the header, with the cards of a version of the WCS that does not describe the same keywords
-#  as the cards of the header replaced by the cards of the WCS: a WCS that was read, and not changed, is written as its cards are (so a file is written as it is read),
-#  and a WCS that was given to the HDU has its cards made, which replace those of the version, at the place of the first of them, and are at the end of the header if the
-#  header has none. The keywords of the observation, which do not have the version code, replace the cards that have them.
-function writewcs(cards::Cards, wcs::NamedTuple)
-    #  (the WCSs of the columns of a table keep their cards, which have the column numbers)
-    isempty(wcs) || all(w -> w isa WCS, values(wcs)) || return cards
-    isempty(wcs) && return cards
-    cards = Card{<:Any}[cards...]
-    for w in values(wcs)
-        version = w.version
-        current = version in wcsversions(cards) ?
-            Logging.with_logger(Logging.NullLogger()) do
-                wcskeywords(cards, version)
-            end : nothing
-        !isnothing(current) && keywordsof(w) == values(current) && continue
-        generated = wcscards(w)
-        indices = [i for (i, card) in enumerate(cards) if (found = wcscard(card.key, i); !isnothing(found) && found.version == version)]
-        position = isempty(indices) ? length(cards) + 1 : first(indices)
-        #  (the keywords of the SIP convention of a WCS that has the suffix replace those of the header)
-        extra = Int[]
-        any(hassip, w.ctype) && append!(extra, [i for (i, card) in enumerate(cards) if occursin(WCSSIPPATTERN, card.key) && !haskey(w.sip, card.key)])
-        any(ctype -> splitctype(ctype)[2] in ("TNX", "ZPX"), w.ctype) && append!(extra, [i for (i, card) in enumerate(cards) if !isnothing(watkey(card.key)) && !haskey(w.wat, watkey(card.key))])
-        position -= count(<(position), extra)
-        deleteat!(cards, sort!(vcat(indices, extra)))
-        splice!(cards, position:position - 1, filter(card -> !isnothing(wcscard(card.key, 0)), generated))
-        for card in generated
-            isnothing(wcscard(card.key, 0)) || continue
-            k = findfirst(other -> other.key == card.key, cards)
-            if isnothing(k)
-                push!(cards, card)
-            elseif joinvalue(cards, k) != joinvalue(Card{<:Any}[card], 1)
-                cards[k] = card
+#  The form of the keywords of a WCS cannot have the keywords that its keys do not have: a table has no distortions, and the columns of a WCS are those of its form
+checkform(::ImageForm, wcs::WCS) = nothing
+function checkform(form::Union{BintableForm, PixelListForm}, wcs::WCS)
+    (isempty(wcs.sip) && isempty(wcs.wat) && isempty(wcs.distortions) && isnothing(wcs.dverr)) || throw(ArgumentError("The WCS of version $(repr(wcs.version)) has the SIP, " *
+        "WAT, or Paper IV distortions, which have no keywords in a table (Table 22 of the standard)."))
+    form isa PixelListForm && length(form.columns) != wcs.naxes && throw(ArgumentError("The WCS of version $(repr(wcs.version)) has the $(wcs.naxes) axes, but the pixel list has " *
+        "the columns $(form.columns)."))
+end
+
+#  The forms of the WCSs of an HDU of a type, with the WCSs: the image of an array, which has the keywords of an image, and a table, which has the pixel list for the WCSs that are
+#  values of `hdu.wcs`, and the image of a column for those in the `NamedTuple` of a column, whose column is that of the WCS
+function wcsforms(S::Type, wcs::NamedTuple)
+    forms = Tuple{WCSForm, WCS}[]
+    for value in values(wcs)
+        if !(S === Table || S === Bintable)
+            push!(forms, (ImageForm(), value))
+        elseif value isa WCS
+            push!(forms, (PixelListForm(value.columns, value.ctype), value))
+        else
+            for w in values(value)
+                push!(forms, (BintableForm(first(w.columns)), w))
             end
         end
     end
+    forms
+end
+
+#  The cards of the version of a WCS in a form that are owned by it: those of the image, and those of its column, or of the columns of its axes, in a table, which have no column if
+#  the keyword is not shared
+ownedby(::ImageForm, found::WCSCard) = true
+ownedby(form::BintableForm, found::WCSCard) = found.column == form.column
+ownedby(form::PixelListForm, found::WCSCard) = found.column == 0 || found.column in form.columns
+
+#  The WCS of an image has its version in the header if the header has the cards or the plate solution of the DSS, and that of a table has them if it has the cards
+haswcs(::ImageForm, cards::Cards, version::Char, indices) = version in wcsversions(cards)
+haswcs(::WCSForm, cards::Cards, version::Char, indices) = !isempty(indices)
+
+#  The cards of a header that a WCS replaces in an image, which are those of the keywords of the SIP convention and of the WAT convention that the WCS has not, if it has the suffix
+#  or the code
+function staleindices(::ImageForm, cards::Cards, w::WCS)
+    stale = Int[]
+    any(hassip, w.ctype) && append!(stale, [i for (i, card) in enumerate(cards) if occursin(WCSSIPPATTERN, card.key) && !haskey(w.sip, card.key)])
+    any(ctype -> splitctype(ctype)[2] in ("TNX", "ZPX"), w.ctype) && append!(stale, [i for (i, card) in enumerate(cards) if !isnothing(watkey(card.key)) && !haskey(w.wat, watkey(card.key))])
+    stale
+end
+staleindices(::WCSForm, cards::Cards, w::WCS) = Int[]
+
+#  The cards that are written for the WCSs of an HDU, which are the cards of the header, with the cards of a version of the WCS that does not describe the same keywords
+#  as the cards of the header replaced by the cards of the WCS: a WCS that was read, and not changed, is written as its cards are (so a file is written as it is read),
+#  and a WCS that was given to the HDU has its cards made, which replace those of the version, at the place of the first of them, and are at the end of the header if the
+#  header has none. The keywords of the observation, which do not have the version code, replace the cards that have them, and have one value in a header, so the WCSs that
+#  have a different value of the global keywords of the time are an error.
+function writewcs(S::Type, cards::Cards, wcs::NamedTuple)
+    isempty(wcs) && return cards
+    cards = Card{<:Any}[cards...]
+    globals = Dict{String, Any}()
+    for (form, w) in wcsforms(S, wcs)
+        replacewcs!(cards, w, form, globals)
+    end
     cards
+end
+
+function replacewcs!(cards::Vector{Card{<:Any}}, w::WCS, form::WCSForm, globals::Dict{String, Any})
+    version = w.version
+    owned(card) = (found = parse(form, card.key); !isnothing(found) && found.version == version && ownedby(form, found))
+    indices = findall(owned, cards)
+    if haswcs(form, cards, version, indices)
+        current = try
+            Logging.with_logger(Logging.NullLogger()) do
+                wcskeywords(cards, version; form)
+            end
+        catch e
+            e isa InterruptException && rethrow()
+            nothing
+        end
+        !isnothing(current) && keywordsof(w) == values(current) && return
+    end
+    generated = wcscards(w; form)
+    for card in generated
+        (isnothing(parse(form, card.key)) && card.key in WCSTIMEORDER) || continue
+        haskey(globals, card.key) && globals[card.key] != card.value && throw(ArgumentError("The WCSs of the header have the global keyword $(card.key) with the values " *
+            "$(repr(globals[card.key])) and $(repr(card.value)), but it has one value."))
+        globals[card.key] = card.value
+    end
+    position = isempty(indices) ? length(cards) + 1 : first(indices)
+    extra = staleindices(form, cards, w)
+    position -= count(<(position), extra)
+    deleteat!(cards, sort!(vcat(indices, extra)))
+    splice!(cards, position:position - 1, filter(card -> !isnothing(parse(form, card.key)), generated))
+    for card in generated
+        isnothing(parse(form, card.key)) || continue
+        k = findfirst(other -> other.key == card.key, cards)
+        if isnothing(k)
+            push!(cards, card)
+        elseif joinvalue(cards, k) != joinvalue(Card{<:Any}[card], 1)
+            cards[k] = card
+        end
+    end
+    nothing
 end

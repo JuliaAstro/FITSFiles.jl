@@ -188,8 +188,23 @@ convention) are not read yet.
 
 `hdu.wcs` of a table has the WCSs of the pixel list as `hdu.wcs.default` and `hdu.wcs.A`, as for an image, whose axes are the columns of the coordinates in order of the column number,
 so `hdu.wcs.default.columns` gives them, and a WCS is called with the vector of the values of those columns. The image of a column of a binary table is the `NamedTuple` of its versions,
-under the name of the column (`TTYPEn`, or `column` and its number if it has none): `hdu.wcs.flux.default`, and `hdu.wcs.flux.A`. The keywords are read as they are, and the cards of a
-table are written as they were read, so the WCSs of the columns cannot be given to a table.
+under the name of the column (`TTYPEn`, or `column` and its number if it has none): `hdu.wcs.flux.default`, and `hdu.wcs.flux.A`. The cards of a table are written as they were read, unless a WCS differs from its
+cards.
+
+A WCS is given to a table with the keyword `wcs` of [`HDU`](@ref) as `hdu.wcs` has it, and its cards are made when the table is written, in the form of the keywords of a table: a `WCS`,
+or a tuple, vector, or `NamedTuple` of them, is the pixel list, and the WCSs of the image of a column are under its name, `wcs = (; flux = (w, wA))`. The columns are the keyword
+`columns` of the WCS: the axes of a pixel list, `WCS(; columns = [3, 5], ...)`, which are different and in order, and the column of the image, which the name gives. The
+cards that are replaced are those of the version, at the place of the first of them, and the others stay. The names have at most eight characters, so a column number that is too long
+for a keyword, e.g., `2V123_12A`, is an error, and so are the distortions (SIP, WAT, and Paper IV), which have no keywords in a table. The reference position and direction of
+the time are `TRPOSn` and `TRDIRn`, the keywords of the observation (`OBSGEO-X`, `DATE-OBS`, ...) have the column (`OBSGXn`, `DOBSn`, ...), and the other global keywords of the time have one
+value in a table, so two WCSs that differ in one are an error. `wcscards(w; form = FITSFiles.BintableForm(n))` gives the cards of a WCS in the form of the image of column `n`, and `FITSFiles.PixelListForm(columns)` that of a pixel list. A form
+gives the key of a keyword, `FITSFiles.key(form, "CTYPE", 1, 0, 'A')`, and reads the keyword of a key, `parse(form, "1CTY2A")`, which is `nothing` if the key is not a keyword of the form.
+
+```julia
+julia> w = WCS(; columns = [3, 5], ctype = ["RA---TAN", "DEC--TAN"], crpix = [100.0, 100.0], crval = [80.0, -14.0], cdelt = [-0.001, 0.001]);
+
+julia> hdu = HDU(Bintable, (a = [1], b = [2], x = [3.0], c = [4], y = [5.0]); wcs = w);    # TCTYP3 = 'RA---TAN', TCTYP5 = 'DEC--TAN', TCRPX3 = 100, ...
+```
 
 ```julia
 julia> hdu = fits("events.fits")[2];    # TCTYP1 = 'RA---TAN', TCTYP2 = 'DEC--TAN', TCRPX1 = 100, TCRVL1 = 80, TCDLT1 = -0.001, ...
