@@ -3,19 +3,22 @@
 #  The image of an array in the cell of a column of a binary table, and the list of the pixels in the columns of a binary or ASCII table, have the keywords of an image with other
 #  names: the axis is a prefix of the keyword and the column n the suffix for the first, so `1CRVL3` is CRVAL1 of the image of column 3, and a keyword of the list refers to the
 #  column and not to the axis, so `TCRVL3` is CRVAL of the axis of column 3. The names have at most eight characters, so the version code replaces a letter of a keyword of an
-#  alternative description (`1CRV3A`). The keywords of the cells that differ from row to row (the Green Bank convention) and the cross references of the columns are not read.
+#  alternative description (`1CRV3A`). The keywords of the cells that differ from row to row (the Green Bank convention) and the cross references of the columns are not read. The time keywords of a column are the
+#  reference position and direction, TRPOSn and TRDIRn, which override TREFPOS and TREFDIR, and the zero point and period of a phase axis (Sect. 9.6).
 
 #  The keywords of an axis of a binary table, which have the axis (a digit) as a prefix and the column as a suffix: the name, and the patterns of the primary and the alternative
 #  description, which have the version code after the column
 const BINTABLEAXISKEYS = [("CTYPE", r"^(\d)CTYP(\d{1,3})()$", r"^(\d)CTY(\d{1,3})([A-Z])$"), ("CUNIT", r"^(\d)CUNI(\d{1,3})()$", r"^(\d)CUN(\d{1,3})([A-Z])$"),
     ("CRVAL", r"^(\d)CRVL(\d{1,3})()$", r"^(\d)CRV(\d{1,3})([A-Z])$"), ("CDELT", r"^(\d)CDLT(\d{1,3})()$", r"^(\d)CDE(\d{1,3})([A-Z])$"),
     ("CRPIX", r"^(\d)CRPX(\d{1,3})()$", r"^(\d)CRP(\d{1,3})([A-Z])$"), ("CROTA", r"^(\d)CROT(\d{1,3})()$", r"^$"), ("CNAME", r"^(\d)CNA(\d{1,3})([A-Z]?)$", r"^$"),
-    ("CRDER", r"^(\d)CRD(\d{1,3})([A-Z]?)$", r"^$"), ("CSYER", r"^(\d)CSY(\d{1,3})([A-Z]?)$", r"^$")]
+    ("CRDER", r"^(\d)CRD(\d{1,3})([A-Z]?)$", r"^$"), ("CSYER", r"^(\d)CSY(\d{1,3})([A-Z]?)$", r"^$"), ("CZPHS", r"^(\d)CZPH(\d{1,3})()$", r"^(\d)CZP(\d{1,3})([A-Z])$"),
+    ("CPERI", r"^(\d)CPER(\d{1,3})()$", r"^(\d)CPR(\d{1,3})([A-Z])$")]
 #  The keywords of the pixel list, whose suffix is the column of the axis: the same names with the prefix T
 const PIXELLISTAXISKEYS = [("CTYPE", r"^TCTYP(\d{1,3})()$", r"^TCTY(\d{1,3})([A-Z])$"), ("CUNIT", r"^TCUNI(\d{1,3})()$", r"^TCUN(\d{1,3})([A-Z])$"),
     ("CRVAL", r"^TCRVL(\d{1,3})()$", r"^TCRV(\d{1,3})([A-Z])$"), ("CDELT", r"^TCDLT(\d{1,3})()$", r"^TCDE(\d{1,3})([A-Z])$"),
     ("CRPIX", r"^TCRPX(\d{1,3})()$", r"^TCRP(\d{1,3})([A-Z])$"), ("CROTA", r"^TCROT(\d{1,3})()$", r"^$"), ("CNAME", r"^TCNA(\d{1,3})([A-Z]?)$", r"^$"),
-    ("CRDER", r"^TCRD(\d{1,3})([A-Z]?)$", r"^$"), ("CSYER", r"^TCSY(\d{1,3})([A-Z]?)$", r"^$")]
+    ("CRDER", r"^TCRD(\d{1,3})([A-Z]?)$", r"^$"), ("CSYER", r"^TCSY(\d{1,3})([A-Z]?)$", r"^$"), ("CZPHS", r"^TCZPH(\d{1,3})()$", r"^TCZP(\d{1,3})([A-Z])$"),
+    ("CPERI", r"^TCPER(\d{1,3})()$", r"^TCPR(\d{1,3})([A-Z])$")]
 #  The keywords of the description of both forms, which have the column as a suffix: the name of the keyword of an image, and the first characters of the keyword of the table
 const TABLEGLOBALKEYS = ["LONPOLE" => "LONP", "LATPOLE" => "LATP", "EQUINOX" => "EQUI", "RADESYS" => "RADE", "RESTFRQ" => "RFRQ", "RESTWAV" => "RWAV", "SPECSYS" => "SPEC",
     "SSYSOBS" => "SOBS", "SSYSSRC" => "SSRC", "VELOSYS" => "VSYS", "ZSOURCE" => "ZSOU", "VELANGL" => "VANG"]
@@ -64,7 +67,7 @@ function pixellistcard(key::AbstractString, index::Integer)
 end
 
 #  The columns that a keyword of a pixel list refers to as axes: the column of an axis keyword, and the two of a matrix element (the parameter number of PV and PS is not a column)
-pixellistcolumns(wcs::WCSCard) = wcs.name in ("PC", "CD") ? [wcs.i, wcs.j] : wcs.name in ("CTYPE", "CUNIT", "CRVAL", "CDELT", "CRPIX", "CROTA", "CNAME", "CRDER", "CSYER", "PV", "PS") ? [wcs.i] : Int[]
+pixellistcolumns(wcs::WCSCard) = wcs.name in ("PC", "CD") ? [wcs.i, wcs.j] : wcs.name in ("CTYPE", "CUNIT", "CRVAL", "CDELT", "CRPIX", "CROTA", "CNAME", "CRDER", "CSYER", "CZPHS", "CPERI", "PV", "PS") ? [wcs.i] : Int[]
 
 #  The number of the dimensions of the image in a column, which TDIMn gives, or 1 for a vector
 function tabledimensions(cards::Cards, column::Integer)

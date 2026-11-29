@@ -900,6 +900,42 @@
             Card("TCTYP3", "RA---COP"), Card("TCTYP4", "DEC--COP")]).wcs
     end
 
+    @testset "time keywords of tables" begin
+        #  a column has its own reference position and direction (TRPOSn and TRDIRn, Sects. 9.2.3 and 9.2.4), which override those of the header, and the zero point and the period of
+        #  a phase axis (iCZPHn and iCPERn, and iCZPna and iCPRna of an alternative description), and the keywords of a table, TIMEOFFS, TIMEDEL, and TIMEPIXR, are allowed
+        data = (id = Int32[1, 2], phase = [ones(Float32, 3, 3), ones(Float32, 3, 3)], time = [ones(Float32, 3, 3), ones(Float32, 3, 3)])
+        timed = Card{<:Any}[Card("1CTYP2", "PHASE"), Card("2CTYP2", "TT"), Card("1CZPH2", 2.0), Card("1CPER2", 0.5), Card("1CTY2A", "PHASE"), Card("2CTY2A", "TT"), Card("1CZP2A", 3.0),
+            Card("1CPR2A", 0.25), Card("1CTYP3", "UTC"), Card("TIMESYS", "TT"), Card("MJDREFI", 55197), Card("MJDREFF", 0.5), Card("TREFPOS", "TOPOCENTER"), Card("TRPOS2", "BARYCENTER"),
+            Card("TRDIR2", "RA,DEC"), Card("TIMEOFFS", 1.0), Card("TIMEDEL", 0.1), Card("TIMEPIXR", 0.5)]
+        table = HDU(Bintable, data, timed)
+        w, a, t = table.wcs.phase.default, table.wcs.phase.A, table.wcs.time.default
+        @test w.phase == Dict((:zero, 1) => 2.0, (:period, 1) => 0.5) && a.phase == Dict((:zero, 1) => 3.0, (:period, 1) => 0.25) && timeaxes(w) == [2]
+        @test w.time["TREFPOS"] == "BARYCENTER" && w.time["TREFDIR"] == "RA,DEC" && a.time["TREFPOS"] == "BARYCENTER"
+        @test w.time["TIMEOFFS"] == 1.0 && w.time["TIMEDEL"] == 0.1 && w.time["TIMEPIXR"] == 0.5 && w.time["MJDREFI"] == 55197.0 && timereference(w) == (55197, 0.5)
+        #  (the column that has no TRPOSn has TREFPOS, and the keywords are kept as they were read)
+        @test t.time["TREFPOS"] == "TOPOCENTER" && !haskey(t.time, "TREFDIR") && timeaxes(t) == [1]
+        io = IOBuffer()
+        write(io, [HDU(Primary), table])
+        seekstart(io)
+        @test getfield(fits(io)[2], :cards) == getfield(table, :cards)
+        #  the table has no warnings for the keywords of a table, and the image has
+        @test_logs FITSFiles.wcskeywords(Card{<:Any}[Card("1CTYP2", "TT"), Card("TIMEDEL", 0.1), Card("TIMEOFFS", 1.0)], ' '; form = :bintable, column = 2)
+        @test_logs (:warn, r"TIMEDEL must be used in a table and not in an image") FITSFiles.wcskeywords(Card{<:Any}[Card("CTYPE1", "TT"), Card("TIMEDEL", 0.1)], ' ')
+        #  the keywords of a column that are not valid are problems, which name the keyword of the column
+        @test_logs (:warn, r"TRPOS2 must be one of the reference positions of Table 31 of the standard, .* but its value is \"MOON\"") FITSFiles.wcskeywords(Card{<:Any}[Card("1CTYP2", "TT"),
+            Card("TRPOS2", "MOON"), Card("TREFPOS", "TOPOCENTER")], ' '; form = :bintable, column = 2)
+        @test_logs (:warn, r"TRDIR2 must be a character string, but its value is 5\. It is not used\.") FITSFiles.wcskeywords(Card{<:Any}[Card("1CTYP2", "TT"), Card("TRDIR2", 5)], ' ';
+            form = :bintable, column = 2)
+
+        #  the columns of a pixel list are the axes, and the keywords of the column of the time axis, TRPOSn, TCZPHn, and TCPERn, and TCZPna and TCPRna, have its number, so the phase axis
+        #  is renumbered with the others, and there may be more than one time axis, since each column has a time frame
+        list = HDU(Bintable, (a = Float32[1], b = Float32[2], x = Float32[3], c = Float32[4], y = Float32[5]), Card{<:Any}[Card("TCTYP3", "UTC"), Card("TCTYP5", "PHASE"), Card("TCZPH5", 1.0),
+            Card("TCPER5", 2.0), Card("TCTY3A", "UTC"), Card("TCTY5A", "PHASE"), Card("TCZP5A", 4.0), Card("TCPR5A", 8.0), Card("TRPOS3", "GEOCENTER"), Card("TREFPOS", "TOPOCENTER")])
+        @test list.wcs.default.phase == Dict((:zero, 2) => 1.0, (:period, 2) => 2.0) && list.wcs.A.phase == Dict((:zero, 2) => 4.0, (:period, 2) => 8.0) && list.wcs.default.time["TREFPOS"] == "GEOCENTER"
+        @test_logs HDU(Table, (a = Float32[1], b = Float32[2]), Card{<:Any}[Card("TCTYP1", "UTC"), Card("TCTYP2", "TT"), Card("TIMEDEL", 0.1)])
+        @test timeaxes(HDU(Table, (a = Float32[1], b = Float32[2]), Card{<:Any}[Card("TCTYP1", "UTC"), Card("TCTYP2", "TT")]).wcs.default) == [1, 2]
+    end
+
     @testset "errata of Papers I to III" begin
         #  the default of LONPOLEa is φ0 for δ0 ≥ θ0 and φ0 + 180° for δ0 < θ0, where φ0 is PVi_1a of the longitude axis (erratum 1 of Paper II), shown by the cylindrical
         #  projection, whose fiducial point is (0°, 0°), with the native longitude of the fiducial point 30° from the origin
