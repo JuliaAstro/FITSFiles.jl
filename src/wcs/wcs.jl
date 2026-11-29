@@ -13,7 +13,12 @@ const WCSMATRIXPATTERN = r"^(PC|CD)([1-9]\d?)_([1-9]\d?)([A-Z]?)$"
 const WCSPARAMETERPATTERN = r"^(PV|PS)([1-9]\d?)_(0|[1-9]\d?)([A-Z]?)$"
 #  The keywords of the description: WCSAXESa, WCSNAMEa, LONPOLEa, LATPOLEa, EQUINOXa, RADESYSa (Sect. 8.3), and RESTFRQa, RESTWAVa, SPECSYSa,
 #  SSYSOBSa, SSYSSRCa, VELOSYSa, ZSOURCEa, and VELANGLa (Sect. 8.4)
-const WCSGLOBALPATTERN = r"^(WCSAXES|WCSNAME|LONPOLE|LATPOLE|EQUINOX|RADESYS|RESTFRQ|RESTWAV|SPECSYS|SSYSOBS|SSYSSRC|VELOSYS|ZSOURCE|VELANGL)([A-Z]?)$"
+const WCSGLOBALPATTERN = r"^(WCSAXES|WCSNAME|LONPOLE|LATPOLE|EQUINOX|RADESYS|RESTFRQ|RESTWAV|SPECSYS|SSYSOBS|SSYSSRC|VELOSYS|ZSOURCE|VELANGL|DVERR)([A-Z]?)$"
+#  The distortion of an axis of Paper IV: its code, e.g., 'Polynomial', the largest correction, and the parameters of the record-valued keywords, 'field-specifier: float'
+const WCSDISTORTION = NamedTuple{(:code, :error, :parameters), Tuple{String, Union{Float64, Nothing}, Dict{String, Float64}}}
+#  The keywords of the distortions of Paper IV (Calabretta et al.), which have the axis: CPDISja and CQDISia, the codes of the prior and sequent distortions, CPERRja and CQERRia,
+#  their largest corrections, and DPja and DQia, their record-valued parameters, 'field-specifier: float'
+const WCSDISTORTIONPATTERN = r"^(CPDIS|CQDIS|CPERR|CQERR|DP|DQ)([1-9]\d?)([A-Z]?)$"
 #  The keywords of the SIP convention of a distortion (Shupe et al. 2005): A_ORDER, A_p_q, B_ORDER, B_p_q, AP_ORDER, AP_p_q, BP_ORDER, and BP_p_q, which have no version code
 const WCSSIPPATTERN = r"^(A|B|AP|BP)_(ORDER|\d+_\d+)$"
 #  CROTAi has no version code. It is deprecated (Sect. 8.2).
@@ -46,6 +51,8 @@ function wcscard(key::AbstractString, index::Integer)
     isnothing(m) || return WCSCard(m[1], parse(Int, m[2]), parse(Int, m[3]), versioncode(m[4]), index)
     m = match(WCSPARAMETERPATTERN, key)
     isnothing(m) || return WCSCard(m[1], parse(Int, m[2]), parse(Int, m[3]), versioncode(m[4]), index)
+    m = match(WCSDISTORTIONPATTERN, key)
+    isnothing(m) || return WCSCard(m[1], parse(Int, m[2]), 0, versioncode(m[3]), index)
     m = match(WCSGLOBALPATTERN, key)
     isnothing(m) || return WCSCard(m[1], 0, 0, versioncode(m[2]), index)
     m = match(WCSROTATIONPATTERN, key)
@@ -149,6 +156,8 @@ function wcskeywords(cards::Cards, version::Char = ' ')
     pc = Matrix{Float64}(I, naxes, naxes)
     cd = nothing
     pv, ps = Dict{Tuple{Int, Int}, Float64}(), Dict{Tuple{Int, Int}, String}()
+    #  The distortions of Paper IV: the code, the largest correction, and the parameters of each axis of the prior (CPDISja) and sequent (CQDISia) corrections
+    codes, errors, parameters = Dict{Tuple{Symbol, Int}, String}(), Dict{Tuple{Symbol, Int}, Float64}(), Dict{Tuple{Symbol, Int}, Dict{String, Float64}}()
     for (m, wcs) in enumerate(found)
         used(wcs) || continue
         name, i, j = wcs.name, wcs.i, wcs.j
@@ -175,6 +184,30 @@ function wcskeywords(cards::Cards, version::Char = ' ')
             pv[(i, j)] = number(m, 0.0)
         elseif name == "PS"
             ps[(i, j)] = text(m, "")
+        elseif name in ("CPDIS", "CQDIS")
+            codes[(name == "CPDIS" ? :prior : :sequent, i)] = text(m, "")
+        elseif name in ("CPERR", "CQERR")
+            value = number(m, 0.0)
+            value < 0 && @problem "$(keyword(wcs)) must not be negative (Paper IV, Sect. 2.5.3), but its value is $value. It is read as it is."
+            errors[(name == "CPERR" ? :prior : :sequent, i)] = value
+        elseif name in ("DP", "DQ")
+            #  (a record-valued keyword, 'field-specifier: float', where the field is a name and indices that are separated by periods, Paper IV, Sect. 2.4.2)
+            record = values[m] isa AbstractString ? match(r"^\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\s*:\s*(\S+)\s*$", values[m]) : nothing
+            parsed = isnothing(record) ? nothing : tryparse(Float64, replace(record[2], r"[dD]" => "E"))
+            if isnothing(parsed)
+                @problem "$(keyword(wcs)) must be a record-valued keyword, 'field-specifier: float' (Paper IV, Sect. 2.4.2), but its value is $(repr(values[m])). It is not used."
+            else
+                get!(parameters, (name == "DP" ? :prior : :sequent, i), Dict{String, Float64}())[record[1]] = parsed
+            end
+        end
+    end
+    distortions = Dict{Tuple{Symbol, Int}, WCSDISTORTION}()
+    for key in sort!(collect(union(keys(codes), keys(errors), keys(parameters))))
+        if !haskey(codes, key)
+            @problem "The WCS of version $(repr(version)) has the $(key[1] == :prior ? "CPERR or DP" : "CQERR or DQ")$(key[2]) keywords of a distortion, but not $(key[1] == :prior ? "CPDIS" : "CQDIS")$(key[2]), " *
+                "which gives its code (Paper IV, Sect. 2.4.1). They are not used."
+        else
+            distortions[key] = (code = codes[key], error = get(errors, key, nothing), parameters = get(parameters, key, Dict{String, Float64}()))
         end
     end
     keywords = Set(wcs.name for wcs in found)
@@ -221,6 +254,7 @@ function wcskeywords(cards::Cards, version::Char = ' ')
     velosys = fromheader("VELOSYS", number, nothing)
     zsource = fromheader("ZSOURCE", number, nothing)
     velangl = fromheader("VELANGL", number, 90.0)
+    dverr = fromheader("DVERR", number, nothing)
 
     #  The keywords of the observation, which do not have the version code
     function unversioned(key, convert, default)
@@ -254,7 +288,7 @@ function wcskeywords(cards::Cards, version::Char = ' ')
     #  The MJD-OBS is that of DATE-OBS if it is not given (Sect. 8.3)
     isnothing(mjdobs) && !isnothing(dateobs) && (mjdobs = datetomjd(dateobs))
 
-    (; version, name, naxes, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, sip, lonpole, latpole, radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, obsgeo, mjdobs, dateobs,
+    (; version, name, naxes, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, sip, distortions, lonpole, latpole, radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, dverr, obsgeo, mjdobs, dateobs,
         mjdavg = unversioned("MJD-AVG", Float64, nothing), dateavg = unversioned("DATE-AVG", String, nothing))
 end
 

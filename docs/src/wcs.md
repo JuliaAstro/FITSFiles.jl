@@ -193,7 +193,25 @@ a binary table or of a pixel list that have their own table-lookup keywords (Sec
 
 ## Distortions
 
-Two conventions of a distortion of the celestial axes that are polynomials are implemented. Neither is part of the standard.
+The distortion functions of Paper IV (Calabretta et al.) are implemented, and two conventions of a distortion of the celestial axes that are polynomials. None of them is part of
+the standard.
+
+**Paper IV** has the keyword `CPDISja` for a correction of the pixel coordinates of the axis `j` before the matrix (prior, `p' = p + δ(p)`), and `CQDISia` for a correction of the
+intermediate pixel coordinates `q` of the axis `i` after the matrix and before CDELT scales them (sequent, `q' = q + δ(q)`). The code is `Polynomial` or `Lookup`. The parameters are
+the record-valued keywords `DPja` and `DQia`, which are repeated: each has the string `'field-specifier: float'`, e.g., `DP1 = 'NAXES: 2'` and `DP1 = 'TERM.1.COEFF: 3.0'`, and the
+parameters that are not given have the defaults of the paper (Table 3). `CPERRja` and `CQERRia` have the largest correction of an axis, and `DVERRa` the largest error of all of them, in
+pixels, which are kept and are not used. A distortion that has no `NAXES` is no correction; the codes `Cubic-spline` and `B-spline` (Sects. 3.2 and 3.3), which the paper does not
+define, are a warning, and are not used. The WCS has them in `distortions` (see [`WCS`](@ref)).
+
+- `Polynomial` (Sect. 3.1) is a function of `NAXES` pixel coordinates, `AXIS.n` (default `n`), which are renormalized, `p̂ = (p - OFFSET.n) SCALE.n`; `NAUX` auxiliary variables
+  `ρk = (AUX.k.COEFF.0 + Σ AUX.k.COEFF.n p̂ₙ^AUX.k.POWER.n)^AUX.k.POWER.0`; and `NTERMS` terms `TERM.m.COEFF Π p̂ₙ^TERM.m.VAR.n Π ρk^TERM.m.AUX.k`, which is zero if a factor is.
+- `Lookup` (Sect. 3.4) interpolates linearly in the array of the image extension that has the `EXTNAME` `WCSDVARR` and the `EXTVER` of `EXTVER` (default 1), whose axes `n` are the
+  axes `AXIS.n` of the image, with its own `CRPIXn`, `CDELTn`, and `CRVALn`: the pixel `w` of the image of the array pixel `r̂` is `CRVALn`, and the step is `CDELTn`. The array must cover the
+  image, since the corrections are not extrapolated, so the pixel outside of it is an error. The WCSs that have a lookup are made like those of `-TAB`: when all of the HDUs of a
+  file are read by [`fits`](@ref), or with the keyword `tables` of [`WCS`](@ref).
+
+The inverse of a WCS that has a distortion is found by Newton's method from the pixel that the corrected one is, so a lookup that is inverted near the edge of the array can have an
+iterate outside of it, which is an error.
 
 **SIP** (Shupe et al. 2005) is the suffix `-SIP` of the coordinate types of both axes of the celestial system, e.g., `RA---TAN-SIP` and `DEC--TAN-SIP`. The pixel offsets from the
 reference pixel, `u = p₁ - CRPIX₁` and `v = p₂ - CRPIX₂`, are corrected before the linear transformation: `u + f(u, v)` and `v + g(u, v)`, where `f` and `g` are the

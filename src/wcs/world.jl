@@ -42,8 +42,10 @@ PSi_2 is the column of its indexing vector (default none), and PVi_3 is the axis
 have it, and the other HDUs of a file are the keyword `tables`, which is an HDU or a collection of HDUs, so a `-TAB` axis that has no table is a warning that the WCS is
 not used. The celestial axes have the distortions of the SIP convention, which is the suffix `-SIP` of the coordinate types of both axes, e.g., `RA---TAN-SIP`,
 and corrects the pixel coordinates with the polynomials A_p_q and B_p_q before the linear transformation, and of the TPV convention, which is the algorithm code `TPV` in place of `TAN`,
-and corrects the intermediate world coordinates with the polynomials of the parameters PVi_m after it. An axis that has another non-linear algorithm or convention is not implemented yet, and
-is read as a linear axis, with a warning.
+and corrects the intermediate world coordinates with the polynomials of the parameters PVi_m after it. The distortion functions of Paper IV (Calabretta et al.), `CPDISja` for a correction of the pixel coordinates before the matrix and `CQDISia` for one of the
+intermediate pixel coordinates after it, are the polynomial (`Polynomial`, with the record-valued keywords `DPja` and `DQia`) and the lookup in the array of an image extension
+of the EXTNAME `WCSDVARR` (`Lookup`), which is made like the table of `-TAB`, from the HDUs of the file. An axis that has another non-linear algorithm or convention is not
+implemented yet, and is read as a linear axis, with a warning.
 
 The fields are the keywords:
 
@@ -57,6 +59,9 @@ The fields are the keywords:
   scale, which is `nothing` if the header does not have a CDi_ja keyword, and has zeros for the elements that it does not have if it does; the
   header is in the CDi_ja form if there is one and in the PCi_ja form otherwise (see [`linearmatrix`](@ref))
 - `pv` and `ps`, the numeric and string parameters of the axes, whose keys are the tuples of the axis and the number of the parameter
+- `distortions`, the distortions of Paper IV, whose keys are the tuples of `:prior` or `:sequent` and the axis, and whose values are the `NamedTuple` of the `code` (CPDISja
+  or CQDISia), the largest correction, `error` (CPERRja or CQERRia, or `nothing`), and the `parameters` of its record-valued keywords (DPja or DQia), which is the dictionary of the
+  field-specifier, e.g., `"TERM.1.COEFF"`, and its value; and `dverr`, the largest error of all of them in pixels (DVERRa, or `nothing`)
 - `sip`, the keywords of the SIP convention of a distortion, which have no version code, with the keyword as the key, e.g., `"A_ORDER"` and `"A_2_0"`, and are empty if the
   header does not have them
 - `lonpole` and `latpole`, which are `nothing` if the header does not have them, since their default values depend on the projection, `radesys`, which
@@ -88,6 +93,7 @@ struct WCS{F, B}
     pv::Dict{Tuple{Int, Int}, Float64}
     ps::Dict{Tuple{Int, Int}, String}
     sip::Dict{String, Float64}
+    distortions::Dict{Tuple{Symbol, Int}, WCSDISTORTION}
     lonpole::Union{Float64, Nothing}
     latpole::Union{Float64, Nothing}
     radesys::String
@@ -100,6 +106,7 @@ struct WCS{F, B}
     velosys::Union{Float64, Nothing}
     zsource::Union{Float64, Nothing}
     velangl::Float64
+    dverr::Union{Float64, Nothing}
     obsgeo::Union{NTuple{3, Float64}, Nothing}
     mjdobs::Union{Float64, Nothing}
     dateobs::Union{String, Nothing}
@@ -222,6 +229,11 @@ function transforms(keywords, tables = nothing)
     #  The linear transformation of the pixel coordinates to the intermediate world coordinates, where the CD form has the scale, and the PC form has CDELT
     matrix, scale = isnothing(keywords.cd) ? (pixelmatrix(keywords, celestial), keywords.cdelt) : (keywords.cd, ones(naxes))
     linear = WC.affine_inv(WC.Affine(keywords.crpix, matrix, scale))
+    #  The sequent distortions of Paper IV correct the intermediate pixel coordinates q, which are the matrix and not the scale (Eq. 4 of the paper), and the prior ones correct
+    #  the pixel coordinates before the matrix (Eq. 3)
+    prior, sequent = paper4distortions(keywords, tables)
+    isnothing(sequent) || (linear = WC.affine_inv(WC.Affine(zeros(naxes), Matrix{Float64}(I, naxes, naxes), scale)) ∘ WC.distort(sequent) ∘
+        WC.affine_inv(WC.Affine(keywords.crpix, matrix, ones(naxes))))
     #  The distortion of the SIP convention corrects the pixel coordinates before it (both axes of the pair have the suffix), and that of the TPV convention corrects the
     #  intermediate world coordinates after it
     if sipaxes
@@ -229,6 +241,7 @@ function transforms(keywords, tables = nothing)
     elseif !isnothing(celestial) && celestial[3] == "TPV"
         linear = WC.distort(tpvdistortion(keywords, celestial[1:2]...)) ∘ linear
     end
+    isnothing(prior) || (linear = linear ∘ WC.distort(prior))
     #  The world coordinates of a linear axis are the intermediate world coordinates and the reference value, and those of a celestial axis are the rotation
     offset = copy(keywords.crval)
     isnothing(celestial) || (offset[celestial[1]] = offset[celestial[2]] = 0.0)
@@ -322,7 +335,7 @@ function makewcs(cards::Cards, given = ())
                 wcskeywords(cards, version)
             end
             #  A WCS of a -TAB axis needs the table of another HDU, so it is made after all of the HDUs of a file are read (see `maketables!`)
-            !isempty(tabaxes(keywords)) && get(task_local_storage(), TABLATER, false) && continue
+            needstables(keywords) && get(task_local_storage(), TABLATER, false) && continue
             forward, backward = transforms(keywords)
             push!(made, version => WCS(values(keywords)..., forward, backward))
         catch e
@@ -341,20 +354,22 @@ end
 A world-coordinate system (WCS) that is made from its keywords, which have the default values of the standard (Sect. 8), instead of from a header. It is given to an HDU
 with the keyword `wcs` of [`HDU`](@ref), and its cards are made when the HDU is written (see [`wcscards`](@ref)).
 
-The keywords are the fields of [`WCS`](@ref): `name`, `naxes`, `ctype`, `cunit`, `cname`, `crpix`, `crval`, `cdelt`, `crder`, `csyer`, `pc`, `cd`, `pv`, `ps`, `sip`, `lonpole`,
-`latpole`, `radesys`, `equinox`, `restfrq`, `restwav`, `specsys`, `ssysobs`, `ssyssrc`, `velosys`, `zsource`, `velangl`, `obsgeo`, `mjdobs`, `dateobs`, `mjdavg`, and
+The keywords are the fields of [`WCS`](@ref): `name`, `naxes`, `ctype`, `cunit`, `cname`, `crpix`, `crval`, `cdelt`, `crder`, `csyer`, `pc`, `cd`, `pv`, `ps`, `sip`, `distortions`, `lonpole`,
+`latpole`, `radesys`, `equinox`, `restfrq`, `restwav`, `specsys`, `ssysobs`, `ssyssrc`, `velosys`, `zsource`, `velangl`, `dverr`, `obsgeo`, `mjdobs`, `dateobs`, `mjdavg`, and
 `dateavg`. The vectors have an element for each axis, and the number of axes, `naxes`, is the length of the longest one, if it is not given. `pv` and `ps` are dictionaries,
 or vectors of pairs, whose keys are the tuples of the axis and of the number of the parameter, e.g., `pv = [(2, 1) => 45.0]` for PV2_1, and `sip` is the dictionary, or the vector of
-pairs, of the keywords of the SIP convention, e.g., `sip = ["A_ORDER" => 2, "A_2_0" => 3.3e-5, "B_ORDER" => 2]`. The deprecated `crota` is not a keyword. The keyword `tables` is the HDU, or the collection of HDUs, that have the coordinate arrays of the axes of the table lookup (`-TAB`).
+pairs, of the keywords of the SIP convention, e.g., `sip = ["A_ORDER" => 2, "A_2_0" => 3.3e-5, "B_ORDER" => 2]`. The deprecated `crota` is not a keyword. The keyword `tables` is the HDU, or the collection of HDUs, that have the coordinate arrays of the axes of the table lookup (`-TAB`), and the distortion arrays of the lookups of
+Paper IV. `distortions` is a dictionary, or a vector of pairs, of the key, `(:prior, j)` or `(:sequent, i)`, and a `NamedTuple` of `code`, and optionally `parameters` and `error`, e.g.,
+`distortions = [(:prior, 1) => (code = "Polynomial", parameters = ["NAXES" => 1, "NTERMS" => 1, "TERM.1.COEFF" => 1e-5, "TERM.1.VAR.1" => 2])]`.
 
 ```julia
 WCS(ctype = ["RA---TAN", "DEC--TAN"], crpix = [256.0, 257.0], cdelt = [-0.003, 0.003], crval = [45.83, 63.57], lonpole = 180.0)
 ```
 """
 function WCS(; version::Char = ' ', naxes = nothing, name = "", ctype = nothing, cunit = nothing, cname = nothing, crpix = nothing, crval = nothing, cdelt = nothing,
-    crder = nothing, csyer = nothing, pc = nothing, cd = nothing, pv = Pair{Tuple{Int, Int}, Float64}[], ps = Pair{Tuple{Int, Int}, String}[], sip = Pair{String, Float64}[],
+    crder = nothing, csyer = nothing, pc = nothing, cd = nothing, pv = Pair{Tuple{Int, Int}, Float64}[], ps = Pair{Tuple{Int, Int}, String}[], sip = Pair{String, Float64}[], distortions = Pair{Tuple{Symbol, Int}, NamedTuple}[],
     lonpole = nothing, latpole = nothing, radesys = nothing, equinox = nothing, restfrq = nothing, restwav = nothing, specsys = nothing, ssysobs = "TOPOCENT",
-    ssyssrc = nothing, velosys = nothing, zsource = nothing, velangl = 90.0, obsgeo = nothing, mjdobs = nothing, dateobs = nothing, mjdavg = nothing, dateavg = nothing,
+    ssyssrc = nothing, velosys = nothing, zsource = nothing, velangl = 90.0, dverr = nothing, obsgeo = nothing, mjdobs = nothing, dateobs = nothing, mjdavg = nothing, dateavg = nothing,
     tables = nothing)
     (version == ' ' || 'A' <= version <= 'Z') || throw(ArgumentError(
         "The version of a WCS is a blank, for the primary description, or a letter from A to Z, but it is $(repr(version)) (Sect. 8.2.1)."))
@@ -385,10 +400,10 @@ function WCS(; version::Char = ' ', naxes = nothing, name = "", ctype = nothing,
         crpix = peraxis(:crpix, crpix, 0.0, Float64), crval = peraxis(:crval, crval, 0.0, Float64), cdelt = peraxis(:cdelt, cdelt, 1.0, Float64),
         crder = peraxis(:crder, crder, 0.0, Float64), csyer = peraxis(:csyer, csyer, 0.0, Float64), crota = zeros(n),
         pc = matrix(:pc, pc, Matrix{Float64}(I, n, n)), cd = isnothing(cd) ? nothing : matrix(:cd, cd, nothing),
-        pv = Dict{Tuple{Int, Int}, Float64}(pv), ps = Dict{Tuple{Int, Int}, String}(ps), sip = Dict{String, Float64}(sip),
+        pv = Dict{Tuple{Int, Int}, Float64}(pv), ps = Dict{Tuple{Int, Int}, String}(ps), sip = Dict{String, Float64}(sip), distortions = makedistortions(distortions),
         lonpole = optional(Float64, lonpole), latpole = optional(Float64, latpole), radesys = String(radesys), equinox = optional(Float64, equinox),
         restfrq = optional(Float64, restfrq), restwav = optional(Float64, restwav), specsys = optional(String, specsys), ssysobs = String(ssysobs),
-        ssyssrc = optional(String, ssyssrc), velosys = optional(Float64, velosys), zsource = optional(Float64, zsource), velangl = Float64(velangl),
+        ssyssrc = optional(String, ssyssrc), velosys = optional(Float64, velosys), zsource = optional(Float64, zsource), velangl = Float64(velangl), dverr = optional(Float64, dverr),
         obsgeo = isnothing(obsgeo) ? nothing : NTuple{3, Float64}(obsgeo), mjdobs = optional(Float64, mjdobs), dateobs = optional(String, dateobs),
         mjdavg = optional(Float64, mjdavg), dateavg = optional(String, dateavg))
     forward, backward = transforms(keywords, tables)
@@ -450,6 +465,16 @@ function wcscards(wcs::WCS)
     isnothing(wcs.velosys) || add("VELOSYS" * a, wcs.velosys)
     isnothing(wcs.zsource) || add("ZSOURCE" * a, wcs.zsource)
     wcs.velangl == 90.0 || add("VELANGL" * a, wcs.velangl)
+    #  (the distortions of Paper IV, the prior ones first, and the largest correction of all of them)
+    for ((kind, i), distortion) in sort!(collect(wcs.distortions); by = x -> (x[1][1] == :prior ? 0 : 1, x[1][2]))
+        codekey, errorkey, parameterkey = kind == :prior ? ("CPDIS", "CPERR", "DP") : ("CQDIS", "CQERR", "DQ")
+        add("$codekey$i$a", distortion.code)
+        isnothing(distortion.error) || add("$errorkey$i$a", distortion.error)
+        for field in sort!(collect(keys(distortion.parameters)); by = distortionorder)
+            add("$parameterkey$i$a", "$field: $(distortionnumber(distortion.parameters[field]))")
+        end
+    end
+    isnothing(wcs.dverr) || add("DVERR" * a, wcs.dverr)
     #  (the keywords of the SIP convention have no version code, and are in the order of the polynomials and the powers)
     order(key) = (m = match(r"^(A|B|AP|BP)_(?:ORDER|(\d+)_(\d+))$", key); (findfirst(==(m[1]), ["A", "B", "AP", "BP"]), isnothing(m[2]) ? -1 : parse(Int, m[2]), isnothing(m[3]) ? 0 : parse(Int, m[3])))
     for key in sort!(collect(keys(wcs.sip)); by = order)

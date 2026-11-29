@@ -563,7 +563,127 @@
             Image, ones(Float32, 2, 2), cards("CTYPE1" => "RA---TAN-SIP", "CTYPE2" => "DEC--TAN-SIP", "A_ORDER" => "two", "B_ORDER" => 2))
     end
 
+    @testset "distortions of Paper IV" begin
+        #  a prior polynomial corrects the pixel coordinates, p' = p + δ(p) (Eq. 3), by the terms of Sect. 3.1: the offset and the scale, the auxiliary variable ρ = (a₀ + Σ aₙ p̂ₙ^bₙ)^b₀,
+        #  and the terms κ p̂₁^λ₁ p̂₂^λ₂ ρ^μ
+        fixed(; offset = 128.0) = ["NAXES" => 2, "OFFSET.1" => offset, "OFFSET.2" => offset, "SCALE.1" => 0.01, "SCALE.2" => 0.01]
+        polynomial1 = vcat(fixed(), ["NTERMS" => 2, "TERM.1.COEFF" => 3.0, "TERM.1.VAR.1" => 2, "TERM.2.COEFF" => -2.0, "TERM.2.VAR.1" => 1, "TERM.2.VAR.2" => 1])
+        polynomial2 = vcat(fixed(), ["NAUX" => 1, "AUX.1.COEFF.1" => 1, "AUX.1.COEFF.2" => 1, "AUX.1.POWER.1" => 2, "AUX.1.POWER.2" => 2, "AUX.1.POWER.0" => 0.5, "NTERMS" => 2,
+            "TERM.1.AUX.1" => 3, "TERM.2.COEFF" => 0.5, "TERM.2.VAR.2" => 1, "TERM.2.AUX.1" => 1])
+        pc = [0.9 0.1; -0.1 0.9]
+        base = (; ctype = ["RA---TAN", "DEC--TAN"], crpix = [128.0, 128.0], crval = [45.0, 30.0], cdelt = [-0.01, 0.01])
+        plain = WCS(; base..., pc)
+        prior = WCS(; base..., pc, distortions = [(:prior, 1) => (code = "Polynomial", parameters = polynomial1, error = 0.25), (:prior, 2) => (code = "Polynomial", parameters = polynomial2)], dverr = 0.5)
+        δ1(p) = (x = (p[1] - 128.0) * 0.01; y = (p[2] - 128.0) * 0.01; 3.0 * x^2 - 2.0 * x * y)
+        δ2(p) = (x = (p[1] - 128.0) * 0.01; y = (p[2] - 128.0) * 0.01; ρ = hypot(x, y); ρ^3 + 0.5 * y * ρ)
+        for p in ([50.0, 200.0], [128.0, 128.0], [250.0, 10.0])
+            @test prior(p) ≈ plain([p[1] + δ1(p), p[2] + δ2(p)]) atol = 1e-12
+            @test inverse(prior)(prior(p)) ≈ p atol = 1e-6
+        end
+        #  (the term is zero when a factor is, so x / ρ is defined at the origin, which is the reference pixel here)
+        @test prior([128.0, 128.0]) == plain([128.0, 128.0])
+
+        #  a sequent polynomial corrects the intermediate pixel coordinates q = M (p - r), which CDELT scales after it (Eq. 4)
+        sequent = WCS(; base..., pc, distortions = [(:sequent, 1) => (code = "Polynomial", parameters = ["NAXES" => 2, "NTERMS" => 1, "TERM.1.COEFF" => 2e-3, "TERM.1.VAR.1" => 2]),
+            (:sequent, 2) => (code = "Polynomial", parameters = ["NAXES" => 2, "AXIS.1" => 2, "AXIS.2" => 1, "NTERMS" => 1, "TERM.1.COEFF" => -1e-3, "TERM.1.VAR.2" => 1, "TERM.1.VAR.1" => 1])])
+        for p in ([50.0, 200.0], [250.0, 10.0])
+            q = pc * (p .- 128.0)
+            corrected = [q[1] + 2e-3 * q[1]^2, q[2] - 1e-3 * q[1] * q[2]]
+            @test sequent(p) ≈ plain(128.0 .+ pc \ corrected) atol = 1e-10
+            @test inverse(sequent)(sequent(p)) ≈ p atol = 1e-6
+        end
+        #  (the matrix of the CD form has the scale, so q has it too)
+        cdsequent = WCS(; ctype = base.ctype, crpix = base.crpix, crval = base.crval, cd = base.cdelt .* pc, distortions = [(:sequent, 1) => (code = "Polynomial", parameters = ["NAXES" => 2, "NTERMS" => 1,
+            "TERM.1.COEFF" => 2.0, "TERM.1.VAR.1" => 2])])
+        cdplain = WCS(; ctype = base.ctype, crpix = base.crpix, crval = base.crval, cd = base.cdelt .* pc)
+        q = (base.cdelt .* pc) * ([50.0, 200.0] .- 128.0)
+        @test cdsequent([50.0, 200.0]) ≈ cdplain(128.0 .+ (base.cdelt .* pc) \ [q[1] + 2.0 * q[1]^2, q[2]]) atol = 1e-10
+
+        #  a lookup corrects the pixel coordinates by the distortion array of the image extension of the EXTNAME WCSDVARR and the EXTVER, which has the reference pixel, the step, and
+        #  the image pixel of its axes, and is interpolated linearly (Sect. 3.4), where the array of the planar corrections is exact
+        grid(f) = Float64[f(16.0 * (i - 1) + 1.0, 16.0 * (j - 1) + 1.0) for i in 1:5, j in 1:5]
+        array(extver, f; cdelt = 16.0) = HDU(Image, grid(f), Card[Card("EXTNAME", "WCSDVARR"), Card("EXTVER", extver), Card("CRPIX1", 1.0), Card("CDELT1", cdelt), Card("CRVAL1", 1.0),
+            Card("CRPIX2", 1.0), Card("CDELT2", 16.0), Card("CRVAL2", 1.0)])
+        extension1, extension2 = array(1, (x, y) -> 0.01x + 0.02y - 0.5), array(2, (x, y) -> -0.02x + 0.005y + 1.0)
+        lookup = ["CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", "CRPIX1" => 33.0, "CRPIX2" => 33.0, "CRVAL1" => 45.0, "CRVAL2" => 30.0, "CDELT1" => -0.01, "CDELT2" => 0.01,
+            "CPDIS1" => "Lookup", "CPERR1" => 1.5, "DP1" => "NAXES: 2", "CPDIS2" => "Lookup", "DP2" => "NAXES: 2", "DP2" => "EXTVER: 2", "DVERR" => 2.0]
+        lookupcards = [cards(lookup...); Card{<:Any}[Card("DP2", "AXIS.1: 1"), Card("DP2", "AXIS.2: 2")]]
+        lookupplain = WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [33.0, 33.0], crval = [45.0, 30.0], cdelt = [-0.01, 0.01])
+        image = @test_logs (:warn, r"cannot be made") HDU(Image, ones(Float32, 65, 65), lookupcards)
+        io = IOBuffer()
+        write(io, [HDU(Primary), image, extension1, extension2])
+        seekstart(io)
+        got = fits(io)
+        for hdus in (got, [HDU(Primary), extension2, image, extension1])
+            hdu = hdus[findfirst(h -> h isa HDU{Image} && size(h) == (65, 65), hdus)]
+            if hdus !== got
+                hdu = HDU(Image, ones(Float32, 65, 65), lookupcards; wcs = WCS(hdu; tables = hdus))
+            end
+            w = hdu.wcs.default
+            for p in ([1.0, 1.0], [20.5, 41.2], [65.0, 65.0])
+                @test w(p) ≈ lookupplain([p[1] + 0.01p[1] + 0.02p[2] - 0.5, p[2] - 0.02p[1] + 0.005p[2] + 1.0]) atol = 1e-10
+            end
+            #  (the inverse is found from the corrected pixel, which must be in the array, since the corrections are not defined outside of it)
+            @test inverse(w)(w([20.5, 41.2])) ≈ [20.5, 41.2] atol = 1e-6
+        end
+        #  the corrections of a lookup are not defined outside of the array (Sect. 2.2)
+        @test_throws ErrorException WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [33.0, 33.0], crval = [45.0, 30.0], cdelt = [-0.01, 0.01],
+            distortions = [(:prior, 1) => (code = "Lookup", parameters = ["NAXES" => 2]), (:prior, 2) => (code = "Lookup", parameters = ["NAXES" => 2, "EXTVER" => 2])],
+            tables = [extension1, extension2])([100.0, 1.0])
+
+        #  the keywords are read from the cards as they are: the codes, the largest corrections, and the record-valued keywords, and are written with them
+        d = got[2].wcs.default.distortions
+        @test d[(:prior, 1)] == (code = "Lookup", error = 1.5, parameters = Dict("NAXES" => 2.0)) && d[(:prior, 2)].parameters == Dict("NAXES" => 2.0, "EXTVER" => 2.0, "AXIS.1" => 1.0, "AXIS.2" => 2.0)
+        @test got[2].wcs.default.dverr == 2.0 && getfield(got[2], :cards) == getfield(image, :cards)
+        generated = FITSFiles.wcscards(prior)
+        @test [(card.key, card.value) for card in generated if startswith(card.key, "D") || startswith(card.key, "CP")][[1, 2, 3, 4, 5, 6, 7, end - 1, end]] ==
+            [("CPDIS1", "Polynomial"), ("CPERR1", 0.25), ("DP1", "NAXES: 2"), ("DP1", "OFFSET.1: 128"), ("DP1", "OFFSET.2: 128"), ("DP1", "SCALE.1: 0.01"), ("DP1", "SCALE.2: 0.01"), ("DP2", "TERM.2.VAR.2: 1"), ("DVERR", 0.5)]
+        hdu = HDU(Image, ones(Float32, 4, 4); wcs = prior)
+        io = IOBuffer()
+        write(io, [HDU(Primary), hdu])
+        seekstart(io)
+        read = fits(io)[2].wcs.default
+        @test read.distortions == prior.distortions && read.dverr == 0.5 && read([50.0, 200.0]) ≈ prior([50.0, 200.0])
+        #  a WCS that is given to an HDU replaces the cards of its distortions
+        replaced = HDU(Image, ones(Float32, 4, 4), cards("CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", "CPDIS1" => "Polynomial", "DP1" => "NAXES: 1", "CPDIS2" => "Polynomial");
+            wcs = WCS(; base..., distortions = [(:sequent, 2) => (code = "Polynomial",)]))
+        io = IOBuffer()
+        write(io, [HDU(Primary), replaced])
+        seekstart(io)
+        @test keys(fits(io)[2].wcs.default.distortions) == Set([(:sequent, 2)])
+
+        #  the fixed parameters have defaults, a distortion that has no independent variables is no correction, and a code that is not implemented is not used
+        @test WCS(; base..., distortions = [(:prior, 1) => (code = "Polynomial",)])([50.0, 200.0]) == WCS(; base...)([50.0, 200.0])
+        @test @test_logs((:warn, r"CPDIS1 is \"Cubic-spline\", a distortion function that is not implemented yet, so it is not used\."),
+            WCS(; base..., distortions = [(:prior, 1) => (code = "Cubic-spline", parameters = ["NAXES" => 1])]))([50.0, 200.0]) == WCS(; base...)([50.0, 200.0])
+        #  the parameters, the arrays, and the keys that are not valid
+        @test_throws ArgumentError("DP1 has NAXES of 1.5, which must be a non-negative integer (Paper IV, Table 3).") WCS(; base..., distortions = [(:prior, 1) => (code = "Polynomial", parameters = ["NAXES" => 1.5])])
+        @test_throws ArgumentError("DQ2 has the axes 1, 1 of its independent variables, which must be different axes of the 2 axes of the WCS (Paper IV, Sect. 2.5.1).") WCS(; base...,
+            distortions = [(:sequent, 2) => (code = "Polynomial", parameters = ["NAXES" => 2, "AXIS.1" => 1, "AXIS.2" => 1])])
+        @test_throws ArgumentError("DP1 has the axes 3 of its independent variables, which must be different axes of the 2 axes of the WCS (Paper IV, Sect. 2.5.1).") WCS(; base...,
+            distortions = [(:prior, 1) => (code = "Polynomial", parameters = ["NAXES" => 1, "AXIS.1" => 3])])
+        @test_throws ArgumentError("CPDIS1 is \"Lookup\", whose distortion array is in an image extension of another HDU of the file, which is not given.") WCS(; base...,
+            distortions = [(:prior, 1) => (code = "Lookup", parameters = ["NAXES" => 2])])
+        lookup1 = [(:prior, 1) => (code = "Lookup", parameters = ["NAXES" => 2])]
+        @test_throws ArgumentError("The file has no image extension with the EXTNAME \"WCSDVARR\" and the EXTVER 3, which CPDIS1 needs (Paper IV, Sect. 3.4).") WCS(; base...,
+            distortions = [(:prior, 1) => (code = "Lookup", parameters = ["NAXES" => 2, "EXTVER" => 3])], tables = [extension1])
+        @test_throws ArgumentError("The file has more than one image extension with the EXTNAME \"WCSDVARR\" and the EXTVER 1, which CPDIS1 needs (Paper IV, Sect. 3.4).") WCS(; base...,
+            distortions = lookup1, tables = [extension1, extension1])
+        @test_throws ArgumentError("The distortion array of CPDIS1 has 2 axes, but DP1 has NAXES of 1 (Paper IV, Sect. 3.4).") WCS(; base...,
+            distortions = [(:prior, 1) => (code = "Lookup", parameters = ["NAXES" => 1])], tables = [extension1])
+        zero = @test_logs (:warn, r"CDELT1 must not be zero") array(1, (x, y) -> x; cdelt = 0.0)
+        @test_throws ArgumentError("The distortion array of CPDIS1 has CDELT of 0, which must not be (Paper IV, Sect. 3.4).") WCS(; base..., distortions = lookup1, tables = [zero])
+        @test_throws ArgumentError("The keys of the distortions of a WCS are (:prior, j) or (:sequent, i), for the axis j or i, but a key is (:before, 1).") WCS(; base..., distortions = [(:before, 1) => (code = "Polynomial",)])
+        @test_throws ArgumentError WCS(; base..., distortions = [(:prior, 1) => "Polynomial"])
+        #  the keywords that are not valid are not used, and a distortion that has no code is not used
+        @test_logs (:warn, r"DP1 must be a record-valued keyword, 'field-specifier: float' \(Paper IV, Sect. 2.4.2\), but its value is \"NAXES 2\"\. It is not used\.") (:warn,
+            r"CQERR1 must not be negative \(Paper IV, Sect. 2.5.3\), but its value is -1\.0\.") (:warn, r"has the CPERR or DP1 keywords of a distortion, but not CPDIS1") (:warn,
+            r"has the CQERR or DQ2 keywords of a distortion, but not CQDIS2") HDU(Image, ones(Float32, 2, 2), cards("CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", "DP1" => "NAXES 2", "CQDIS1" => "Polynomial",
+            "CQERR1" => -1.0, "CPERR1" => 0.5, "DQ2" => "NAXES: 2"))
+    end
+
     @testset "errors and warnings" begin
+
 
 
         #  a parameter that has no default is an error, and a code that is not a projection, and the axes that are not a pair
