@@ -143,6 +143,42 @@ header does not have, and a unit that is not one of the type, are warnings, and 
 other conventions of the distortions, e.g., the `-SIP` suffix of another projection, and the conversions of the spectral reference frames (`SPECSYS`) are not
 implemented yet, and the axes are linear, with a warning.
 
+## Reference frames of spectral axes
+
+The spectral coordinate of an image is that of a frame of rest, `SPECSYS` (Table 12 of Paper III: `TOPOCENT`, `GEOCENTR`, `BARYCENT`, `HELIOCEN`, `LSRK`, `LSRD`, `GALACTOC`, `LOCALGRP`,
+`CMBDIPOL`, and `SOURCE`), and the plane of the image has the frequency of the frame of the observation, `SSYSOBS` (`TOPOCENT` if it is not given), over the field, so the coordinate of
+a pixel in the frame of `SPECSYS` differs from the one that the reference value and the increment give by the Doppler shift of the two frames in the direction of the pixel (Sect. 7 and
+10.2 of Paper III). [`reframe`](@ref) is the WCS of the spectral coordinate in another frame, which applies that shift to every pixel:
+
+```julia
+julia> w = hdu.wcs.default;    # CTYPE3 = 'VRAD', SPECSYS = 'TOPOCENT', OBSGEO-X, -Y, and -Z, DATE-OBS = '2020-06-01T00:00:00'
+
+julia> lsrk = reframe(w, "LSRK");    # the radio velocity in the kinematic local standard of rest
+
+julia> world = lsrk([10.0, 20.0, 5.0]);    # the right ascension, the declination, and the radio velocity of the pixel in the frame
+
+julia> inverse(lsrk)(world)    # the pixel of the world coordinates in the frame
+3-element Vector{Float64}:
+ 10.0
+ 20.0
+  5.0
+```
+
+The frequency of the frame is that of the special relativistic Doppler shift, `ν_F = ν γ_F (1 + v_F · n / c)`, of the velocity `v_F` of the frame with respect to the barycenter, in the ICRS,
+for the unit vector `n` of the direction of the pixel, so the ratio of the frequency in two frames is that of their factors, whatever the velocities are. The velocity of the Earth, and
+of the Sun, which the heliocentric frame has, are those of the SOFA ephemeris (`epv00`), and the topocentric frame adds the rotation of the Earth at the observatory (`OBSGEO-X`, `-Y`,
+and `-Z`), with the Earth rotation angle and the celestial-to-intermediate matrix of SOFA, for the date of the observation (`MJD-AVG`, `DATE-AVG`, `MJD-OBS`, or `DATE-OBS`, in the time
+scale `TIMESYS`, which is UTC if it is not given, and the UTC is the UT1, which differs by less than a second, and the polar motion is not applied: the error is a meter per second at
+most). The velocities of the other frames are those of Table 12 with respect to the Sun: the kinematic local standard of rest is 20 km/s toward `18h03m50.29s +30°00'16.8"` (the position
+`18h +30°` of 1900 in J2000), the dynamic one is (9, 12, 7) km/s in galactic Cartesian coordinates (Paper III, erratum 3.1), the Galactic center is 220 km/s from the dynamic one toward
+`l = 90°, b = 0`, the Local Group is 300 km/s toward the same direction, and the cosmic microwave background dipole is 368 km/s toward `l = 263.85°, b = 48.25°` with respect to the
+barycenter. The frame `SOURCE` is the one of the redshift `ZSOURCE` in the frame `SSYSSRC`, which has the frequency `1 + z` times that of the frame. The celestial axes are equatorial
+(`RA` and `DEC` of the ICRS, or of FK5 of the equinox 2000) or galactic (`GLON` and `GLAT`). All of the spectral types are shifted through the frequency, with the rest frequency or
+wavelength of the type, in the units of `CUNIT`.
+
+The keywords of the result are those of the original WCS, except `specsys`, and are not those of the transformation, which includes the frame, so its cards cannot be made, and a
+reframed WCS cannot be given to an HDU.
+
 ## Time
 
 A time axis (Sect. 9 of the standard, and Paper VII) is an axis whose `CTYPE` is `TIME`, or one of the time scales of Table 30 (`TAI`, `TT`, `TDT`, `ET`, `IAT`, `UT1`, `UTC`, `GMT`, `GPS`,
@@ -343,6 +379,7 @@ julia> w([50.0, 200.0])        # the pixel after the polynomials correct it
 ```@docs
 WCS
 wcscards
+reframe
 wcsversions
 linearmatrix
 timeaxes

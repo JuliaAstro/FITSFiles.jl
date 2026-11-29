@@ -1107,6 +1107,116 @@
         @test FITSFiles.wcsrowname("DATE-OBS") && FITSFiles.wcsrowname("DOBS3") && FITSFiles.wcsrowname("TIMESYS") && FITSFiles.wcsrowname("TRPOS2") && !FITSFiles.wcsrowname("FLUX")
     end
 
+    @testset "reference frames of spectral coordinates" begin
+        c = 299792458.0
+        #  the radio velocity of a frequency, for the rest frequency of the line
+        ν0 = 1.42040575e9
+        radio(ν) = c * (1 - ν / ν0)
+        #  the cube of two celestial axes and a frequency at a position, in the frame of the header, whose plane has the frame of the observation
+        cube(ra, dec; specsys = "HELIOCEN", ssysobs = specsys, ctype = "FREQ", crval = ν0, cdelt = 1.0e4, date = "2020-06-01T00:00:00", kwargs...) = WCS(; ctype = ["RA---TAN", "DEC--TAN", ctype],
+            crpix = [1.0, 1.0, 1.0], crval = [ra, dec, crval], cdelt = [-0.01, 0.01, cdelt], cunit = ["deg", "deg", ""], restfrq = ν0, specsys, ssysobs, dateobs = date, kwargs...)
+        galacticcube(l, b; kwargs...) = WCS(; ctype = ["GLON-TAN", "GLAT-TAN", "FREQ"], crpix = [1.0, 1.0, 1.0], crval = [l, b, ν0], cdelt = [-0.01, 0.01, 1.0e4], cunit = ["deg", "deg", ""],
+            restfrq = ν0, specsys = "HELIOCEN", ssysobs = "HELIOCEN", dateobs = "2020-06-01T00:00:00", kwargs...)
+        #  the radio velocity that the frames of the Sun give toward the apex of the motion of the Sun, the first order change of 20 km/s, 16.55 km/s, 220 km/s and the like, to the second order
+        shifted(w, frame, p = [1.0, 1.0, 1.0]) = radio(reframe(w, frame)(p)[3]) - radio(w(p)[3])
+        doppler(β) = c * (1 - sqrt((1 - β) / (1 + β)))
+        apex = (15 * (18 + 3 / 60 + 50.29 / 3600), 30 + 16.8 / 3600)
+        @test shifted(cube(apex...), "LSRK") ≈ 20.0e3 atol = 5.0
+        @test shifted(cube(apex...), "BARYCENT") ≈ 0.0 atol = 20.0
+        #  (the dynamical local standard of rest is the motion (9, 12, 7) km/s in galactic coordinates, the Galactic center the local standard of rest and 220 km/s, the Local Group 300 km/s toward
+        #  l = 90°, b = 0, and the microwave background 368 km/s toward l = 263.85°, b = 48.25° from the barycenter)
+        @test shifted(galacticcube(rad2deg(atan(12, 9)), rad2deg(asin(7 / sqrt(274)))), "LSRD") ≈ doppler(sqrt(274) * 1.0e3 / c) atol = 5.0
+        @test shifted(galacticcube(90.0, 0.0), "GALACTOC") ≈ doppler(232.0e3 / c) atol = 30.0
+        @test shifted(galacticcube(90.0, 0.0), "LOCALGRP") ≈ doppler(300.0e3 / c) atol = 30.0
+        @test shifted(galacticcube(263.85, 48.25; specsys = "BARYCENT"), "CMBDIPOL") ≈ doppler(368.0e3 / c) atol = 1.0
+        #  (and the other way, which is the inverse, and no change in the direction that the motion is perpendicular to)
+        @test shifted(reframe(cube(apex...), "LSRK"), "HELIOCEN") ≈ -shifted(cube(apex...), "LSRK") atol = 1.0e-3
+        #  the motion of the Earth is that of the ephemeris: the velocity is the 30.29 km/s of the perihelion in January, and 29.29 km/s of the aphelion in July, and that of the Sun is
+        #  within 20 m/s of the barycenter, and the rotation of the Earth at the equator is 465 m/s, and none on the axis
+        speed(w, frame) = FITSFiles.framevelocity(frame, w, FITSFiles.framedates(w))
+        jan, jul = cube(apex...; date = "2020-01-04T00:00:00"), cube(apex...; date = "2020-07-04T12:00:00")
+        @test sqrt(sum(abs2, speed(jan, "GEOCENTR"))) ≈ 30.29e3 atol = 60.0
+        @test sqrt(sum(abs2, speed(jul, "GEOCENTR"))) ≈ 29.29e3 atol = 60.0
+        @test sqrt(sum(abs2, speed(jan, "HELIOCEN"))) < 20.0
+        equator, pole = cube(apex...; specsys = "TOPOCENT", obsgeo = (6378137.0, 0.0, 0.0)), cube(apex...; specsys = "TOPOCENT", obsgeo = (0.0, 0.0, 6356752.0))
+        @test sqrt(sum(abs2, speed(equator, "TOPOCENT") - speed(equator, "GEOCENTR"))) ≈ 465.1 atol = 0.1
+        @test sqrt(sum(abs2, speed(pole, "TOPOCENT") - speed(pole, "GEOCENTR"))) < 1.0e-6
+        @test speed(cube(apex...), "BARYCENT") == zeros(3)
+
+        #  the plane of the image has the frame of the observation, so the coordinate is constant over it in that frame, and varies in another frame: the header gives the reference value in
+        #  LSRK at the reference point, the plane is the heliocentric frequency, and the world coordinate in the frame of the plane has no variation
+        plane = cube(apex...; specsys = "LSRK", ssysobs = "HELIOCEN")
+        sample = [[1.0, 1.0, 3.0], [8.0, 6.0, 3.0], [-4.0, 9.0, 3.0]]
+        inplane = [reframe(plane, "HELIOCEN")(p)[3] for p in sample]
+        @test inplane[1] == inplane[2] == inplane[3] && inplane[1] != plane(sample[1])[3]
+        @test length(unique(reframe(plane, "BARYCENT")(p)[3] for p in sample)) == 3 && length(unique(reframe(cube(apex...), "LSRK")(p)[3] for p in sample)) == 3
+        #  (a frame of the plane is that of the keywords at the reference point, and a frame of the header is the same as it, so there is no shift)
+        @test reframe(cube(apex...), "HELIOCEN") === cube(apex...) || reframe(plane, "LSRK") === plane
+        w = cube(apex...)
+        @test reframe(w, "HELIOCEN") === w
+        #  the inverse of the reframed WCS is the transformation of the world coordinates in the frame to the pixels
+        for frame in ("LSRK", "BARYCENT", "GEOCENTR", "LOCALGRP")
+            r = reframe(w, frame)
+            @test inverse(r)(r([4.0, 7.0, 2.5])) ≈ [4.0, 7.0, 2.5] && r.specsys == frame && w.specsys == "HELIOCEN" && inverse(inverse(r))([4.0, 7.0, 2.5]) ≈ r([4.0, 7.0, 2.5])
+        end
+
+        #  the types of the spectral coordinate: the coordinate is that of the type of the frequency that the Doppler shift gives, through the conversions of Table 1 of Paper III
+        h = 6.62607015e-34
+        types = ("FREQ" => (S -> S, ν -> ν, 1.4204e9, 1.0e4), "ENER" => (S -> S / h, ν -> h * ν, 9.41e-25, 1.0e-30), "WAVN" => (S -> S * c, ν -> ν / c, 4.7378, 1.0e-3),
+            "WAVE" => (S -> c / S, ν -> c / ν, 0.211, 1.0e-6), "VRAD" => (S -> ν0 * (1 - S / c), ν -> c * (1 - ν / ν0), 5.0e3, 100.0), "VOPT" => (S -> c / (c / ν0 * (1 + S / c)), ν -> c * (c / ν / (c / ν0) - 1), 5.0e3, 100.0),
+            "ZOPT" => (S -> c / (c / ν0 * (1 + S)), ν -> c / ν / (c / ν0) - 1, 0.0167, 1.0e-4), "VELO" => (S -> ν0 * sqrt((c - S) / (c + S)), ν -> c * (ν0^2 - ν^2) / (ν0^2 + ν^2), 5.0e3, 100.0),
+            "BETA" => (S -> ν0 * sqrt((1 - S) / (1 + S)), ν -> (ν0^2 - ν^2) / (ν0^2 + ν^2), 0.0167, 1.0e-4))
+        p = [3.0, 5.0, 2.0]
+        factor = reframe(cube(apex...), "LSRK")(p)[3] / cube(apex...)(p)[3]
+        for (ctype, (toν, fromν, crval, cdelt)) in types
+            typed = cube(apex...; ctype, crval, cdelt)
+            @test reframe(typed, "LSRK")(p)[3] ≈ fromν(factor * toν(typed(p)[3])) rtol = 1.0e-9
+        end
+        #  (the air wavelength is that of the vacuum wavelength through the dispersion of the air, so it is the shift of the frequency, and the inverse is the same)
+        air = cube(apex...; ctype = "AWAV", crval = 0.2109, cdelt = 1.0e-6)
+        @test inverse(reframe(air, "LSRK"))(reframe(air, "LSRK")(p)) ≈ p && reframe(air, "LSRK")(p)[3] > air(p)[3] && air(p)[3] < 0.2111
+        #  (the units of the coordinate are those of CUNIT)
+        gigahertz = WCS(; ctype = ["RA---TAN", "DEC--TAN", "FREQ"], crpix = [1.0, 1.0, 1.0], crval = [apex..., 1.4204], cdelt = [-0.01, 0.01, 1.0e-5], cunit = ["deg", "deg", "GHz"], specsys = "HELIOCEN", ssysobs = "HELIOCEN",
+            dateobs = "2020-06-01T00:00:00")
+        @test reframe(gigahertz, "LSRK")(p)[3] ≈ 1.0e-9 * factor * gigahertz(p)[3] * 1.0e9 rtol = 1.0e-9
+
+        #  the frame of the source has the redshift in the frame, which is a factor of the frequency, 1 + z, whatever the position
+        source = cube(apex...; specsys = "BARYCENT", zsource = 0.1, ssyssrc = "BARYCENT")
+        @test reframe(source, "SOURCE")(p)[3] ≈ 1.1 * source(p)[3] rtol = 1.0e-12
+        @test reframe(cube(apex...; specsys = "SOURCE", zsource = 0.1, ssyssrc = "BARYCENT", ssysobs = "BARYCENT"), "BARYCENT")(p)[3] ≈ source(p)[3] / 1.1 rtol = 1.0e-12
+        #  the time of the date, in UTC, TAI, or TT, and the MJD-AVG, which has the precedence over the DATE-OBS, give the ephemeris of the time (TAI is 37 s, and TT 69.184 s, from UTC in 2020)
+        utc = FITSFiles.framedates(cube(apex...))
+        tai = FITSFiles.framedates(cube(apex...; time = ["TIMESYS" => "TAI"]))
+        tt = FITSFiles.framedates(cube(apex...; time = ["TIMESYS" => "TT"]))
+        @test utc.tt[1] == 2400000.5
+        @test (utc.tt[2] - tai.tt[2]) * 86400 ≈ 37.0 atol = 1.0e-3
+        @test (utc.tt[2] - tt.tt[2]) * 86400 ≈ 69.184 atol = 1.0e-3
+        @test FITSFiles.framedates(cube(apex...; mjdavg = 58000.5)).tt[2] ≈ 58000.5 + 69.184 / 86400 atol = 1.0e-9
+
+        #  the frames, and the keywords, that cannot be used are errors
+        @test_throws ArgumentError("The WCS does not have SPECSYS, the reference frame of its spectral coordinate.") reframe(WCS(; ctype = ["RA---TAN", "DEC--TAN", "FREQ"]), "LSRK")
+        @test_throws ArgumentError("The reference frame \"FOO\" is not one of the frames that have a velocity: TOPOCENT, GEOCENTR, HELIOCEN, LSRK, LSRD, GALACTOC, LOCALGRP, BARYCENT or CMBDIPOL.") reframe(w, "FOO")
+        @test_throws ArgumentError("The velocity of the frames of the Earth and the Sun needs the date of the observation, MJD-AVG, DATE-AVG, MJD-OBS, or DATE-OBS, which the WCS does not have.") reframe(
+            WCS(; ctype = ["RA---TAN", "DEC--TAN", "FREQ"], restfrq = ν0, specsys = "HELIOCEN"), "LSRK")
+        @test_throws ArgumentError("The velocity of the topocentric frame needs the position of the observatory, OBSGEO-X, OBSGEO-Y, and OBSGEO-Z, which the WCS does not have.") reframe(cube(apex...; specsys = "TOPOCENT"), "BARYCENT")
+        @test_throws ArgumentError("The source frame needs the redshift ZSOURCEa and its frame SSYSSRCa, which the WCS does not have.") reframe(w, "SOURCE")
+        @test_throws ArgumentError("The date of the observation is in the time scale \"GPS\", but the velocity of the frames needs UTC, TAI, TT, or TDB.") reframe(cube(apex...; time = ["TIMESYS" => "GPS"]), "LSRK")
+        @test_throws ArgumentError("The WCS has no spectral axis, whose CTYPE is one of AWAV, BETA, ENER, FREQ, VELO, VOPT, VRAD, WAVE, WAVN or ZOPT.") reframe(WCS(; ctype = ["RA---TAN", "DEC--TAN"], specsys = "HELIOCEN"), "LSRK")
+        @test_throws ArgumentError("The WCS has no celestial axes, whose directions give the velocity of the frames.") reframe(WCS(; ctype = ["FREQ"], specsys = "HELIOCEN", dateobs = "2020-06-01"), "LSRK")
+        twice = FITSFiles.Logging.with_logger(FITSFiles.Logging.NullLogger()) do
+            WCS(; ctype = ["FREQ", "DEC--TAN", "WAVE"], specsys = "HELIOCEN")
+        end
+        @test_throws ArgumentError("The WCS has the spectral axes 1 and 3, but the frame is that of one of them.") reframe(twice, "LSRK")
+        @test_throws ArgumentError("The equatorial coordinates are FK4 of the equinox 1950.0 but they must be ICRS, or FK5 of the equinox 2000, to give the direction of the source.") reframe(cube(apex...; radesys = "FK4"), "LSRK")
+        @test_throws ArgumentError("The celestial axes are \"ELON\" and \"ELAT\", but they must be equatorial (RA and DEC) or galactic (GLON and GLAT) to give the direction of the source.") reframe(WCS(;
+            ctype = ["ELON-TAN", "ELAT-TAN", "FREQ"], specsys = "HELIOCEN", dateobs = "2020-06-01"), "LSRK")
+        @test reframe(cube(apex...; radesys = "FK5", equinox = 2000.0), "LSRK") isa WCS
+        #  the keywords of the result are not those of its transformation, so it is not written
+        io = IOBuffer()
+        @test_throws ArgumentError write(io, [HDU(Primary), HDU(Image, ones(Float32, 2, 2, 2); wcs = reframe(w, "LSRK"))])
+        @test_throws ArgumentError wcscards(reframe(w, "LSRK"))
+    end
+
     @testset "time keywords of tables" begin
         #  a column has its own reference position and direction (TRPOSn and TRDIRn, Sects. 9.2.3 and 9.2.4), which override those of the header, and the zero point and the period of
         #  a phase axis (iCZPHn and iCPERn, and iCZPna and iCPRna of an alternative description), and the keywords of a table, TIMEOFFS, TIMEDEL, and TIMEPIXR, are allowed
