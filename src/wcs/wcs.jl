@@ -78,6 +78,8 @@ function wcsversions(cards::Cards)
         wcs = wcscard(card.key, index)
         isnothing(wcs) || push!(versions, wcs.version)
     end
+    #  (the plate solution of the DSS is the primary description, if the header has no keywords of the linear transformation)
+    ' ' in versions || isnothing(dsskeywords(cards)) || push!(versions, ' ')
     sort!(collect(versions))
 end
 wcsversions(hdu::HDU) = wcsversions(getfield(hdu, :cards))
@@ -99,6 +101,11 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::Symbol = :image, c
             push!(found, wcs)
             push!(values, joinvalue(cards, index))
         end
+    end
+    #  The plate solution of the DSS is the primary description of a header that has no keywords of the linear transformation (Paper IV, Sect. 5.2)
+    if form == :image && version == ' ' && !any(wcs -> wcs.name in ("CTYPE", "CRPIX", "CRVAL", "CDELT", "PC", "CD"), found)
+        dss = dsskeywords(cards)
+        isnothing(dss) || return dss
     end
     #  The axes of a pixel list are the columns of its coordinates, which the keywords number, and the axes of the WCS are those columns in order
     axiscolumns = Int[]

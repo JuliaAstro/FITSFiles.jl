@@ -921,7 +921,61 @@
         @test degenerate(30.0)([4.0, 5.0]) != degenerate(90.0)([4.0, 5.0])
     end
 
+    @testset "DSS plate solution" begin
+        #  the header of the object IC418 of the Digitized Sky Survey, which has no WCS keywords, and the values of the translation (Paper IV, Sect. 5.2) that WCSLIB gives
+        dss = ["PPO3" => 177500.0, "PPO6" => 177500.0, "XPIXELSZ" => 15.0295, "YPIXELSZ" => 15.0, "CNPIX1" => 6498, "CNPIX2" => 19120, "PLTRAH" => 5, "PLTRAM" => 22, "PLTRAS" => 16.12,
+            "PLTDECSN" => "-", "PLTDECD" => 14, "PLTDECM" => 57, "PLTDECS" => 10.8,
+            "AMDX1" => 67.1586924213, "AMDX2" => -0.319046525929, "AMDX3" => -307.222397476, "AMDX4" => -2.94727512097e-5, "AMDX5" => 3.57034551060e-5, "AMDX6" => -7.81953205318e-6,
+            "AMDX7" => 0.0, "AMDX8" => 2.01662503008e-6, "AMDX9" => -6.78953469514e-8, "AMDX10" => 2.32375502821e-6, "AMDX11" => -5.70870090870e-8, "AMDX12" => 0.0, "AMDX13" => 0.0,
+            "AMDX14" => 1.0, "AMDY1" => 67.1648535547, "AMDY2" => 0.317194761999, "AMDY3" => 295.118096783, "AMDY4" => 1.99924027359e-6, "AMDY5" => -5.19116622905e-5,
+            "AMDY6" => 1.19237255768e-5, "AMDY7" => 0.0, "AMDY8" => 2.02173052273e-6, "AMDY9" => -6.68994178481e-8, "AMDY10" => 2.11529862425e-6, "AMDY11" => -6.66974464403e-8,
+            "AMDY12" => 0.0, "AMDY13" => 0.0]
+        header = cards(dss...)
+        hdu = HDU(Image, ones(Float32, 4, 4), header)
+        w = hdu.wcs.default
+        @test keys(hdu.wcs) == (:default,) && w.ctype == ["RA---TAN", "DEC--TAN"] && w.cunit == ["deg", "deg"] && w.radesys == "FK5" && w.equinox == 2000.0
+        @test w.crpix ≈ [5009.62946648, -7580.52942578] atol = 1e-6
+        @test w.crval ≈ [80.5671666667, -14.953] atol = 1e-9
+        @test w.pc ≈ [0.0150286420582 7.12554775909e-5; -7.09812292194e-5 0.0150005197625] atol = 1e-12
+        @test w.cdelt ≈ [-0.0186562573103, 0.0186562573103] atol = 1e-12
+        #  the world coordinates are those of the polynomials of the plate (Eqs. 27 to 32), which is evaluated here from the keywords of the plate: the tangent plane of the standard
+        #  coordinates (ξ, η) = (Ξ, H) / 3600 about the center of the plate
+        d = Dict(dss)
+        Xc, Yc, Rx, Ry = d["PPO3"] / 1000, d["PPO6"] / 1000, d["XPIXELSZ"] / 1000, d["YPIXELSZ"] / 1000
+        A, B = [d["AMDX$m"] for m in 1:13], [d["AMDY$m"] for m in 1:13]
+        function plate(p)
+            X = Xc - Rx * (p[1] + d["CNPIX1"] - 0.5)
+            Y = Ry * (p[2] + d["CNPIX2"] - 0.5) - Yc
+            Ξ = A[1] * X + A[2] * Y + A[3] + A[4] * X^2 + A[5] * X * Y + A[6] * Y^2 + A[7] * (X^2 + Y^2) + A[8] * X^3 + A[9] * X^2 * Y + A[10] * X * Y^2 + A[11] * Y^3 +
+                A[12] * X * (X^2 + Y^2) + A[13] * X * (X^2 + Y^2)^2
+            H = B[1] * Y + B[2] * X + B[3] + B[4] * Y^2 + B[5] * X * Y + B[6] * X^2 + B[7] * (X^2 + Y^2) + B[8] * Y^3 + B[9] * X * Y^2 + B[10] * X^2 * Y + B[11] * X^3 +
+                B[12] * Y * (X^2 + Y^2) + B[13] * Y * (X^2 + Y^2)^2
+            ξ, η = deg2rad(Ξ / 3600), deg2rad(H / 3600)
+            α0, δ0 = w.crval
+            α = α0 + atand(ξ / cosd(δ0), 1 - η * tand(δ0))
+            δ = atand((η + tand(δ0)) * cosd(α - α0), 1 - η * tand(δ0))
+            [α, δ]
+        end
+        for p in ([100.0, 100.0], [1.0, 1.0], [800.0, 600.0])
+            @test w(p) ≈ plate(p) atol = 1e-9
+            @test inverse(w)(w(p)) ≈ p atol = 1e-6
+        end
+        #  the cards of the plate are kept as they are, and the WCS is not written
+        io = IOBuffer()
+        write(io, [HDU(Primary), hdu])
+        seekstart(io)
+        got = fits(io)[2]
+        @test getfield(got, :cards) == getfield(hdu, :cards) && got.wcs.default([100.0, 100.0]) == w([100.0, 100.0])
+        #  the sign of the declination is the sign, the other keywords of the plate are all needed, and a header that has keywords of the linear transformation is that WCS
+        north = HDU(Image, ones(Float32, 4, 4), cards(replace(dss, ("PLTDECSN" => "-") => ("PLTDECSN" => "+"))...)).wcs.default
+        @test north.crval ≈ [80.5671666667, 14.953] atol = 1e-9
+        @test isempty(HDU(Image, ones(Float32, 4, 4), cards(filter(p -> p[1] != "AMDY3", dss)...)).wcs) && isempty(HDU(Image, ones(Float32, 4, 4), cards(filter(p -> p[1] != "PLTDECSN", dss)...)).wcs)
+        standard = HDU(Image, ones(Float32, 4, 4), cards("CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", dss...)).wcs.default
+        @test standard.ctype == ["RA---TAN", "DEC--TAN"] && standard.crpix == [0.0, 0.0] && isempty(standard.distortions)
+    end
+
     @testset "errors and warnings" begin
+
 
 
 
