@@ -122,10 +122,25 @@ julia> w([3.0])               # the frequency of pixel 3, in MHz
  1420.2898550724638
 ```
 
+The detector algorithms `-GRI`, for a grating, prism, or grism that is operated in vacuum, and `-GRA`, for one that is operated in dry air, are valid for any
+coordinate type of Table 25 (Sect. 5 of the paper). The parameters of the disperser are the keywords `PVi_m` of the spectral axis `i` (Table 6 of the paper): the grating density
+`PVi_0` (m⁻¹), the order `PVi_1`, the angle of incidence `PVi_2` (degrees), the index of refraction `PVi_3` (default 1) and its derivative `PVi_4` (m⁻¹), the angle of
+the normal to the dispersion plane `PVi_5` (degrees), and the angle of the detector `PVi_6` (degrees). The coordinate is converted from the wavelength of the grism equation
+as above, and a disperser that has no dispersion is a warning, and the axis is linear.
+
+```julia
+julia> w = hdu.wcs.default;   # CTYPE1 = 'AWAV-GRA', CUNIT1 = 'Angstrom', CRVAL1 = 5225.2, CRPIX1 = 1801.7,
+                              # CDELT1 = -0.4334, PV1_0 = 3.16e5, PV1_1 = 1, PV1_2 = 13.9 (Fig. 3 of the paper)
+
+julia> w([1.0])               # the first pixel, which is not 5225.2 + 0.4334 * 1800.7 = 6005.7 of the linear axis
+1-element Vector{Float64}:
+ 6006.11140235981
+```
+
 A code or a coordinate type that is not valid for the other, e.g., `FREQ-F2W`, whose coordinate is
 related to frequency and not to wavelength, an axis that needs a rest frequency or wavelength that the
 header does not have, and a unit that is not one of the type, are warnings, and the axis is linear. The
-detector algorithms (`-GRI` and `-GRA`), the table lookup (`-TAB`), the conventions of the distortions,
+table lookup (`-TAB`), the conventions of the distortions,
 e.g., `-SIP`, the conversions of the spectral reference frames (`SPECSYS`), and the time axes are not
 implemented yet, and the axes are linear, with a warning.
 

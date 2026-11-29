@@ -322,6 +322,63 @@
         @test cd([2.0]) ≈ si([2.0])
     end
 
+    @testset "grating, prism, and grism axes" begin
+        #  the wavelength of the grism equation (Eqs. 70, 71, 77, 81, and 83 of Paper III) of an axis whose coordinate is the wavelength, in Angstrom
+        function grism(crval, cdelt, crpix, p; G, m, α, nr = 1.0, nrp = 0.0, ε = 0.0, θ = 0.0)
+            λr = crval * 1e-10
+            den = G * m / cosd(ε) - nrp * sind(α)
+            γr = asind(G * m * λr / cosd(ε) - nr * sind(α))
+            Γ = -tand(θ) + cdelt * (p - crpix) * 1e-10 * den / (cosd(γr) * cosd(θ)^2)
+            γ = atand(Γ) + γr + θ
+            1e10 * ((nr - nrp * λr) * sind(α) + sind(γ)) / den
+        end
+        axis(ctype, crval, cdelt, extra...; pixel = 1.0) = transform("NAXIS" => 1, "CTYPE1" => ctype, "CRPIX1" => pixel, "CRVAL1" => crval, "CDELT1" => cdelt, extra...)
+        #  the examples of Figs. 3, 4, and 5 of Paper III (the parameters of the grating, the echelle, and the grism)
+        fig3 = ("CUNIT1" => "Angstrom", "PV1_0" => 3.16e5, "PV1_1" => 1, "PV1_2" => 13.9)
+        fig4 = ("CUNIT1" => "Angstrom", "PV1_0" => 3.16e5, "PV1_1" => 11, "PV1_2" => 64.8)
+        fig5 = ("CUNIT1" => "Angstrom", "PV1_0" => 4.50e5, "PV1_1" => 1, "PV1_2" => 27.0, "PV1_3" => 1.765, "PV1_4" => -1.077e6)
+        for (parameters, crval, cdelt, crpix, kwds) in ((fig3, 5225.2, -0.4334, 1801.7, (G = 3.16e5, m = 1, α = 13.9)), (fig4, 5136.8, -0.1287, 944.8, (G = 3.16e5, m = 11, α = 64.8)),
+            (fig5, 7245.2, 2.956, 719.8, (G = 4.5e5, m = 1, α = 27.0, nr = 1.765, nrp = -1.077e6)))
+            w = axis("AWAV-GRA", crval, cdelt, parameters...; pixel = crpix)
+            @test w([crpix]) ≈ [crval] && inverse(w)([crval]) ≈ [crpix]
+            for p in (1.0, 500.0, 2048.0)
+                @test w([p]) ≈ [grism(crval, cdelt, crpix, p; kwds...)] rtol = 1e-12
+                @test inverse(w)(w([p])) ≈ [p] rtol = 1e-9
+            end
+            #  and it is nearly linear (Eq. 79), with the increment at the reference pixel
+            @test (w([crpix + 1e-3])[1] - w([crpix - 1e-3])[1]) / 2e-3 ≈ cdelt rtol = 1e-6
+        end
+        #  the detector angle θ and the angle ε of the normal, and the units of the axis (CUNIT of metres is the same as the Angstrom)
+        tilted = axis("AWAV-GRA", 5225.2, -0.4334, "CUNIT1" => "Angstrom", "PV1_0" => 3.16e5, "PV1_1" => 1, "PV1_2" => 13.9, "PV1_5" => 5.0, "PV1_6" => 2.0; pixel = 1801.7)
+        @test tilted([1.0]) ≈ [grism(5225.2, -0.4334, 1801.7, 1.0; G = 3.16e5, m = 1, α = 13.9, ε = 5.0, θ = 2.0)] rtol = 1e-12
+        metres = axis("AWAV-GRA", 5225.2e-10, -0.4334e-10, "CUNIT1" => "m", "PV1_0" => 3.16e5, "PV1_1" => 1, "PV1_2" => 13.9; pixel = 1801.7)
+        @test metres([1.0]) .* 1e10 ≈ axis("AWAV-GRA", 5225.2, -0.4334, fig3...; pixel = 1801.7)([1.0])
+        #  the vacuum grism, and the other types, which are converted from the wavelength to the coordinate with the chain: the reference value, the increment (Eq. 79), and the
+        #  inverse, for every type of Table 1
+        reference = Dict("FREQ" => 5.99584916e14, "ENER" => 3.9728e-19, "WAVN" => 2e6, "VRAD" => 1e5, "WAVE" => 5e-7, "VOPT" => 1e5, "ZOPT" => 3e-4, "AWAV" => 5e-7, "VELO" => 1e5, "BETA" => 3e-4)
+        count = 0
+        for (type, crval) in reference, code in ("GRI", "GRA")
+            w = axis("$type-$code", crval, crval * 1e-3, "RESTWAV" => 5e-7, "PV1_0" => 3.16e5, "PV1_1" => 1, "PV1_2" => 13.9; pixel = 5.0)
+            #  (the conversions of the air wavelength and the vacuum wavelength of Eqs. 64 and 67 are not exact inverses, to 1 in 10⁸, which is a velocity of 3 m/s)
+            air = code == "GRA" || type == "AWAV"
+            tolerance = air ? (type in ("VRAD", "VOPT", "VELO") ? 1e-8 * 299792458.0 : type in ("ZOPT", "BETA") ? 1e-8 : 1e-8 * crval) : 1e-10 * crval
+            @test w([5.0])[1] ≈ crval atol = tolerance
+            @test (w([6.0])[1] - w([4.0])[1]) / 2 ≈ crval * 1e-3 rtol = 1e-4
+            @test inverse(w)(w([8.0]))[1] ≈ 8.0 atol = (air ? 0.05 : 1e-6)
+            count += 1
+        end
+        @test count == 20
+        #  a prism has no grating (PV1_1 = 0), and the default parameters are those of Table 6
+        prism = axis("WAVE-GRI", 5e-7, 1e-12, "PV1_2" => 30.0, "PV1_3" => 1.5, "PV1_4" => -1e5; pixel = 3.0)
+        @test prism([3.0]) ≈ [5e-7]
+        @test (prism([3.0 + 1e-3])[1] - prism([3.0 - 1e-3])[1]) / 2e-3 ≈ 1e-12 rtol = 1e-5
+        #  a grism needs a dispersion, a rest value for the velocities, and a reference ray that exists
+        @test_logs (:warn, r"CTYPE1 is \"WAVE-GRI\", the grism has no dispersion, since G m / cos ε - n'_r sin α is zero.*so the axis is read as a linear axis\.") axis(
+            "WAVE-GRI", 5e-7, 1e-12)
+        @test_logs (:warn, r"CTYPE1 is \"VELO-GRA\", the conversion of .* needs the rest frequency or wavelength") axis("VELO-GRA", 1e5, 1.0, "PV1_0" => 3.16e5, "PV1_1" => 1)
+        @test_logs (:warn, r"CTYPE1 is \"WAVE-GRI\", DomainError") axis("WAVE-GRI", 5e-3, 1e-12, "PV1_0" => 3.16e5, "PV1_1" => 1, "PV1_2" => 13.9)
+    end
+
     @testset "errors and warnings" begin
         #  a parameter that has no default is an error, and a code that is not a projection, and the axes that are not a pair
         @test_throws ArgumentError("PV2_1 is required by the projection COP, but the header does not have it.") transform(
@@ -345,8 +402,8 @@
             "NAXIS" => 1, "CTYPE1" => "FREQ-W2F", "CUNIT1" => "m", "CRVAL1" => 1.4e9)
         @test_logs (:warn, r"CUNIT1 is \"nonsense\"") transform("NAXIS" => 1, "CTYPE1" => "FREQ-W2F", "CUNIT1" => "nonsense", "CRVAL1" => 1.4e9)
         #  the non-linear spectral axes of the detector, the table, and the distortions are not implemented yet, and are linear
-        w = @test_logs (:warn, r"CTYPE1 is \"FREQ-GRI\", whose algorithm code GRI is not implemented yet, so the axis is read as a linear axis\.") transform(
-            "NAXIS" => 1, "CTYPE1" => "FREQ-GRI", "CRVAL1" => 3.0, "CRPIX1" => 1.0)
+        w = @test_logs (:warn, r"CTYPE1 is \"FREQ-TAB\", whose algorithm code TAB is not implemented yet, so the axis is read as a linear axis\.") transform(
+            "NAXIS" => 1, "CTYPE1" => "FREQ-TAB", "CRVAL1" => 3.0, "CRPIX1" => 1.0)
         @test w([2.0]) == [4.0]
         @test_logs (:warn, r"CTYPE1 is \"RA---TAN-SIP\", which has a convention of a distortion that is not implemented yet, so it is not used\.") (:warn,
             r"CTYPE2 is \"DEC--TAN-SIP\", which has a convention") transform("CTYPE1" => "RA---TAN-SIP", "CTYPE2" => "DEC--TAN-SIP", "CRPIX1" => 1.0, "CRPIX2" => 1.0)

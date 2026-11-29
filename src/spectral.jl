@@ -11,6 +11,11 @@
 #  the rest frequency and wavelength are RESTFRQ and RESTWAV. The conversions are made in the SI units of the types of Table 1, and CRVAL, CDELT, and the
 #  matrix are in the units of CUNIT, whose prefixes and alternate units are converted (Sect. 3.1 of Paper III), so the world coordinates are in the units of CUNIT too.
 
+#  The axis that has a detector algorithm, `-GRI` or `-GRA` (Sect. 5 of Paper III), is the chain of Sect. 5.1.2: the grism parameter Γ = tan(γ - γ_r - θ) is linear in w
+#  (Eq. 77), the angle γ gives the wavelength (Eq. 70) of a grating, prism, or grism, which is the vacuum wavelength for `-GRI` and the air wavelength for `-GRA`, and the
+#  wavelength is converted to the coordinate as above. WorldCoordinates has the grism equation and the chain from w to the wavelength, whose parameters are the PVi_m
+#  of the spectral axis i (Table 6 of Paper III).
+
 #  The spectral coordinate types of the first 4 characters of CTYPEia (Table 1 of Paper III): the type of the coordinate S, the associate variable P that it is linearly
 #  related to, and its SI unit (`nothing` for the dimensionless types, whose units are not scaled)
 const WCSSPECTRAL = Dict(
@@ -123,6 +128,37 @@ WC.inverse(inverse::InverseSpectralAlgorithm) = inverse.algorithm
 WC.outputkeys(::SpectralAlgorithm) = (:S,)
 WC.outputkeys(::InverseSpectralAlgorithm) = (:x,)
 
+#  The transformation of the axis of a grating, prism, or grism, from the intermediate world coordinate w to the world coordinate S, with the wavelength Λ, which is
+#  the vacuum wavelength for GRI and the air wavelength for GRA, as the intermediary. The transformation to the wavelength is `tilt` of WorldCoordinates, whose
+#  input is the NamedTuple `(w = w,)`, so the input and output are those of `SpectralAlgorithm`.
+struct GrismAlgorithm{T, P, L, F}
+    tilt::F
+    scale::Float64
+    rest::Tuple{Union{Nothing, Float64}, Union{Nothing, Float64}}
+end
+
+function (algorithm::GrismAlgorithm{T, P, L})(coordinate::NamedTuple) where {T, P, L}
+    λ = algorithm.tilt((w = coordinate.x * algorithm.scale,)).λ
+    s = spectralconvert(P, T, spectralconvert(L, P, λ, algorithm.rest), algorithm.rest)
+    (S = s / algorithm.scale,)
+end
+
+struct InverseGrismAlgorithm{T, P, L, F}
+    algorithm::GrismAlgorithm{T, P, L, F}
+end
+
+function (inverse::InverseGrismAlgorithm{T, P, L})(coordinate::NamedTuple) where {T, P, L}
+    algorithm = inverse.algorithm
+    p = spectralconvert(T, P, coordinate.S * algorithm.scale, algorithm.rest)
+    λ = spectralconvert(P, L, p, algorithm.rest)
+    (x = WC.inverse(algorithm.tilt)((λ = λ,)).w / algorithm.scale,)
+end
+
+WC.inverse(algorithm::GrismAlgorithm) = InverseGrismAlgorithm(algorithm)
+WC.inverse(inverse::InverseGrismAlgorithm) = inverse.algorithm
+WC.outputkeys(::GrismAlgorithm) = (:S,)
+WC.outputkeys(::InverseGrismAlgorithm) = (:x,)
+
 #  The transformation of the non-linear spectral axis i of the keywords, whose CTYPE has the coordinate type of Table 1 and the algorithm code `code`, or `nothing`
 #  with a warning if the algorithm is not implemented, or if the code or the keywords are not valid for the type, so that the axis is linear
 function spectralaxis(keywords, i::Integer, coordinate::AbstractString, code::AbstractString)
@@ -134,6 +170,7 @@ function spectralaxis(keywords, i::Integer, coordinate::AbstractString, code::Ab
         iszero(keywords.crval[i]) && return linear("whose logarithmic algorithm needs a reference value that is not zero (Sect. 3.2 of Paper III)")
         return WC.expS(keywords.crval[i])
     end
+    code in ("GRI", "GRA") && return grismaxis(keywords, i, T, associate, unit, code, linear)
     m = match(r"^([FWVA])2([FWVA])$", code)
     isnothing(m) && return linear("whose algorithm code $code is not implemented yet")
     X, P = WCSSPECTRALVARIABLES[m[1][1]], WCSSPECTRALVARIABLES[m[2][1]]
@@ -149,6 +186,35 @@ function spectralaxis(keywords, i::Integer, coordinate::AbstractString, code::Ab
         dxdw = spectralderivative(T, P, sr, rest) / spectralderivative(X, P, xr, rest)
         (isfinite(xr) && isfinite(dxdw) && !iszero(dxdw)) || throw(ArgumentError("the reference value $(keywords.crval[i]) is not valid for the algorithm"))
         SpectralAlgorithm{T, X, P}(xr, dxdw, scale, rest)
+    catch e
+        e isa ArgumentError || e isa DomainError || rethrow()
+        message = e isa ArgumentError ? e.msg : sprint(showerror, e)
+        linear(message)
+    end
+end
+
+#  The transformation of the axis i of a grating, prism, or grism, which has the parameters PVi_m of Table 6 of Paper III: the grating density G (m = 0, in m⁻¹), the order
+#  (1), the angle of incidence α (2, in degrees), the index of refraction n_r (3), its derivative n'_r (4, in m⁻¹), the angle ε of the normal to the dispersion plane
+#  (5, in degrees), and the angle θ of the detector (6, in degrees). The reference values are those of Eqs. 71, 78, and 80 to 82, where the wavelength is the vacuum
+#  wavelength for GRI and the air wavelength for GRA.
+function grismaxis(keywords, i::Integer, T, associate, unit, code::AbstractString, linear)
+    P, L = associate, code == "GRA" ? WC.AirWavelen : WC.VacuumWavelen
+    pv(m, default) = Float64(get(keywords.pv, (i, m), default))
+    G, order, α, nr, nrp, ε, θ = pv(0, 0.0), pv(1, 0.0), pv(2, 0.0), pv(3, 1.0), pv(4, 0.0), pv(5, 0.0), pv(6, 0.0)
+    scale = spectralscale(keywords.cunit[i], unit, i)
+    rest = spectralrest(keywords)
+    try
+        #  (the denominator of the grism equation must not be zero)
+        iszero(G * order / cosd(ε) - nrp * sind(α)) && throw(ArgumentError(
+            "the grism has no dispersion, since G m / cos ε - n'_r sin α is zero (PV$(i)_0, PV$(i)_1, PV$(i)_2, and PV$(i)_4, Eq. 70 of Paper III)"))
+        sr = keywords.crval[i] * scale
+        pr = spectralconvert(T, P, sr, rest)
+        λr = spectralconvert(P, L, pr, rest)
+        #  dΓ/dw uses dλ/dS = (dλ/dP)(dP/dS) at the reference point (Eqs. 80 to 82)
+        dλdS = spectralderivative(P, L, pr, rest) * spectralderivative(T, P, sr, rest)
+        tilt = WC.tilt(WC.Grism(G, order, α, nr, nrp, ε, λr), θ; dλdS)
+        (isfinite(tilt.γr) && isfinite(tilt.dΓdw) && !iszero(tilt.dΓdw)) || throw(ArgumentError("the reference value $(keywords.crval[i]) is not valid for the grism"))
+        GrismAlgorithm{T, P, L, typeof(tilt)}(tilt, scale, rest)
     catch e
         e isa ArgumentError || e isa DomainError || rethrow()
         message = e isa ArgumentError ? e.msg : sprint(showerror, e)
