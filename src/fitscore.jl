@@ -122,10 +122,14 @@ HDUs, random groups, and the fixed-width fields of binary tables, so that `hdu.d
 """
 function fits(io::IO; kwds...)
 	hdus = HDU{<:AbstractHDU}[]
-	while !eof(io)
-		!isempty(hdus) && specialrecords(io, length(hdus)) && break
-		push!(hdus, verifyposition(read(io, HDU; kwds...), length(hdus) + 1))
-		verifyname(hdus)
+	#  The WCSs that have a -TAB axis are made when all of the HDUs are read, since the table of the axis is in another HDU, and may follow it
+	task_local_storage(TABLATER, true) do
+		while !eof(io)
+			!isempty(hdus) && specialrecords(io, length(hdus)) && break
+			push!(hdus, verifyposition(read(io, HDU; kwds...), length(hdus) + 1))
+			verifyname(hdus)
+		end
+		maketables!(hdus)
 	end
 	hdus
 end

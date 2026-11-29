@@ -12,8 +12,8 @@ const WCSLONGITUDE = r"^(RA--|[A-Z]LON|[A-Z]{2}LN)$"
 const WCSLATITUDE = r"^(DEC-|[A-Z]LAT|[A-Z]{2}LT)$"
 
 """
-    WCS(hdu::HDU, version = ' ')
-    WCS(cards, version = ' ')
+    WCS(hdu::HDU, version = ' '; tables = nothing)
+    WCS(cards, version = ' '; tables = nothing)
 
 The world-coordinate system (WCS) of an HDU, or of a vector of cards, which has the keywords of one version of the description with the default values of the
 standard (Sect. 8), and the transformation of the pixel coordinates of an array to its world coordinates, and its inverse. It does not need the cards after it is
@@ -36,8 +36,11 @@ coordinates by the algorithm code of CTYPEia, e.g., `RA---TAN` and `DEC--TAN`, a
 has an algorithm code of Table 26 is the chain of Greisen et al. (2006, Sect. 3.4.2): the axis is linearly sampled in the variable of the first letter of the code, and
 the coordinate is converted from it, with the rest frequency or wavelength (RESTFRQ or RESTWAV), where CRVAL, CDELT, and the matrix are in the units of CUNIT, and the
 logarithmic axis, `-LOG`, is S_r exp(w/S_r). The axis of a grating, prism, or grism, `-GRI` for the vacuum wavelength and `-GRA` for the air wavelength, has the grism
-parameters PVi_m (Sect. 5 of Paper III, Table 6). An axis that has another non-linear algorithm, e.g., the table lookup `-TAB`, is not implemented yet, and is read as a
-linear axis, with a warning.
+parameters PVi_m (Sect. 5 of Paper III, Table 6). The coordinate of an axis of the table lookup, `-TAB` (Sect. 6 of Paper III), is looked up in the coordinate array of a binary
+table of another HDU of the file: PSi_0 is the EXTNAME of the table, PVi_1 and PVi_2 are its EXTVER and EXTLEVEL (default 1), PSi_1 is the column of the coordinate array,
+PSi_2 is the column of its indexing vector (default none), and PVi_3 is the axis of the array of the axis `i` (default 1). The HDUs of a file that is read with [`fits`](@ref)
+have it, and the other HDUs of a file are the keyword `tables`, which is an HDU or a collection of HDUs, so a `-TAB` axis that has no table is a warning that the WCS is
+not used. An axis that has another non-linear algorithm is not implemented yet, and is read as a linear axis, with a warning.
 
 The fields are the keywords:
 
@@ -126,8 +129,9 @@ end
 #  axis that has only one of them, or different codes, is linear, with a warning.
 function celestialaxes(keywords)
     types = splitctype.(keywords.ctype)
-    longitude = findall(t -> occursin(WCSLONGITUDE, t[1]) && !isempty(t[2]), types)
-    latitude = findall(t -> occursin(WCSLATITUDE, t[1]) && !isempty(t[2]), types)
+    #  (a longitude or a latitude that has the table lookup is the coordinate of the table, and not of a projection)
+    longitude = findall(t -> occursin(WCSLONGITUDE, t[1]) && !isempty(t[2]) && t[2] != "TAB", types)
+    latitude = findall(t -> occursin(WCSLATITUDE, t[1]) && !isempty(t[2]) && t[2] != "TAB", types)
     isempty(longitude) && isempty(latitude) && return nothing
     if length(longitude) != 1 || length(latitude) != 1 || types[longitude[1]][2] != types[latitude[1]][2]
         @warn "The CTYPEs $(join(repr.(filter(!isempty, keywords.ctype)), ", ")) are not one pair of a longitude axis and a latitude axis with the same algorithm code " *
@@ -176,15 +180,15 @@ const WCSPROJECTIONS = Dict{String, Function}(
 const WCSZENITHAL = ("AZP", "SZP", "TAN", "STG", "SIN", "ARC", "ZPN", "ZEA", "AIR", "XPH")
 const WCSCONIC = ("COP", "COE", "COD", "COO")
 
-WCS(hdu::HDU, version::Char = ' ') = WCS(getfield(hdu, :cards), version)
-function WCS(cards::Cards, version::Char = ' ')
+WCS(hdu::HDU, version::Char = ' '; tables = nothing) = WCS(getfield(hdu, :cards), version; tables)
+function WCS(cards::Cards, version::Char = ' '; tables = nothing)
     keywords = wcskeywords(cards, version)
-    forward, backward = transforms(keywords)
+    forward, backward = transforms(keywords, tables)
     WCS(values(keywords)..., forward, backward)
 end
 
 #  The transformation of the pixel coordinates to the world coordinates of the keywords, and its inverse
-function transforms(keywords)
+function transforms(keywords, tables = nothing)
     naxes = keywords.naxes
     naxes > 0 || throw(ArgumentError("The WCS of version $(repr(keywords.version)) has no axes."))
     celestial = celestialaxes(keywords)
@@ -197,6 +201,7 @@ function transforms(keywords)
         celestialaxis = (!isnothing(celestial) && i in celestial[1:2]) || (!isempty(splitctype(ctype)[2]) &&
             (occursin(WCSLONGITUDE, splitctype(ctype)[1]) || occursin(WCSLATITUDE, splitctype(ctype)[1])))
         coordinate, code = splitctype(ctype)
+        code == "TAB" && continue
         length(rstrip(ctype)) > 8 && @warn "CTYPE$i is $(repr(rstrip(ctype))), which has a convention of a distortion that is not implemented yet, so it is not used."
         if haskey(WCSSPECTRAL, coordinate) && !isempty(code)
             algorithm = spectralaxis(keywords, i, coordinate, code)
@@ -223,6 +228,10 @@ function transforms(keywords)
     end
     for (i, algorithm) in spectral
         forward = WC.onaxes(algorithm, (i,), (:x,)) ∘ forward
+    end
+    #  The axes of the table lookup have the reference value in their indexing values (Eq. 87), which is the offset
+    for (axes, algorithm) in tabalgorithms(keywords, tables)
+        forward = WC.onaxes(algorithm, axes, tabkeys(:ψ, length(axes))) ∘ forward
     end
     forward, WC.inverse(forward)
 end
@@ -294,6 +303,8 @@ function makewcs(cards::Cards, given = ())
             keywords = Logging.with_logger(Logging.NullLogger()) do
                 wcskeywords(cards, version)
             end
+            #  A WCS of a -TAB axis needs the table of another HDU, so it is made after all of the HDUs of a file are read (see `maketables!`)
+            !isempty(tabaxes(keywords)) && get(task_local_storage(), TABLATER, false) && continue
             forward, backward = transforms(keywords)
             push!(made, version => WCS(values(keywords)..., forward, backward))
         catch e
@@ -315,7 +326,7 @@ with the keyword `wcs` of [`HDU`](@ref), and its cards are made when the HDU is 
 The keywords are the fields of [`WCS`](@ref): `name`, `naxes`, `ctype`, `cunit`, `cname`, `crpix`, `crval`, `cdelt`, `crder`, `csyer`, `pc`, `cd`, `pv`, `ps`, `lonpole`,
 `latpole`, `radesys`, `equinox`, `restfrq`, `restwav`, `specsys`, `ssysobs`, `ssyssrc`, `velosys`, `zsource`, `velangl`, `obsgeo`, `mjdobs`, `dateobs`, `mjdavg`, and
 `dateavg`. The vectors have an element for each axis, and the number of axes, `naxes`, is the length of the longest one, if it is not given. `pv` and `ps` are dictionaries,
-or vectors of pairs, whose keys are the tuples of the axis and of the number of the parameter, e.g., `pv = [(2, 1) => 45.0]` for PV2_1. The deprecated `crota` is not a keyword.
+or vectors of pairs, whose keys are the tuples of the axis and of the number of the parameter, e.g., `pv = [(2, 1) => 45.0]` for PV2_1. The deprecated `crota` is not a keyword. The keyword `tables` is the HDU, or the collection of HDUs, that have the coordinate arrays of the axes of the table lookup (`-TAB`).
 
 ```julia
 WCS(ctype = ["RA---TAN", "DEC--TAN"], crpix = [256.0, 257.0], cdelt = [-0.003, 0.003], crval = [45.83, 63.57], lonpole = 180.0)
@@ -324,7 +335,8 @@ WCS(ctype = ["RA---TAN", "DEC--TAN"], crpix = [256.0, 257.0], cdelt = [-0.003, 0
 function WCS(; version::Char = ' ', naxes = nothing, name = "", ctype = nothing, cunit = nothing, cname = nothing, crpix = nothing, crval = nothing, cdelt = nothing,
     crder = nothing, csyer = nothing, pc = nothing, cd = nothing, pv = Pair{Tuple{Int, Int}, Float64}[], ps = Pair{Tuple{Int, Int}, String}[],
     lonpole = nothing, latpole = nothing, radesys = nothing, equinox = nothing, restfrq = nothing, restwav = nothing, specsys = nothing, ssysobs = "TOPOCENT",
-    ssyssrc = nothing, velosys = nothing, zsource = nothing, velangl = 90.0, obsgeo = nothing, mjdobs = nothing, dateobs = nothing, mjdavg = nothing, dateavg = nothing)
+    ssyssrc = nothing, velosys = nothing, zsource = nothing, velangl = 90.0, obsgeo = nothing, mjdobs = nothing, dateobs = nothing, mjdavg = nothing, dateavg = nothing,
+    tables = nothing)
     (version == ' ' || 'A' <= version <= 'Z') || throw(ArgumentError(
         "The version of a WCS is a blank, for the primary description, or a letter from A to Z, but it is $(repr(version)) (Sect. 8.2.1)."))
     vectors = (ctype = ctype, cunit = cunit, cname = cname, crpix = crpix, crval = crval, cdelt = cdelt, crder = crder, csyer = csyer)
@@ -360,7 +372,7 @@ function WCS(; version::Char = ' ', naxes = nothing, name = "", ctype = nothing,
         ssyssrc = optional(String, ssyssrc), velosys = optional(Float64, velosys), zsource = optional(Float64, zsource), velangl = Float64(velangl),
         obsgeo = isnothing(obsgeo) ? nothing : NTuple{3, Float64}(obsgeo), mjdobs = optional(Float64, mjdobs), dateobs = optional(String, dateobs),
         mjdavg = optional(Float64, mjdavg), dateavg = optional(String, dateavg))
-    forward, backward = transforms(keywords)
+    forward, backward = transforms(keywords, tables)
     WCS(values(keywords)..., forward, backward)
 end
 
