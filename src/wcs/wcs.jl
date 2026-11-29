@@ -162,6 +162,15 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::WCSForm = ImageFor
         "The version of a WCS is a blank, for the primary description, or a letter from A to Z, but it is $(repr(version)) (Sect. 8.2.1)."))
     #  The cards of the version, with their values
     found, values = versioncards(cards, version, form isa PixelListForm ? PixelListForm() : form)
+    #  The description of the image of a column that is a cross reference, WCSXna, which must not have the other keywords of its version (Paper I, Sect. 3.5)
+    if form isa BintableForm && any(wcs -> wcs.name == "WCSXREF", found)
+        k = findfirst(wcs -> wcs.name == "WCSXREF", found)
+        if length(found) == 1
+            return crossreference(cards, version, form, found[k], values[k])
+        end
+        @problem "WCSX$(form.column)$(version == ' ' ? "" : version) must not be combined with the other keywords of its version (Paper I, Sect. 3.5), which are used, and not the " *
+            "coordinate system that it refers to."
+    end
     #  The plate solution of the DSS is the primary description of a header that has no keywords of the linear transformation (Paper IV, Sect. 5.2)
     if form isa ImageForm && version == ' ' && !any(wcs -> wcs.name in ("CTYPE", "CRPIX", "CRVAL", "CDELT", "PC", "CD"), found)
         dss = dsskeywords(cards)

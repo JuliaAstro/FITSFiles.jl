@@ -96,6 +96,9 @@ function Base.parse(::BintableForm, key::AbstractString, index::Integer = 0)
     isnothing(m) || return WCSCard("WCSAXES", 0, 0, versioncode(m[2]), index, parse(Int, m[1]))
     m = match(r"^WCSN(\d{1,3})([A-Z]?)$", key)
     isnothing(m) || return WCSCard("WCSNAME", 0, 0, versioncode(m[2]), index, parse(Int, m[1]))
+    #  (the cross reference WCSXna is the description of the version, which is that of the target WCSTna, and the target is a label of its description, which is not a keyword of it)
+    m = match(r"^WCSX(\d{1,3})([A-Z]?)$", key)
+    isnothing(m) || return WCSCard("WCSXREF", 0, 0, versioncode(m[2]), index, parse(Int, m[1]))
     tableglobal(key, index)
 end
 
@@ -127,6 +130,29 @@ end
 function PixelListForm(columns::AbstractVector{<:Integer}, ctype::AbstractVector{<:AbstractString})
     axes = timeaxes((; ctype))
     isempty(columns) ? PixelListForm() : PixelListForm(Vector{Int}(columns), get(columns, isempty(axes) ? 1 : first(axes), first(columns)))
+end
+
+#  The keywords of the version of the image of a column that has the cross reference WCSXna, which are those of the coordinate system of the target WCSTma with the same value, as the
+#  keywords of the version and the column of the reference (Paper I, Sect. 3.5), or an error if the reference is not one that can be followed
+function crossreference(cards::Cards, version::Char, form::BintableForm, card::WCSCard, value)
+    a = version == ' ' ? "" : string(version)
+    label = "WCSX$(form.column)$a"
+    value isa AbstractString || throw(ArgumentError("$label must be a character string, but its value is $(repr(value))."))
+    targets = Tuple{Int, Char}[]
+    for (index, other) in enumerate(cards)
+        m = match(r"^WCST(\d{1,3})([A-Z]?)$", other.key)
+        isnothing(m) && continue
+        target = joinvalue(cards, index)
+        target isa AbstractString && strip(target) == strip(value) && push!(targets, (parse(Int, m[1]), versioncode(m[2])))
+    end
+    isempty(targets) && throw(ArgumentError("$label is $(repr(strip(value))), but no WCSTna has that value, which names the target coordinate system (Paper I, Sect. 3.5)."))
+    length(targets) > 1 && throw(ArgumentError("$label is $(repr(strip(value))), which more than one WCSTna has, but the target coordinate system must be one (Paper I, Sect. 3.5)."))
+    column, target = only(targets)
+    (column, target) == (form.column, version) && throw(ArgumentError("$label refers to itself (Paper I, Sect. 3.5)."))
+    found, _ = versioncards(cards, target, BintableForm(column))
+    any(wcs -> wcs.name == "WCSXREF", found) && throw(ArgumentError("$label refers to the coordinate system of the column $column, which is itself a cross reference (Paper I, Sect. 3.5)."))
+    keywords = wcskeywords(cards, target; form = BintableForm(column))
+    merge(keywords, (; version, columns = [form.column]))
 end
 
 #  The columns that a keyword of a pixel list refers to as axes: the column of an axis keyword, and the two of a matrix element (the parameter number of PV and PS is not a column)
