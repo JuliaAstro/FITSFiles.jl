@@ -182,9 +182,12 @@ pixel list are columns, so the axis is the column: `TCRVL3` is `CRVAL` of the ax
 too. The time keywords of a column are `TRPOSn` and `TRDIRn`, which override `TREFPOS` and `TREFDIR` of the header (Sect. 9.2.3 and 9.2.4) in the `time` of its WCS, and the zero point and the period of a phase
 axis, `iCZPHn` and `iCPERn` (`iCZPna` and `iCPRna` of an alternative description) for the image of a column, and `TCZPHn` and `TCPERn` (`TCZPna` and `TCPRna`) for the pixel list, which are in its
 `phase`. The column of a pixel list that `TRPOSn` and `TRDIRn` refer to is that of its first time axis, or of its first axis if it has none. The global keywords of the time, `TIMEOFFS`,
-`TIMEDEL`, and `TIMEPIXR` among them, are those of a table, so they are not a warning, and a pixel list may have more than one time axis, since each column has a time frame. The cross
-references of the columns (`WCSTna` and `WCSXna`), the parameter arrays (`iVn_Xa`), and the keywords that are the columns of a table that have a different value in each row (the Green Bank
-convention) are not read yet.
+`TIMEDEL`, and `TIMEPIXR` among them, are those of a table, so they are not a warning, and a pixel list may have more than one time axis, since each column has a time frame. The image of a column may refer to the coordinate
+system of the image of another column (Paper I, Sect. 3.5): `WCSTna` of the target has a value that `WCSXna` of the reference has, and the WCS of the version and the column of the
+reference has the keywords of the target, so `hdu.wcs.noise.A` of `WCSX4A = 'XREF2'` is the WCS of the target `WCST2B = 'XREF2'` of column 2 with the version `'A'` and the column 4, and the cards
+stay as they are. The reference must not have other keywords of its version, and a target that is itself a reference, a value that no target has, or more than one has, is a warning,
+and the WCS is not used. A WCS that is given to the column replaces the reference, and its cards, which have no `WCSXna`, are written. The parameter arrays (`iVn_Xa`), and the keywords that
+are the columns of a table that have a different value in each row (the Green Bank convention) are not read yet.
 
 `hdu.wcs` of a table has the WCSs of the pixel list as `hdu.wcs.default` and `hdu.wcs.A`, as for an image, whose axes are the columns of the coordinates in order of the column number,
 so `hdu.wcs.default.columns` gives them, and a WCS is called with the vector of the values of those columns. The image of a column of a binary table is the `NamedTuple` of its versions,

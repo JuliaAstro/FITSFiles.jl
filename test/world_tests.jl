@@ -1036,6 +1036,43 @@
         @test fits(io)[2].wcs.spec.default([2.5]) ≈ [4017.5]
     end
 
+    @testset "cross references of table columns" begin
+        #  an image in one column may refer to the coordinate system of an image in another column of the same row (Paper I, Sect. 3.5): WCSTna is the target, WCSXna the reference, and the
+        #  coordinate system is the one that the other column has, as the version and the column of the reference
+        data = (id = Int32[1, 2], spec = [ones(Float32, 4), ones(Float32, 4)], sky = [ones(Float32, 4), ones(Float32, 4)], noise = [ones(Float32, 4), ones(Float32, 4)])
+        target = Card{<:Any}[Card("1CTYP2", "FREQ"), Card("1CRPX2", 1.0), Card("1CRVL2", 1.0e9), Card("1CDLT2", 1.0e6), Card("1CUNI2", "Hz"), Card("1CTY2B", "WAVE"), Card("1CRV2B", 0.3),
+            Card("1CDE2B", 1.0e-3), Card("WCST2", "XREF1"), Card("WCST2B", "XREF2"), Card("WCSX3", "XREF1"), Card("WCSX4A", "XREF2")]
+        reread(hdu) = (io = IOBuffer(); write(io, [HDU(Primary), hdu]); seekstart(io); fits(io)[2])
+        table = HDU(Bintable, data, target)
+        @test keys(table.wcs) == (:spec, :sky, :noise) && keys(table.wcs.spec) == (:default, :B) && keys(table.wcs.sky) == (:default,) && keys(table.wcs.noise) == (:A,)
+        spec, sky, noise = table.wcs.spec.default, table.wcs.sky.default, table.wcs.noise.A
+        #  (the WCS of the reference has the version and the column of the reference, and the keywords and transformation of the target)
+        @test sky.ctype == ["FREQ"] && sky.cunit == ["Hz"] && sky.columns == [3] && sky.version == ' ' && sky([2.0]) == spec([2.0]) && sky([2.0]) ≈ [1.001e9]
+        @test noise.ctype == ["WAVE"] && noise.version == 'A' && noise.columns == [4] && noise([2.0]) == table.wcs.spec.B([2.0]) && table.wcs.spec.B.columns == [2]
+        #  the target keeps its label, and the cards are written as they are read, with the reference and not the keywords of the target
+        got = reread(table)
+        @test getfield(got, :cards) == getfield(table, :cards) && keys(got.wcs.sky) == (:default,) && got.wcs.sky.default([2.0]) == sky([2.0])
+        @test !haskey(getfield(got, :cards), "1CTYP3") && getfield(got, :cards)["WCSX3"] == "XREF1"
+        #  a WCS that is given to the column of a reference replaces it, and has its own cards, so the reference is not written, and the target keeps its label
+        own = reread(HDU(Bintable, data, target; wcs = (; sky = WCS(; ctype = ["TIME"], crpix = [1.0], columns = [3]))))
+        @test getfield(own, :cards)["1CTYP3"] == "TIME" && !haskey(getfield(own, :cards), "WCSX3") && getfield(own, :cards)["WCST2"] == "XREF1" && own.wcs.sky.default.ctype == ["TIME"]
+        #  the target that is changed has the label too
+        changed = reread(HDU(Bintable, data, target; wcs = (; spec = WCS(; ctype = ["VELO"], crpix = [1.0], columns = [2]))))
+        @test getfield(changed, :cards)["1CTYP2"] == "VELO" && getfield(changed, :cards)["WCST2"] == "XREF1" && getfield(changed, :cards)["WCST2B"] == "XREF2"
+
+        #  the references that cannot be followed are warnings, and the WCS is not used
+        problem(cards...) = HDU(Bintable, data, Card{<:Any}[target[1:5]..., cards...])
+        @test_logs (:warn, r"The WCS of version ' ' of the column sky cannot be made: WCSX3 is \"NOPE\", but no WCSTna has that value, which names the target coordinate system \(Paper I, Sect\. 3\.5\)") problem(Card("WCST2", "XREF1"), Card("WCSX3", "NOPE"))
+        @test_logs (:warn, r"WCSX3 is \"X\", which more than one WCSTna has, but the target coordinate system must be one") problem(Card("WCST2", "X"), Card("WCST4", "X"), Card("WCSX3", "X"))
+        @test_logs (:warn, r"WCSX3 refers to itself \(Paper I, Sect\. 3\.5\)") problem(Card("WCST3", "X"), Card("WCSX3", "X"))
+        @test_logs (:warn, r"WCSX3 refers to the coordinate system of the column 4, which is itself a cross reference") problem(Card("WCST4", "X"), Card("WCSX4", "Y"), Card("WCST2", "Y"), Card("WCSX3", "X"))
+        @test_logs (:warn, r"WCSX3 must be a character string, but its value is 5") problem(Card("WCST2", "X"), Card("WCSX3", 5))
+        #  (a reference that has other keywords of its version is read as they are, with a warning)
+        @test_logs (:warn, r"WCSX3 must not be combined with the other keywords of its version \(Paper I, Sect\. 3\.5\), which are used") FITSFiles.wcskeywords(Card{<:Any}[Card("1CTYP3", "TIME"), Card("WCST2", "X"),
+            Card("WCSX3", "X")], ' '; form = FITSFiles.BintableForm(3))
+        @test FITSFiles.parse(FITSFiles.BintableForm(), "WCSX12B").column == 12 && isnothing(parse(FITSFiles.BintableForm(), "WCST12B")) && isnothing(parse(FITSFiles.PixelListForm(), "WCSX3"))
+    end
+
     @testset "time keywords of tables" begin
         #  a column has its own reference position and direction (TRPOSn and TRDIRn, Sects. 9.2.3 and 9.2.4), which override those of the header, and the zero point and the period of
         #  a phase axis (iCZPHn and iCPERn, and iCZPna and iCPRna of an alternative description), and the keywords of a table, TIMEOFFS, TIMEDEL, and TIMEPIXR, are allowed
