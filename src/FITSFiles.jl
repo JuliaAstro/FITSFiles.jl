@@ -21,6 +21,8 @@ export wcsversions, wcscards, linearmatrix, timeaxes, timereference, WCS, invers
 
 using LinearAlgebra: I, det
 using Logging: Logging
+using Polynomials: Polynomials
+using SpecialPolynomials: SpecialPolynomials
 using WorldCoordinates: WorldCoordinates, inverse
 using Mmap: Mmap
 using Printf, Unitful, UnitfulAngles, UnitfulAstro, UnitfulAtomic
@@ -54,10 +56,11 @@ include("util/scale.jl")
 include("util/checksum.jl")
 include("wcs/wcs.jl")
 include("wcs/world.jl")
+include("wcs/spatial.jl")
 include("wcs/spectral.jl")
-include("wcs/tab.jl")
+include("wcs/tabular.jl")
 include("wcs/distortion.jl")
-include("wcs/time.jl")
+include("wcs/temporal.jl")
 include("hdu/primary.jl")
 include("hdu/conform.jl")
 include("hdu/image.jl")

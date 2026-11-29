@@ -738,7 +738,106 @@
         @test_throws ArgumentError("The keys of the phase keywords of a WCS are (:zero, i) for CZPHSia and (:period, i) for CPERIia, but a key is (:start, 1).") WCS(; ctype = ["PHASE"], phase = [(:start, 1) => 1.0])
     end
 
+    @testset "TNX and ZPX" begin
+        #  the string of the WAT cards of an axis is joined from the cards without anything between them, so a number or a name is divided between them
+        chunks(text; width = 61) = [text[i:min(i + width - 1, end)] for i in 1:width:length(text)]
+        wat(axis, text; width = 61) = [(axis, k) => chunk for (k, chunk) in enumerate(chunks(text; width))]
+        cd = [-7e-5 1e-6; 2e-6 7e-5]
+        limits = "-0.3 0.3 -0.2 0.2"
+        polynomial(type, kind; xterms = 2) = "$type. 3. 3. $xterms. $limits " * kind
+        #  the surfaces are evaluated by the recurrence relations of the registry: x₀ = 1, x₁ = x, and (Chebyshev) x_{k+1} = 2 x x_k - x_{k-1} or (Legendre) (k + 1) x_{k+1} = (2k + 1) x x_k - k x_{k-1}
+        function basis(type, x, count)
+            values = [1.0, x]
+            for k in 1:count - 2
+                push!(values, type == 1 ? 2x * values[k + 1] - values[k] : ((2k + 1) * x * values[k + 1] - k * values[k]) / (k + 1))
+            end
+            values[1:count]
+        end
+        function surface(type, coefficients, ξ, η; order = 3)
+            m = 0
+            total = 0.0
+            for n in 0:order - 1, i in 0:order - 1
+                i + n <= order - 1 || continue
+                m += 1
+                x, y = type == 3 ? (ξ, η) : ((2ξ - (0.3 + -0.3)) / (0.3 - -0.3), (2η - (0.2 + -0.2)) / (0.2 - -0.2))
+                total += coefficients[m] * (type == 3 ? ξ^i * η^n : basis(type, x, order)[i + 1] * basis(type, y, order)[n + 1])
+            end
+            total
+        end
+        clng, clat = [1e-4, 2e-3, -1e-3, 5e-4, 3e-3, -2e-3], [-2e-4, 1e-3, 4e-3, -3e-3, 2e-3, 1e-3]
+        plain = WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [0.0, 0.0], crval = [310.0, 20.0])
+        for (lngtype, lattype) in ((3, 3), (2, 1), (1, 2))
+            numbers(c) = join(c, " ")
+            w = WCS(; ctype = ["RA---TNX", "DEC--TNX"], crpix = [100.0, 100.0], crval = [310.0, 20.0], cd,
+                wat = [wat(0, "system=image"); wat(1, "wtype=tnx axtype=ra lngcor = \"" * polynomial(lngtype, numbers(clng)) * "\""); wat(2, "wtype=tnx axtype=dec latcor = \"" * polynomial(lattype, numbers(clat)) * "\"")])
+            for p in ([120.0, 80.0], [100.0, 100.0], [60.0, 130.0])
+                ξ, η = cd * (p .- 100.0)
+                @test w(p) ≈ plain([ξ + surface(lngtype, clng, ξ, η), η + surface(lattype, clat, ξ, η)]) atol = 1e-9
+                @test inverse(w)(w(p)) ≈ p atol = 1e-4
+            end
+        end
+
+        #  the cross terms are none (the terms that have one power of zero), all of them, or half of them, in the order that has m as the faster index
+        @test FITSFiles.watterms(3, 3, 2) == [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (0, 2)] && length(FITSFiles.watterms(3, 3, 1)) == 9 && FITSFiles.watterms(3, 2, 0) == [(0, 0), (1, 0), (2, 0), (0, 1)]
+        @test length(FITSFiles.watterms(4, 4, 2)) == 10 && length(FITSFiles.watterms(4, 4, 0)) == 7
+        #  (the polynomials are expanded in the monomials)
+        @test FITSFiles.orthogonalmonomials(1, 4) == [[1.0], [0.0, 1.0], [-1.0, 0.0, 2.0], [0.0, -3.0, 0.0, 4.0]]
+        @test FITSFiles.orthogonalmonomials(2, 4) ≈ [[1.0], [0.0, 1.0], [-0.5, 0.0, 1.5], [0.0, -1.5, 0.0, 2.5]]
+
+        #  the ZPX projection is the zenithal polynomial of the coefficients projp0 to projp5, which are the parameters PVi_m (Paper II), and a name is divided between the cards
+        projp = "projp0=0. projp1=1. projp2=0. projp3=337.74 projp4=0. projp5=632052."
+        zlat = "wtype=zpx axtype=dec " * projp * " latcor = \"" * polynomial(3, join(clat, " ")) * "\""
+        zlng = "wtype=zpx axtype=ra " * projp * " lngcor = \"" * polynomial(3, join(clng, " ")) * "\""
+        @test join(last.(wat(2, zlat; width = 68))) == zlat && any(i -> zlat[i] != ' ' && zlat[i + 1] != ' ', 68:68:length(zlat) - 1)
+        zpx = WCS(; ctype = ["RA---ZPX", "DEC--ZPX"], crpix = [100.0, 100.0], crval = [320.0, 36.0], cd = [-5e-5 1e-7; 2e-7 5e-5], wat = [wat(1, zlng; width = 68); wat(2, zlat; width = 68)])
+        zpn = WCS(; ctype = ["RA---ZPN", "DEC--ZPN"], crpix = [0.0, 0.0], crval = [320.0, 36.0], pv = [(2, 0) => 0.0, (2, 1) => 1.0, (2, 2) => 0.0, (2, 3) => 337.74, (2, 4) => 0.0, (2, 5) => 632052.0])
+        for p in ([120.0, 80.0], [60.0, 130.0])
+            ξ, η = [-5e-5 1e-7; 2e-7 5e-5] * (p .- 100.0)
+            @test zpx(p) ≈ zpn([ξ + surface(3, clng, ξ, η), η + surface(3, clat, ξ, η)]) atol = 1e-9
+            @test inverse(zpx)(zpx(p)) ≈ p atol = 1e-4
+        end
+
+        #  the cards are read as they are, and written with them; the lines of the string are not stripped
+        wats = [wat(1, "wtype=tnx axtype=ra lngcor = \"" * polynomial(2, join(clng, " ")) * "\""); wat(2, "wtype=tnx axtype=dec latcor = \"" * polynomial(2, join(clat, " ")) * "\"")]
+        header = [cards("CTYPE1" => "RA---TNX", "CTYPE2" => "DEC--TNX", "CRPIX1" => 100.0, "CRPIX2" => 100.0, "CRVAL1" => 310.0, "CRVAL2" => 20.0, "CD1_1" => -7e-5, "CD1_2" => 1e-6, "CD2_1" => 2e-6,
+            "CD2_2" => 7e-5, "WAT0_001" => "system=image"); [Card("WAT$(axis)_$(lpad(k, 3, '0'))", chunk) for ((axis, k), chunk) in wats]]
+        hdu = HDU(Image, ones(Float32, 4, 4), header)
+        @test hdu.wcs.default.wat == Dict(Dict(wats)..., (0, 1) => "system=image")
+        tnx = WCS(; ctype = ["RA---TNX", "DEC--TNX"], crpix = [100.0, 100.0], crval = [310.0, 20.0], cd, wat = wats)
+        @test hdu.wcs.default([120.0, 80.0]) ≈ tnx([120.0, 80.0])
+        io = IOBuffer()
+        write(io, [HDU(Primary), hdu])
+        seekstart(io)
+        @test getfield(fits(io)[2], :cards) == getfield(hdu, :cards)
+        @test [card.key for card in FITSFiles.wcscards(tnx) if startswith(card.key, "WAT")] == ["WAT$(axis)_$(lpad(k, 3, '0'))" for ((axis, k), _) in sort(wats)]
+        #  a WCS that is given to an HDU replaces the cards of the string
+        replaced = HDU(Image, ones(Float32, 4, 4), header; wcs = WCS(; ctype = ["RA---TNX", "DEC--TNX"], crpix = [100.0, 100.0], crval = [310.0, 20.0], cd, wat = [(1, 1) => "wtype=tnx lngcor = \"3. 2. 2. 0. -1 1 -1 1 0 1e-3 2e-3\""]))
+        io = IOBuffer()
+        write(io, [HDU(Primary), replaced])
+        seekstart(io)
+        @test fits(io)[2].wcs.default.wat == Dict((1, 1) => "wtype=tnx lngcor = \"3. 2. 2. 0. -1 1 -1 1 0 1e-3 2e-3\"")
+
+        #  an axis that has no surface is not corrected, and a header that has no string is a tangent plane or a zenithal polynomial
+        no = WCS(; ctype = ["RA---TNX", "DEC--TNX"], crpix = [100.0, 100.0], crval = [310.0, 20.0], cd)
+        @test no([120.0, 80.0]) ≈ plain(cd * ([120.0, 80.0] .- 100.0)) atol = 1e-9
+        onlylat = WCS(; ctype = ["RA---TNX", "DEC--TNX"], crpix = [100.0, 100.0], crval = [310.0, 20.0], cd, wat = wat(2, "latcor = \"3. 2. 2. 0. -1 1 -1 1 0.0 0.0 1e-3\""))
+        ξ, η = cd * ([120.0, 80.0] .- 100.0)
+        @test onlylat([120.0, 80.0]) ≈ plain([ξ, η + 1e-3 * η]) atol = 1e-9
+
+        #  the strings, the surfaces, and the projection coefficients that are not valid are errors
+        tnxwat(text) = WCS(; ctype = ["RA---TNX", "DEC--TNX"], cd, wat = wat(1, text))
+        @test_throws ArgumentError("The lngcor of WAT1 has 3 numbers, but a surface has at least the type, the orders, the cross terms, and the limits.") tnxwat("lngcor = \"3. 2. 2\"")
+        @test_throws ArgumentError("The lngcor of WAT1 has the type, orders, and cross terms 3.5, 2.0, 2.0, 0.0, which must be integers.") tnxwat("lngcor = \"3.5 2. 2. 0. -1 1 -1 1 0 1 1\"")
+        @test_throws ArgumentError("The lngcor of WAT1 has the type 4, the orders 2 and 2, and the cross terms 0, but the type is 1, 2, or 3, the orders are 1 or more, and the cross terms are 0, 1, or 2.") tnxwat(
+            "lngcor = \"4. 2. 2. 0. -1 1 -1 1 0 1 1\"")
+        @test_throws ArgumentError("The lngcor of WAT1 has 2 coefficients, but its orders 2 and 2 and cross terms 0 have 3.") tnxwat("lngcor = \"3. 2. 2. 0. -1 1 -1 1 0 1\"")
+        @test_throws ArgumentError("The lngcor of WAT1 has the same minimum and maximum limit, which normalize the variables.") tnxwat("lngcor = \"2. 2. 2. 0. 1 1 -1 1 0 1 1\"")
+        @test_throws ArgumentError("projp3 of WAT2 is \"x\", which must be a number.") WCS(; ctype = ["RA---ZPX", "DEC--ZPX"], cd, wat = wat(2, "projp3=x"))
+        @test_logs (:warn, r"WAT1_001 must be a character string \(WAT convention\), but its value is 5\. It is not used\.") WCS(cards("CTYPE1" => "RA---TNX", "CTYPE2" => "DEC--TNX", "WAT1_001" => 5, "CD1_1" => 1.0, "CD2_2" => 1.0))
+    end
+
     @testset "errors and warnings" begin
+
 
 
 
