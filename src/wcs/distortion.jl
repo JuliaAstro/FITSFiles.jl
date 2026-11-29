@@ -140,3 +140,99 @@ function distortionfunction(keywords, kind::Symbol, j::Integer, distortion, tabl
     all(!iszero, cdelt) || throw(ArgumentError("The distortion array of $name has CDELT of 0, which must not be (Paper IV, Sect. 3.4)."))
     WC.GridDistortion(crpix, cdelt, crval, C), axes
 end
+
+
+####    The WAT convention of the TNX and ZPX projections (NOAO/IRAF; the FITS registry, "TNX World Coordinate System" and "ZPX World Coordinate System")
+
+#  The algorithm codes TNX and ZPX are the tangent plane, TAN, and the zenithal polynomial, ZPN, projections of the intermediate world coordinates (ξ, η), in degrees, that a
+#  polynomial surface corrects first: ξ' = ξ + lngcor(ξ, η) and η' = η + latcor(ξ, η). The surfaces, and the coefficients projp0 to projp5 of ZPN (the parameters PVi_m of Paper II), are
+#  in the string that the cards WATi_nnn of the axis i have, which are joined in the order of nnn without anything between them, since a number or a name may be divided between the
+#  cards. The string is `name = value` pairs, and the value of a surface is a list in double quotes of the numbers: the type (1 is Chebyshev, 2 is Legendre, and 3 is a simple
+#  polynomial), the orders in ξ and η, the cross terms (0 is none, 1 is all, and 2 is half), the limits ξmin, ξmax, ηmin, and ηmax, and the coefficients C_mn, with m the faster
+#  index.
+
+#  The WATi_nnn card of a key, as the axis and the number, or `nothing`
+function watkey(key::AbstractString)
+    m = match(WCSWATPATTERN, key)
+    isnothing(m) ? nothing : (parse(Int, m[1]), parse(Int, m[2]))
+end
+
+#  The `name = value` pairs of the string of the axis, which are the cards of the axis joined, and the name is lower case
+function watpairs(wat::AbstractDict, axis::Integer)
+    text = join(wat[key] for key in sort!(collect(filter(key -> key[1] == axis, keys(wat)))))
+    Dict{String, String}(lowercase(m[1]) => something(m[2], m[3]) for m in eachmatch(r"(\w+)\s*=\s*(?:\"([^\"]*)\"|(\S+))", text))
+end
+
+#  The coefficients of the monomials x^0, x^1, ... of the first `n` Chebyshev (1) or Legendre (2) polynomials, which SpecialPolynomials has
+function orthogonalmonomials(kind::Integer, n::Integer)
+    family = kind == 1 ? SpecialPolynomials.ChebyshevT : SpecialPolynomials.Legendre
+    [Polynomials.coeffs(convert(Polynomials.Polynomial, Polynomials.basis(family, k))) for k in 0:n - 1]
+end
+
+#  The powers (m, n) of the terms of a surface of the orders, in the order of its coefficients, which have m as the faster index (the cross terms 0 are the terms of one power
+#  that is zero, 1 are all of them, and 2 are those of the sum of the powers less than the larger order)
+function watterms(xorder::Integer, yorder::Integer, xterms::Integer)
+    limit = max(xorder, yorder) - 1
+    [(m, n) for n in 0:yorder - 1 for m in 0:xorder - 1 if xterms == 1 || (xterms == 0 && (m == 0 || n == 0)) || (xterms == 2 && m + n <= limit)]
+end
+
+#  The correction of the axis, which is the surface of the name `lngcor` or `latcor` of the string, as a polynomial distortion of (ξ, η), or `nothing` if the string has none: the
+#  simple polynomial has the monomials of ξ and η, and the Chebyshev and Legendre polynomials have those of ξ and η that the limits normalize to (-1, 1) (the auxiliary
+#  variables), whose polynomials are expanded
+function watsurface(pairs::AbstractDict, name::AbstractString, axis::Integer)
+    haskey(pairs, name) || return nothing
+    numbers = [parse(Float64, replace(m.match, r"[dD]" => "E")) for m in eachmatch(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][-+]?\d+)?", pairs[name])]
+    length(numbers) >= 8 || throw(ArgumentError("The $name of WAT$axis has $(length(numbers)) numbers, but a surface has at least the type, the orders, the cross terms, and the limits."))
+    integers = numbers[1:4]
+    all(isinteger, integers) || throw(ArgumentError("The $name of WAT$axis has the type, orders, and cross terms $(join(integers, ", ")), which must be integers."))
+    kind, xorder, yorder, xterms = Int.(integers)
+    (kind in 1:3 && xterms in 0:2 && xorder >= 1 && yorder >= 1) || throw(ArgumentError("The $name of WAT$axis has the type $kind, the orders $xorder and $yorder, " *
+        "and the cross terms $xterms, but the type is 1, 2, or 3, the orders are 1 or more, and the cross terms are 0, 1, or 2."))
+    ξmin, ξmax, ηmin, ηmax = numbers[5:8]
+    coefficients = numbers[9:end]
+    terms = watterms(xorder, yorder, xterms)
+    length(terms) == length(coefficients) || throw(ArgumentError("The $name of WAT$axis has $(length(coefficients)) coefficients, but its orders $xorder and $yorder " *
+        "and cross terms $xterms have $(length(terms))."))
+    if kind == 3
+        return WC.PolynomialDistortion((0.0, 0.0), (1.0, 1.0), coefficients, Float64[k == 1 ? m : n for (m, n) in terms, k in 1:2])
+    end
+    (ξmax != ξmin && ηmax != ηmin) || throw(ArgumentError("The $name of WAT$axis has the same minimum and maximum limit, which normalize the variables."))
+    monomials = orthogonalmonomials(kind, max(xorder, yorder))
+    accumulated = Dict{Tuple{Int, Int}, Float64}()
+    for ((m, n), coefficient) in zip(terms, coefficients), i in 0:m, j in 0:n
+        value = coefficient * monomials[m + 1][i + 1] * monomials[n + 1][j + 1]
+        iszero(value) || (accumulated[(i, j)] = get(accumulated, (i, j), 0.0) + value)
+    end
+    powers = sort!(collect(keys(accumulated)))
+    x0, dx, y0, dy = (ξmax + ξmin) / 2, (ξmax - ξmin) / 2, (ηmax + ηmin) / 2, (ηmax - ηmin) / 2
+    WC.PolynomialDistortion((0.0, 0.0), (1.0, 1.0), (-x0 / dx, -y0 / dy), (1.0, 1.0), [1 / dx 0.0; 0.0 1 / dy], ones(2, 2),
+        Float64[accumulated[power] for power in powers], zeros(length(powers), 2), Float64[power[k] for power in powers, k in 1:2])
+end
+
+#  The distortion of the TNX and ZPX axes: the surfaces of the longitude and latitude axes, which both are functions of (ξ, η), or `nothing` if they have none
+function watdistortion(keywords, longitude::Integer, latitude::Integer)
+    lng = watsurface(watpairs(keywords.wat, longitude), "lngcor", longitude)
+    lat = watsurface(watpairs(keywords.wat, latitude), "latcor", latitude)
+    isnothing(lng) && isnothing(lat) && return nothing
+    none = WC.PolynomialDistortion((0.0, 0.0), (1.0, 1.0), Float64[], zeros(0, 2))
+    n = keywords.naxes
+    WC.Distortions(ntuple(j -> j == longitude ? something(lng, none) : j == latitude ? something(lat, none) : nothing, n),
+        ntuple(j -> j in (longitude, latitude) ? (longitude, latitude) : nothing, n))
+end
+
+#  The keywords and the code of the projection of the celestial axes of the code: the TPV code is the tangent plane whose parameters PVi_m are the coefficients of the distortion,
+#  TNX is the tangent plane, and ZPX is the zenithal polynomial whose parameters are projp0 to projp5 of the string of the axes, which the latitude axis has first
+function celestialprojection(keywords, longitude::Integer, latitude::Integer, code::AbstractString)
+    code == "TPV" && return merge(keywords, (; pv = Dict{Tuple{Int, Int}, Float64}())), "TAN"
+    code == "TNX" && return keywords, "TAN"
+    code == "ZPX" || return keywords, code
+    pairs = merge(watpairs(keywords.wat, longitude), watpairs(keywords.wat, latitude))
+    pv = Dict{Tuple{Int, Int}, Float64}(k => v for (k, v) in keywords.pv if k[1] != latitude)
+    for m in 0:5
+        haskey(pairs, "projp$m") || continue
+        value = tryparse(Float64, replace(pairs["projp$m"], r"[dD]" => "E"))
+        isnothing(value) && throw(ArgumentError("projp$m of WAT$latitude is $(repr(pairs["projp$m"])), which must be a number."))
+        pv[(latitude, m)] = value
+    end
+    merge(keywords, (; pv)), "ZPN"
+end

@@ -21,6 +21,8 @@ const WCSDISTORTION = NamedTuple{(:code, :error, :parameters), Tuple{String, Uni
 const WCSDISTORTIONPATTERN = r"^(CPDIS|CQDIS|CPERR|CQERR|DP|DQ)([1-9]\d?)([A-Z]?)$"
 #  The keywords of the SIP convention of a distortion (Shupe et al. 2005): A_ORDER, A_p_q, B_ORDER, B_p_q, AP_ORDER, AP_p_q, BP_ORDER, and BP_p_q, which have no version code
 const WCSSIPPATTERN = r"^(A|B|AP|BP)_(ORDER|\d+_\d+)$"
+#  The cards of the WAT convention of the TNX and ZPX projections (NOAO/IRAF): WATi_nnn, which have the axis i (from 0) and the number nnn of the card of a string, and no version code
+const WCSWATPATTERN = r"^WAT(\d)_(\d{3})$"
 #  CROTAi has no version code. It is deprecated (Sect. 8.2).
 const WCSROTATIONPATTERN = r"^CROTA([1-9]\d?)$"
 
@@ -291,6 +293,14 @@ function wcskeywords(cards::Cards, version::Char = ' ')
             sip[card.key] = Float64(value)
         end
     end
+    #  (and the cards of the WAT convention, whose strings are not stripped, since the cards of a string join without anything between them)
+    wat = Dict{Tuple{Int, Int}, String}()
+    for (k, card) in enumerate(cards)
+        key = watkey(card.key)
+        isnothing(key) && continue
+        value = joinvalue(cards, k)
+        value isa AbstractString ? (wat[key] = String(value)) : @problem "$(card.key) must be a character string (WAT convention), but its value is $(repr(value)). It is not used."
+    end
     #  (and the global time keywords of Sect. 9)
     time = readtime(cards, message -> @problem message)
     dateobs = unversioned("DATE-OBS", String, nothing)
@@ -298,7 +308,7 @@ function wcskeywords(cards::Cards, version::Char = ' ')
     #  The MJD-OBS is that of DATE-OBS if it is not given (Sect. 8.3)
     isnothing(mjdobs) && !isnothing(dateobs) && (mjdobs = datetomjd(dateobs))
 
-    (; version, name, naxes, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, sip, distortions, lonpole, latpole, radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, dverr, obsgeo, mjdobs, dateobs,
+    (; version, name, naxes, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, sip, wat, distortions, lonpole, latpole, radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, dverr, obsgeo, mjdobs, dateobs,
         mjdavg = unversioned("MJD-AVG", Float64, nothing), dateavg = unversioned("DATE-AVG", String, nothing), time, phase)
 end
 
