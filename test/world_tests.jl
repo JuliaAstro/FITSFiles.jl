@@ -682,7 +682,64 @@
             "CQERR1" => -1.0, "CPERR1" => 0.5, "DQ2" => "NAXES: 2"))
     end
 
+    @testset "time" begin
+        #  the cube of Example 1 of Paper VII (Table 6), whose third axis is the time in UTC, and the alternative description of it in TT
+        keywords = ["TIMESYS" => "UTC", "TREFPOS" => "TOPOCENT", "MJDREF" => 54746.0, "OBSGEO-B" => -24.6157, "OBSGEO-L" => -70.3976, "OBSGEO-H" => 2530.0, "XPOSURE" => 1.0011,
+            "CTYPE1" => "DEC--ZPN", "CTYPE2" => "RA---ZPN", "CRPIX1" => -448.2, "CRPIX2" => 2956.6, "CRVAL1" => 14.8289418840003, "CRVAL2" => 2.01824372640628, "CDELT1" => -9.48575432499806e-5,
+            "CDELT2" => 9.48683176211164e-5, "PV1_1" => 1.0, "PV1_3" => 42.0, "CTYPE3" => "UTC", "CUNIT3" => "s", "CRPIX3" => 1.0, "CRVAL3" => 2375.341, "CDELT3" => 13.3629, "CSYER3" => 0.01,
+            "CRDER3" => 0.0819, "CTYPE3A" => "TT", "CUNIT3A" => "s", "CRPIX3A" => 1.0, "CRVAL3A" => 2440.525, "CDELT3A" => 13.3629]
+        header = cards(keywords...)
+        w = WCS(header)
+        @test w.time == Dict("TIMESYS" => "UTC", "TREFPOS" => "TOPOCENT", "MJDREF" => 54746.0, "OBSGEO-B" => -24.6157, "OBSGEO-L" => -70.3976, "OBSGEO-H" => 2530.0, "XPOSURE" => 1.0011)
+        @test timeaxes(w) == [3] && timeaxes(WCS(header, 'A')) == [3] && timereference(w) == (54746, 0.0)
+        #  (the time axis is linear: the elapsed time since the reference time, which is the reference value at the reference pixel)
+        @test w([1.0, 1.0, 1.0])[3] == 2375.341 && w([1.0, 1.0, 12.0])[3] ≈ 2375.341 + 11 * 13.3629 && WCS(header, 'A')([1.0, 1.0, 3.0])[3] ≈ 2440.525 + 2 * 13.3629
+
+        #  the time keywords have the precedence of Sect. 9.2.2: MJDREF, JDREF, DATEREF, the single value, and the integer and fractional parts, and 0.0
+        reference(pairs...) = timereference(WCS(; ctype = ["TIME"], time = pairs))
+        @test reference() == (0, 0.0) && reference("MJDREF" => 54746.25) == (54746, 0.25) && reference("MJDREFI" => 54746, "MJDREFF" => 0.25) == (54746, 0.25)
+        @test reference("MJDREF" => 1.5, "MJDREFI" => 54746, "MJDREFF" => 0.25) == (1, 0.5) && reference("MJDREFI" => 54746) == (54746, 0.0) && reference("MJDREFF" => 0.5) == (0, 0.5)
+        @test reference("JDREF" => 2454746.75)[1] == 54746 && reference("JDREF" => 2454746.75)[2] ≈ 0.25 && reference("JDREFI" => 2454746, "JDREFF" => 0.75)[2] ≈ 0.25
+        @test reference("JDREF" => 2454746.75, "MJDREF" => 3.0, "DATEREF" => "2010-01-01") == (3, 0.0) && reference("JDREF" => 2400001.5, "DATEREF" => "2010-01-01") == (1, 0.0)
+        @test reference("DATEREF" => "2012-04-30T12:00:00") == (56047, 0.5) && reference("DATEREF" => "not a date") == (0, 0.0)
+
+        #  the keywords are written with the cards, in the order of the standard, and the phase axis has its zero point and period
+        generated = FITSFiles.wcscards(WCS(; ctype = ["PHASE", "UTC"], cunit = ["deg", "s"], time = ["TIMESYS" => "TT", "TIMEUNIT" => "d", "MJDREFI" => 55197, "MJDREFF" => 0.5, "TREFPOS" => "BARYCENTER", "TSTART" => 1.5],
+            phase = [(:period, 1) => 0.5, (:zero, 1) => 2.0]))
+        @test [(card.key, card.value) for card in generated if card.key in ("TIMESYS", "MJDREFI", "MJDREFF", "TREFPOS", "TIMEUNIT", "TSTART", "CZPHS1", "CPERI1")] ==
+            [("TIMESYS", "TT"), ("MJDREFI", 55197), ("MJDREFF", 0.5), ("TREFPOS", "BARYCENTER"), ("TIMEUNIT", "d"), ("TSTART", 1.5), ("CZPHS1", 2.0), ("CPERI1", 0.5)]
+        phased = HDU(Image, ones(Float32, 4, 4), cards("CTYPE1" => "PHASE", "CTYPE2" => "TT", "CZPHS1" => 2.0, "CPERI1" => 0.5, "TIMESYS" => "TT", "MJDREFI" => 55197, "MJDREFF" => 0.5))
+        @test phased.wcs.default.phase == Dict((:zero, 1) => 2.0, (:period, 1) => 0.5) && timeaxes(phased.wcs.default) == [2] && phased.wcs.default.time["MJDREFI"] == 55197.0
+        io = IOBuffer()
+        write(io, [HDU(Primary), phased])
+        seekstart(io)
+        @test getfield(fits(io)[2], :cards) == getfield(phased, :cards)
+        #  a WCS that is given to an HDU is written with them
+        given = HDU(Image, ones(Float32, 4, 4); wcs = WCS(; ctype = ["PHASE", "TT"], time = ["TIMESYS" => "TT"], phase = [(:zero, 1) => 2.0]))
+        io = IOBuffer()
+        write(io, [HDU(Primary), given])
+        seekstart(io)
+        read = fits(io)[2].wcs.default
+        @test read.time == Dict("TIMESYS" => "TT") && read.phase == Dict((:zero, 1) => 2.0)
+
+        #  the time scales of Table 30, with a realization, and TIME, are time axes, and the others are not
+        @test timeaxes(WCS(; ctype = ["TT(TAI)", "time", "FREQ", "UT1", "GPS"])) == [1, 2, 4, 5] && isempty(timeaxes(WCS(; ctype = ["FREQ", "TIMELAG"])))
+
+        #  the keywords that are not valid are read as they are or are not used, with a warning
+        @test_logs (:warn, r"has the time axes 1 and 2, but an image has at most one time axis \(Sect\. 9\.8\.2\)") (:warn, r"TIMESYS must be a character string, but its value is 5\. It is not used\.") (:warn, r"MJDREFI must be an integer, but its value is 5\.5\. It is not used\.") (:warn,
+            r"TSTART must be a floating-point number, but its value is \"soon\"\. It is not used\.") (:warn, r"TREFPOS must be one of the reference positions of Table 31 of the standard, .* but its value is \"MOON\"\. It is read as it is\.") (:warn,
+            r"TIMEUNIT must be one of s, d, a, cy, min, h, yr, ta, or Ba \(Table 34 of the standard\), but its value is \"fortnight\"\.") (:warn, r"TIMEPIXR must be from 0\.0 to 1\.0 \(Sect\. 9\.4\.2\), but its value is 2\.0\.") (:warn,
+            r"TIMEOFFS must be used in a table and not in an image") (:warn, r"TIMEDEL must be used in a table") (:warn, r"TIMEPIXR must be used in a table") WCS(cards("TIMESYS" => 5, "MJDREFI" => 5.5, "TSTART" => "soon", "TREFPOS" => "MOON",
+            "TIMEUNIT" => "fortnight", "TIMEPIXR" => 2.0, "TIMEOFFS" => 1.0, "TIMEDEL" => 0.1, "CTYPE1" => "UTC", "CTYPE2" => "TT"))
+        @test_throws ArgumentError("\"TIMEZONE\" is not a global time keyword of a WCS (Sect. 9): TIMESYS, MJDREF, MJDREFI, MJDREFF, JDREF, JDREFI, JDREFF, DATEREF, TREFPOS, TREFDIR, PLEPHEM, TIMEUNIT, TIMEOFFS, TIMSYER, TIMRDER, TIMEDEL, TIMEPIXR, DATE-BEG, DATE-END, MJD-BEG, MJD-END, TSTART, TSTOP, XPOSURE, TELAPSE, JEPOCH, BEPOCH, OBSGEO-B, OBSGEO-L, OBSGEO-H or OBSORBIT.") WCS(; ctype = ["TIME"], time = ["TIMEZONE" => "UTC"])
+        @test_throws ArgumentError("The time keyword TIMESYS of a WCS is a character string, but it is 5.") WCS(; ctype = ["TIME"], time = ["TIMESYS" => 5])
+        @test_throws ArgumentError("The time keyword MJDREFI of a WCS is an integer, but it is 5.5.") WCS(; ctype = ["TIME"], time = ["MJDREFI" => 5.5])
+        @test_throws ArgumentError("The time keyword TSTART of a WCS is a floating-point number, but it is \"soon\".") WCS(; ctype = ["TIME"], time = ["TSTART" => "soon"])
+        @test_throws ArgumentError("The keys of the phase keywords of a WCS are (:zero, i) for CZPHSia and (:period, i) for CPERIia, but a key is (:start, 1).") WCS(; ctype = ["PHASE"], phase = [(:start, 1) => 1.0])
+    end
+
     @testset "errors and warnings" begin
+
 
 
 
