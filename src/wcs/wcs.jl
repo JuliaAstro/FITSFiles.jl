@@ -258,7 +258,7 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::Symbol = :image, c
 
     #  An image has at most one time axis (Sect. 9.8.2)
     axes = timeaxes((; ctype))
-    length(axes) > 1 && @problem "The WCS of version $(repr(version)) has the time axes $(join(axes, ", ", " and ")), but an image has at most one time axis (Sect. 9.8.2). " *
+    form != :pixellist && length(axes) > 1 && @problem "The WCS of version $(repr(version)) has the time axes $(join(axes, ", ", " and ")), but an image has at most one time axis (Sect. 9.8.2). " *
         "It is read as it is."
 
     #  The keywords of the description
@@ -330,7 +330,9 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::Symbol = :image, c
         value isa AbstractString ? (wat[key] = String(value)) : @problem "$(card.key) must be a character string (WAT convention), but its value is $(repr(value)). It is not used."
     end
     #  (and the global time keywords of Sect. 9)
-    time = readtime(cards, message -> @problem message)
+    #  (of a table, the keywords of the column of the time axis, which is the column of the image or the first time axis of the pixel list)
+    timecolumn = form == :bintable ? Int(column) : isempty(axiscolumns) ? 0 : get(axiscolumns, isempty(axes) ? 1 : first(axes), first(axiscolumns))
+    time = readtime(cards, message -> @problem message; table = form != :image, column = timecolumn)
     dateobs = unversioned("DATE-OBS", String, nothing)
     mjdobs = unversioned("MJD-OBS", Float64, nothing)
     #  The MJD-OBS is that of DATE-OBS if it is not given (Sect. 8.3)

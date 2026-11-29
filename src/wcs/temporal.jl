@@ -61,30 +61,42 @@ function timereference(wcs::Union{WCS, NamedTuple})
     integer, mjd - integer
 end
 
-#  The time keywords of the cards that have them, with the problems that they have in an image (Sect. 9)
-function readtime(cards, @nospecialize(problem))
+#  The keywords of a column of a table that override the global keyword of the reference position and direction (Sect. 9.2.3 and 9.2.4)
+const WCSTABLETIMEKEYS = Dict("TREFPOS" => "TRPOS", "TREFDIR" => "TRDIR")
+
+#  The time keywords of the cards that have them, with the problems that they have in an image (Sect. 9). The keywords of a table, `table`, are those of the column with the number
+#  `column`: TRPOSn and TRDIRn override TREFPOS and TREFDIR, and TIMEOFFS, TIMEDEL, and TIMEPIXR are allowed (Sects. 9.4 and 9.2.3)
+function readtime(cards, @nospecialize(problem); table::Bool = false, column::Integer = 0)
     time = Dict{String, Union{Float64, String}}()
+    named = Dict{String, String}()
     for key in WCSTIMEORDER
         type = WCSTIMEKEYWORDS[key]
-        k = findfirst(card -> card.key == key, cards)
+        name = key
+        k = nothing
+        if table && haskey(WCSTABLETIMEKEYS, key)
+            name = WCSTABLETIMEKEYS[key] * string(column)
+            k = findfirst(card -> card.key == name, cards)
+        end
+        isnothing(k) && (name = key; k = findfirst(card -> card.key == key, cards))
         isnothing(k) && continue
         value = joinvalue(cards, k)
         if type == String
-            value isa AbstractString ? (time[key] = String(strip(value))) : problem("$key must be a character string, but its value is $(repr(value)). It is not used.")
+            value isa AbstractString ? (time[key] = String(strip(value))) : problem("$name must be a character string, but its value is $(repr(value)). It is not used.")
         elseif value isa Real && !(value isa Bool) && (type == Float64 || isinteger(value))
             time[key] = Float64(value)
         else
-            problem("$key must be $(type == Int ? "an integer" : "a floating-point number"), but its value is $(repr(value)). It is not used.")
+            problem("$name must be $(type == Int ? "an integer" : "a floating-point number"), but its value is $(repr(value)). It is not used.")
         end
+        named[key] = name
     end
     #  The reference position has three significant characters (Sect. 9.2.3), and the unit is one of Table 34 (Sect. 9.3)
-    haskey(time, "TREFPOS") && !(uppercase(first(time["TREFPOS"], 3)) in WCSTIMEPOSITIONS) && problem("TREFPOS must be one of the reference positions of Table 31 of the standard, " *
-        "e.g., 'TOPOCENTER' or 'BARYCENTER', but its value is $(repr(time["TREFPOS"])). It is read as it is.")
+    haskey(time, "TREFPOS") && !(uppercase(first(time["TREFPOS"], 3)) in WCSTIMEPOSITIONS) && problem("$(named["TREFPOS"]) must be one of the reference positions of Table 31 of " *
+        "the standard, e.g., 'TOPOCENTER' or 'BARYCENTER', but its value is $(repr(time["TREFPOS"])). It is read as it is.")
     haskey(time, "TIMEUNIT") && !(time["TIMEUNIT"] in WCSTIMEUNITS) && problem("TIMEUNIT must be one of $(join(WCSTIMEUNITS, ", ", ", or ")) (Table 34 of the standard), " *
         "but its value is $(repr(time["TIMEUNIT"])). It is read as it is.")
     haskey(time, "TIMEPIXR") && !(0 <= time["TIMEPIXR"] <= 1) && problem("TIMEPIXR must be from 0.0 to 1.0 (Sect. 9.4.2), but its value is $(time["TIMEPIXR"]). It is read as it is.")
     #  (TIMEOFFS, TIMEDEL, and TIMEPIXR are for tables, and must not be in an image, Sects. 9.4.1 and 9.4.2)
-    for key in ("TIMEOFFS", "TIMEDEL", "TIMEPIXR")
+    table || for key in ("TIMEOFFS", "TIMEDEL", "TIMEPIXR")
         haskey(time, key) && problem("$key must be used in a table and not in an image (Sect. 9.4). It is read as it is.")
     end
     time
