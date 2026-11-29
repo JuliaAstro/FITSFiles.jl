@@ -1,4 +1,4 @@
-﻿"""
+"""
     HCompress module
 
 These routines apply the H-compress compression algorithm to a 2-D image.
@@ -14,22 +14,6 @@ Original source files:
  - qtree_encode.c
 """
 
-module HCompress
-
-export HCompress, encode
-
-abstract type CompressionType end
-abstract type HComp <: CompressionType end
-
-# Global variables for bit output
-const GLOBALS = Dict(
-    :noutchar => 0,
-    :noutmax => 0,
-    :buffer2 => UInt64(0),
-    :bits_to_go2 => 8,
-    :bitcount => 0
-)
-
 # Huffman code values and number of bits in each code
 const code = [
     0x3e, 0x00, 0x01, 0x08, 0x02, 0x09, 0x1a, 0x1b,
@@ -44,40 +28,39 @@ const ncode = [
 const code_magic = UInt8[0xDD, 0x99]
 
 """
-    encode(::Type{HComp}, input::AbstractArray{<:Integer}, scale::Integer;
-           output::AbstractVector{<:UInt8} = Vector{UInt8}(undef, length(input) * 4 * 5),
-           nbytes::Ref{Integer} = Ref{Integer}(length(output))) -> Int, Vector{UInt8}
+    encode(hcompress::HCompress, input::AbstractArray{<:Integer}) -> Vector{UInt8}
 
-Encode an image using the H-compress algorithm and return a status code together with the encoded byte buffer.
+Encode an image using the H-compress algorithm with the scale of `hcompress` and return the encoded bytes. A failure is an `HCompressError`.
 """
-function encode(::Type{HComp},input::AbstractArray{<:Integer}, scale::Integer;
-                output::AbstractVector{<:UInt8} = Vector{UInt8}(undef, length(input) * 4 * 5),
-                nbytes::Ref{Integer} = Ref{Integer}(length(output)))
+function encode(hcompress::HCompress, input::AbstractArray{<:Integer})
 
-    if nbytes[] <= 0
-        return 1  # Error status
-    end
+    state = hcompress.state
+    scale = hcompress.scale
+    ndims(input) == 2 && all(>=(2), size(input)) || throw(HCompressError("The H-compress image has two dimensions of 2 pixels or more, but its size is $(size(input))."))
+
+    output = Vector{UInt8}(undef, length(input) * 4 * 5)
+    nbytes = Ref{Integer}(length(output))
 
     nrows, ncols = size(input)
 
     # Apply the H-transform before digitizing the coefficients.
     input_copy = copy(input)
     stat = htrans!(input_copy, nrows, ncols)
-    if stat != 0
-        return stat
-    end
+    stat == 0 || throw(HCompressError("The H-transform failed, status $stat."))
 
     # Quantize the transformed values using the requested scale.
     digitize!(input_copy, scale)
 
     # encode and write to output array
-    GLOBALS[:noutmax] = nbytes[]
+    state.nmax = nbytes[]
+    state.nchar = 0
     nbytes[] = 0
 
     # Encode the transformed values into the output buffer.
-    stat = encode_data!(output, nbytes, input_copy, nrows, ncols, scale)
+    stat = encode_data!(state, output, nbytes, input_copy, nrows, ncols, scale)
+    stat == 0 || throw(HCompressError("The image does not fit in the output buffer, status $stat."))
 
-    return stat, output
+    return output[1:nbytes[]]
 end
 
 """
@@ -146,22 +129,22 @@ function digitize!(shuffled::AbstractArray{<:Integer}, scale::Integer)
 end
 
 """
-    encode_data!(outfile::AbstractVector{<:UInt8}, nlength::Ref{Integer}, shuffled::AbstractArray{<:Integer},
+    encode_data!(state::BitState, outfile::AbstractVector{<:UInt8}, nlength::Ref{Integer}, shuffled::AbstractArray{<:Integer},
                  nrows::Integer, ncols::Integer, scale::Integer) -> int
 
 Encode H-transform and write to output array.
 """
-function encode_data!(outfile::AbstractVector{<:UInt8}, nlength::Ref{Integer}, shuffled::AbstractArray{<:Integer},
+function encode_data!(state::BitState, outfile::AbstractVector{<:UInt8}, nlength::Ref{Integer}, shuffled::AbstractArray{<:Integer},
                  nrows::Integer, ncols::Integer, scale::Integer)
-    GLOBALS[:noutchar] = 0
+    state.nchar = 0
     nel = nrows * ncols
 
     # Write the file header and metadata.
-    qwrite!(outfile, code_magic)
-    writeint!(outfile, nrows)
-    writeint!(outfile, ncols)
-    writeint!(outfile, scale)
-    writeint!(outfile, Int(shuffled[1,1]), nbytes = 8)
+    qwrite!(state, outfile, code_magic)
+    writeint!(state, outfile, nrows)
+    writeint!(state, outfile, ncols)
+    writeint!(state, outfile, scale)
+    writeint!(state, outfile, Int(shuffled[1,1]), nbytes = 8)
 
     shuffled[1,1] = 0
 
@@ -208,26 +191,26 @@ function encode_data!(outfile::AbstractVector{<:UInt8}, nlength::Ref{Integer}, s
     end
 
     # Write nbitplanes
-    if qwrite!(outfile, nbitplanes) == 0
-        nlength[] = GLOBALS[:noutchar]
+    if qwrite!(state, outfile, nbitplanes) == 0
+        nlength[] = state.nchar
         return 1
     end
 
     # Encode the bit planes into the output stream.
-    stat = doencode!(outfile, shuffled, nrows, ncols, nbitplanes)
+    stat = doencode!(state, outfile, shuffled, nrows, ncols, nbitplanes)
 
     # Append the sign-bit stream after the encoded values.
     if nsign > 1
-        if qwrite!(outfile, view(signbits, 1:nsign-1)) == 0
-            println("Ran out of space in output")
-            nlength[] = GLOBALS[:noutchar]
+        if qwrite!(state, outfile, view(signbits, 1:nsign-1)) == 0
+            @debug "Ran out of space in output"
+            nlength[] = state.nchar
             return 1
         end
     end
 
-    nlength[] = GLOBALS[:noutchar]
+    nlength[] = state.nchar
 
-    if GLOBALS[:noutchar] >= GLOBALS[:noutmax]
+    if state.nchar >= state.nmax
         return 1
     end
 
@@ -235,11 +218,11 @@ function encode_data!(outfile::AbstractVector{<:UInt8}, nlength::Ref{Integer}, s
 end
 
 """
-    writeint!(outfile::AbstractVector{<:UInt8}, int::Integer; nbytes::Integer = 4)
+    writeint!(state::BitState, outfile::AbstractVector{<:UInt8}, int::Integer; nbytes::Integer = 4)
 
 Write integer to outfile one byte at a time.
 """
-function writeint!(outfile::AbstractVector{<:UInt8}, int::Integer; nbytes::Integer = 4)
+function writeint!(state::BitState, outfile::AbstractVector{<:UInt8}, int::Integer; nbytes::Integer = 4)
     b = zeros(UInt8, nbytes)
     val = int
     for i = nbytes:-1:1
@@ -247,36 +230,36 @@ function writeint!(outfile::AbstractVector{<:UInt8}, int::Integer; nbytes::Integ
         val = val >> 8
     end
     for i = 1:nbytes
-        qwrite!(outfile, [b[i]])
+        qwrite!(state, outfile, [b[i]])
     end
 end
 
 """
-    qwrite!(file::AbstractVector{UInt8}, buffer::AbstractVector{UInt8}) -> int
+    qwrite!(state::BitState, file::AbstractVector{UInt8}, buffer::AbstractVector{UInt8}) -> int
 
 Write bytes to output array. Returns number of bytes written or 0 on failure.
 """
-function qwrite!(file::AbstractVector{UInt8}, buffer::AbstractVector{UInt8})
+function qwrite!(state::BitState, file::AbstractVector{UInt8}, buffer::AbstractVector{UInt8})
 
     n = length(buffer)
-    if GLOBALS[:noutchar] + n > GLOBALS[:noutmax]
-        println("  qwrite! failed: noutchar=$(GLOBALS[:noutchar]), n=$n, noutmax=$(GLOBALS[:noutmax])")
+    if state.nchar + n > state.nmax
+        @debug "qwrite! failed: nchar=$(state.nchar), n=$n, nmax=$(state.nmax)"
         return 0
     end
 
-    file[GLOBALS[:noutchar]+1:GLOBALS[:noutchar]+n] .= buffer
-    GLOBALS[:noutchar] += n
+    file[state.nchar+1:state.nchar+n] .= buffer
+    state.nchar += n
 
     return n
 end
 
 """
-    doencode!(outfile::AbstractVector{<:UInt8}, shuffled::AbstractArray{<:Integer}, nrows::Integer, ncols::Integer,
+    doencode!(state::BitState, outfile::AbstractVector{<:UInt8}, shuffled::AbstractArray{<:Integer}, nrows::Integer, ncols::Integer,
               nbitplanes::AbstractVector{<:UInt8}) -> Int
 
 Encode a 2-D array and write the packed bit-plane data to outfile.
 """
-function doencode!(outfile::AbstractVector{<:UInt8}, shuffled::AbstractArray{<:Integer}, nrows::Integer, ncols::Integer,
+function doencode!(state::BitState, outfile::AbstractVector{<:UInt8}, shuffled::AbstractArray{<:Integer}, nrows::Integer, ncols::Integer,
                    nbitplanes::AbstractVector{<:UInt8})
     halfrows = div(nrows, 2)
     halfcols = div(ncols, 2)
@@ -288,120 +271,116 @@ function doencode!(outfile::AbstractVector{<:UInt8}, shuffled::AbstractArray{<:I
     tr = shuffled[1:roundrows, roundcols+1:ncols]
     br = shuffled[roundrows+1:nrows, roundcols+1:ncols]
 
-    start_outputting_bits()
+    start_outputting_bits(state)
 
     # Encode the four quadrants in order.
     # Quadrant 1
-    stat = qtree_encode!(outfile, tl, roundrows, roundcols, nbitplanes[1])
+    stat = qtree_encode!(state, outfile, tl, roundrows, roundcols, nbitplanes[1])
 
     if stat == 0
         # Quadrant 2
-        stat = qtree_encode!(outfile, bl, halfrows, roundcols, nbitplanes[2])
+        stat = qtree_encode!(state, outfile, bl, halfrows, roundcols, nbitplanes[2])
     end
 
     if stat == 0
         # Quadrant 3
-        stat = qtree_encode!(outfile, tr, roundrows, halfcols, nbitplanes[2])
+        stat = qtree_encode!(state, outfile, tr, roundrows, halfcols, nbitplanes[2])
     end
 
     if stat == 0
         # Quadrant 4
-        stat = qtree_encode!(outfile, br, halfrows, halfcols, nbitplanes[3])
+        stat = qtree_encode!(state, outfile, br, halfrows, halfcols, nbitplanes[3])
     end
 
     # Add EOF symbol (4-bit nybble)
-    output_nbits!(outfile, 0, 4)
-    done_outputting_bits!(outfile)
+    output_nbits!(state, outfile, 0, 4)
+    done_outputting_bits!(state, outfile)
 
     return stat
 end
 
 """
-    start_outputting_bits()
+    start_outputting_bits(state::BitState)
 
 Initialize the bit-output buffer before writing encoded data.
 """
-function start_outputting_bits()
-    GLOBALS[:buffer2] = UInt64(0)
-    GLOBALS[:bits_to_go2] = 8
-    GLOBALS[:bitcount] = 0
+function start_outputting_bits(state::BitState)
+    state.buffer = UInt64(0)
+    state.togo = 8
+    state.count = 0
 end
 
 """
-    output_nbits!(outfile::AbstractVector{<:UInt8}, bits::Integer, n::Integer)
+    output_nbits!(state::BitState, outfile::AbstractVector{<:UInt8}, bits::Integer, n::Integer)
 
 Output n bits to buffer.
 """
-function output_nbits!(outfile::AbstractVector{<:UInt8}, bits::Integer, n::Integer)
+function output_nbits!(state::BitState, outfile::AbstractVector{<:UInt8}, bits::Integer, n::Integer)
 
     mask = [0, 1, 3, 7, 15, 31, 63, 127, 255]
-    GLOBALS[:buffer2] = GLOBALS[:buffer2] << n
-    GLOBALS[:buffer2] |= (bits & mask[n+1])
-    GLOBALS[:bits_to_go2] -= n
+    state.buffer = state.buffer << n
+    state.buffer |= (bits & mask[n+1])
+    state.togo -= n
 
-    if GLOBALS[:bits_to_go2] <= 0
-        outfile[GLOBALS[:noutchar]+1] = ((GLOBALS[:buffer2] >> (-GLOBALS[:bits_to_go2])) & 0xff) % UInt8
-        if GLOBALS[:noutchar] < GLOBALS[:noutmax]
-            GLOBALS[:noutchar] += 1
+    if state.togo <= 0
+        outfile[state.nchar+1] = ((state.buffer >> (-state.togo)) & 0xff) % UInt8
+        if state.nchar < state.nmax
+            state.nchar += 1
         end
         # Keep only the bits that haven't been written yet (the low bits)
-        GLOBALS[:buffer2] = GLOBALS[:buffer2] & ((UInt64(1) << (-GLOBALS[:bits_to_go2])) - 1)
-        GLOBALS[:bits_to_go2] += 8
+        state.buffer = state.buffer & ((UInt64(1) << (-state.togo)) - 1)
+        state.togo += 8
     end
 
-    GLOBALS[:bitcount] += n
+    state.count += n
 end
 
 """
-    output_nybble!(outfile::AbstractVector{<:UInt8}, bits::Integer)
+    output_nybble!(state::BitState, outfile::AbstractVector{<:UInt8}, bits::Integer)
 
 Output 4-bit nybble.
 """
-function output_nybble!(outfile::AbstractVector{<:UInt8}, bits::Integer)
+function output_nybble!(state::BitState, outfile::AbstractVector{<:UInt8}, bits::Integer)
 
-    GLOBALS[:buffer2] = (GLOBALS[:buffer2] << 4) | (bits & 15)
-    GLOBALS[:bits_to_go2] -= 4
+    state.buffer = (state.buffer << 4) | (bits & 15)
+    state.togo -= 4
 
-    if GLOBALS[:bits_to_go2] <= 0
-        outfile[GLOBALS[:noutchar]+1] = ((GLOBALS[:buffer2] >> (-GLOBALS[:bits_to_go2])) & 0xff) % UInt8
-        if GLOBALS[:noutchar] < GLOBALS[:noutmax]
-            GLOBALS[:noutchar] += 1
+    if state.togo <= 0
+        outfile[state.nchar+1] = ((state.buffer >> (-state.togo)) & 0xff) % UInt8
+        if state.nchar < state.nmax
+            state.nchar += 1
         end
-        GLOBALS[:bits_to_go2] += 8
+        state.togo += 8
     end
 
-    GLOBALS[:bitcount] += 4
+    state.count += 4
 end
 
 """
-    done_outputting_bits!(outfile::AbstractVector{<:UInt8})
+    done_outputting_bits!(state::BitState, outfile::AbstractVector{<:UInt8})
 
 Flush any remaining bits to the output buffer.
 """
-function done_outputting_bits!(outfile::AbstractVector{<:UInt8})
+function done_outputting_bits!(state::BitState, outfile::AbstractVector{<:UInt8})
 
-    if GLOBALS[:bits_to_go2] < 8
-        outfile[GLOBALS[:noutchar]+1] = ((GLOBALS[:buffer2] << GLOBALS[:bits_to_go2]) & 0xff) % UInt8
-        if GLOBALS[:noutchar] < GLOBALS[:noutmax]
-            GLOBALS[:noutchar] += 1
+    if state.togo < 8
+        outfile[state.nchar+1] = ((state.buffer << state.togo) & 0xff) % UInt8
+        if state.nchar < state.nmax
+            state.nchar += 1
         end
-        GLOBALS[:bitcount] += GLOBALS[:bits_to_go2]
-        GLOBALS[:buffer2] = 0
-        GLOBALS[:bits_to_go2] = 8
+        state.count += state.togo
+        state.buffer = 0
+        state.togo = 8
     end
 end
 
-# Buffer state used while packing Huffman-coded values.
-bitbuffer_ref = [UInt64(0)]
-bits_to_go3_ref = [0]
-
 """
-    qtree_encode!(outfile::AbstractVector{<:UInt8}, quadrant::AbstractArray{<:Integer},
+    qtree_encode!(state::BitState, outfile::AbstractVector{<:UInt8}, quadrant::AbstractArray{<:Integer},
                        nrows::Integer, ncols::Integer, nbitplanes::Integer) -> Int
 
 Encode values in quadrant using binary quadtree coding.
 """
-function qtree_encode!(outfile::AbstractVector{<:UInt8}, quadrant::AbstractArray{<:Integer},
+function qtree_encode!(state::BitState, outfile::AbstractVector{<:UInt8}, quadrant::AbstractArray{<:Integer},
                        nrows::Integer, ncols::Integer, nbitplanes::Integer)
     nmax = max(nrows, ncols)
     log2n = Int(floor(log2(nmax)))
@@ -418,18 +397,18 @@ function qtree_encode!(outfile::AbstractVector{<:UInt8}, quadrant::AbstractArray
 
     for bit = Int(nbitplanes)-1:-1:0
         # Align to the next byte boundary before writing the next bit plane.
-        if GLOBALS[:bits_to_go2] < 8
-            outfile[GLOBALS[:noutchar]+1] = ((GLOBALS[:buffer2] << GLOBALS[:bits_to_go2]) & 0xff) % UInt8
-            if GLOBALS[:noutchar] < GLOBALS[:noutmax]
-                GLOBALS[:noutchar] += 1
+        if state.togo < 8
+            outfile[state.nchar+1] = ((state.buffer << state.togo) & 0xff) % UInt8
+            if state.nchar < state.nmax
+                state.nchar += 1
             end
-            GLOBALS[:bits_to_go2] = 8
-            GLOBALS[:buffer2] = 0
+            state.togo = 8
+            state.buffer = 0
         end
 
         b = 0
-        bitbuffer_ref[1] = 0
-        bits_to_go3_ref[1] = 0
+        state.hbuffer = 0
+        state.hbits = 0
 
         # Extract the current bit plane from the quadrant values.
         bitmask = qtree_onebit!(quadrant, nrows, ncols, bit)
@@ -438,10 +417,10 @@ function qtree_encode!(outfile::AbstractVector{<:UInt8}, quadrant::AbstractArray
         roundcols = div(ncols, 2, RoundUp)
 
         # Copy non-zero values to buffer
-        b_ret = bufcopy!(bitmask, buffer, b, bmax, bitbuffer_ref, bits_to_go3_ref)
+        b_ret = bufcopy!(state, bitmask, buffer, b, bmax)
         if b_ret < 0
             # buffer overflow -> write direct bitmap
-            write_bdirect!(bitmask, outfile, nrows, ncols, bit)
+            write_bdirect!(state, bitmask, outfile, nrows, ncols, bit)
         else
             # Do reductions
             done = false
@@ -450,9 +429,9 @@ function qtree_encode!(outfile::AbstractVector{<:UInt8}, quadrant::AbstractArray
                 roundrows = div(roundrows + 1, 2)
                 roundcols = div(roundcols + 1, 2)
 
-                b_ret2 = bufcopy!(bitmask, buffer, b_ret, bmax, bitbuffer_ref, bits_to_go3_ref)
+                b_ret2 = bufcopy!(state, bitmask, buffer, b_ret, bmax)
                 if b_ret2 < 0
-                    write_bdirect!(og_bitmask, outfile, nrows, ncols, bit)
+                    write_bdirect!(state, og_bitmask, outfile, nrows, ncols, bit)
                     done = true
                     break
                 else
@@ -462,28 +441,28 @@ function qtree_encode!(outfile::AbstractVector{<:UInt8}, quadrant::AbstractArray
 
             if !done
                 # Write the quadtree-coded bit-plane payload.
-                output_nbits!(outfile, 0xF, 4)
+                output_nbits!(state, outfile, 0xF, 4)
 
                 if b_ret == 0
-                    if bits_to_go3_ref[1] > 0
-                        output_nbits!(outfile, bitbuffer_ref[1] & ((1 << bits_to_go3_ref[1]) - 1), bits_to_go3_ref[1])
+                    if state.hbits > 0
+                        output_nbits!(state, outfile, state.hbuffer & ((1 << state.hbits) - 1), state.hbits)
                     else
-                        output_nbits!(outfile, code[1], ncode[1])
+                        output_nbits!(state, outfile, code[1], ncode[1])
                     end
                 else
-                    if bits_to_go3_ref[1] > 0
-                        output_nbits!(outfile, bitbuffer_ref[1] & ((1 << bits_to_go3_ref[1]) - 1), bits_to_go3_ref[1])
+                    if state.hbits > 0
+                        output_nbits!(state, outfile, state.hbuffer & ((1 << state.hbits) - 1), state.hbits)
                     end
 
                     # Write packed Huffman bytes into the bit stream in reverse
                     # order to match the bit-packing used when they were produced.
                     for i = b_ret:-1:1
-                        output_nbits!(outfile, buffer[i], 8)
+                        output_nbits!(state, outfile, buffer[i], 8)
                     end
                 end
             end
         end
-        done_outputting_bits!(outfile)
+        done_outputting_bits!(state, outfile)
     end
 
     return 0
@@ -561,35 +540,31 @@ function qtree_reduce!(input::AbstractArray, nrows::Integer, ncols::Integer)
 end
 
 """
-    bufcopy!(input::AbstractArray, buffer::AbstractVector{<:UInt8},
-             b::Integer, bmax::Integer,
-             bitbuffer_ref::AbstractVector{<:UInt64},
-             bits_to_go3_ref::AbstractVector) -> Int
+    bufcopy!(state::BitState, input::AbstractArray, buffer::AbstractVector{<:UInt8},
+             b::Integer, bmax::Integer) -> Int
 
 Copy non-zero codes from array to buffer. Returns 1 if buffer overflows.
 """
-function bufcopy!(input::AbstractArray, buffer::AbstractVector{<:UInt8},
-                  b::Integer, bmax::Integer,
-                  bitbuffer_ref::AbstractVector{<:UInt64},
-                  bits_to_go3_ref::AbstractVector)
+function bufcopy!(state::BitState, input::AbstractArray, buffer::AbstractVector{<:UInt8},
+                  b::Integer, bmax::Integer)
 
     b_local = b
 
     for i in eachindex(input)
         if input[i] != 0
-            bitbuffer_ref[1] |= (UInt64(code[input[i]+1]) << bits_to_go3_ref[1])
-            bits_to_go3_ref[1] += ncode[input[i]+1]
+            state.hbuffer |= (UInt64(code[input[i]+1]) << state.hbits)
+            state.hbits += ncode[input[i]+1]
 
-            if bits_to_go3_ref[1] >= 8
-                buffer[b_local+1] = bitbuffer_ref[1] & 0xFF
+            if state.hbits >= 8
+                buffer[b_local+1] = state.hbuffer & 0xFF
                 b_local += 1
 
                 if b_local >= bmax
                     return -1
                 end
 
-                bitbuffer_ref[1] = bitbuffer_ref[1] >> 8
-                bits_to_go3_ref[1] -= 8
+                state.hbuffer = state.hbuffer >> 8
+                state.hbits -= 8
             end
         end
     end
@@ -597,29 +572,26 @@ function bufcopy!(input::AbstractArray, buffer::AbstractVector{<:UInt8},
 end
 
 """
-    write_bdirect!(input::AbstractArray, outfile::AbstractVector{<:UInt8},
+    write_bdirect!(state::BitState, input::AbstractArray, outfile::AbstractVector{<:UInt8},
                         nqx::Integer, nqy::Integer, bit::Integer)
 
 Write direct bitmap of bit plane.
 """
-function write_bdirect!(input::AbstractArray, outfile::AbstractVector{<:UInt8},
+function write_bdirect!(state::BitState, input::AbstractArray, outfile::AbstractVector{<:UInt8},
                         nqx::Integer, nqy::Integer, bit::Integer)
     # Write the direct-bitmap format marker and the pixel values.
-    output_nbits!(outfile, 0x0, 4)
-    output_nnybble!(outfile, div(nqx + 1, 2) * div(nqy + 1, 2), reshape(input, :))
+    output_nbits!(state, outfile, 0x0, 4)
+    output_nnybble!(state, outfile, div(nqx + 1, 2) * div(nqy + 1, 2), reshape(input, :))
 end
 
 """
-    output_nnybble!(outfile::AbstractVector{<:UInt8}, n::Integer, array::AbstractVector{<:UInt8})
+    output_nnybble!(state::BitState, outfile::AbstractVector{<:UInt8}, n::Integer, array::AbstractVector{<:UInt8})
 
 Output array of 4-bit nybbles.
 """
-function output_nnybble!(outfile::AbstractVector{<:UInt8}, n::Integer, array::AbstractVector{<:UInt8})
+function output_nnybble!(state::BitState, outfile::AbstractVector{<:UInt8}, n::Integer, array::AbstractVector{<:UInt8})
     # Emit each nybble through the single-nybble path for consistent packing.
     for i = 1:n
-        output_nybble!(outfile, array[i])
+        output_nybble!(state, outfile, array[i])
     end
 end
-
-end # module HCompress
-
