@@ -140,8 +140,7 @@ julia> w([1.0])               # the first pixel, which is not 5225.2 + 0.4334 * 
 A code or a coordinate type that is not valid for the other, e.g., `FREQ-F2W`, whose coordinate is
 related to frequency and not to wavelength, an axis that needs a rest frequency or wavelength that the
 header does not have, and a unit that is not one of the type, are warnings, and the axis is linear. The
-other conventions of the distortions,
-e.g., the plate solution of the DSS, and the conversions of the spectral reference frames (`SPECSYS`) are not
+other conventions of the distortions, e.g., the `-SIP` suffix of another projection, and the conversions of the spectral reference frames (`SPECSYS`) are not
 implemented yet, and the axes are linear, with a warning.
 
 ## Time
@@ -251,7 +250,7 @@ a binary table or of a pixel list that have their own table-lookup keywords (Sec
 
 ## Distortions
 
-The distortion functions of Paper IV (Calabretta et al.) are implemented, and the conventions of a distortion of the celestial axes that are polynomials (SIP, TPV, TNX, and ZPX). None of them is part of
+The distortion functions of Paper IV (Calabretta et al.) are implemented, and the conventions of a distortion of the celestial axes that are polynomials (SIP, TPV, TNX, and ZPX), and the plate solution of the DSS. None of them is part of
 the standard.
 
 **Paper IV** has the keyword `CPDISja` for a correction of the pixel coordinates of the axis `j` before the matrix (prior, `p' = p + δ(p)`), and `CQDISia` for a correction of the
@@ -277,6 +276,13 @@ anything between them, since a number or a name is divided between the cards, to
 latitude axis, whose value is the type (1 Chebyshev, 2 Legendre, 3 simple polynomial), the orders in `ξ` and `η`, the cross terms (0 none, 1 all, 2 half), the limits `ξmin ξmax ηmin ηmax` that
 normalize the variables of the Chebyshev and Legendre polynomials, and the coefficients `C_mn` with `m` the faster index; and, for ZPX, `projp0` to `projp5`, the parameters `PVi_m` of ZPN. An
 axis that has no surface is not corrected. The cards are kept as they are in the `wat` of the WCS.
+
+**DSS** is the plate solution of the Digitized Sky Survey, whose header has no WCS keywords: the geometry of the plate (`PPO3`, `PPO6`, `XPIXELSZ`, `YPIXELSZ`, `CNPIX1`, `CNPIX2`), its center
+(`PLTRAH`, `PLTRAM`, `PLTRAS`, `PLTDECSN`, `PLTDECD`, `PLTDECM`, `PLTDECS`), and the coefficients of the polynomials `AMDX1` to `AMDX13` and `AMDY1` to `AMDY13` (the color and magnitude terms
+`AMDX14` to `AMDX20` are not read). If a header has all of them and no `CTYPE`, `CRPIX`, `CRVAL`, `CDELT`, `PC`, or `CD` keyword, its primary description is the translation of Paper IV
+(Sect. 5.2): the tangent plane `RA---TAN` and `DEC--TAN` of `FK5` and the equinox 2000, whose reference pixel, matrix, and scale are those of the linear part of the plate solution, and whose
+residual terms are two sequent polynomials with auxiliary variables, which is the sequent distortion of Paper IV. The translation is the WCS of the header, so it is not written, and the
+cards of the plate are kept as they are.
 
 **SIP** (Shupe et al. 2005) is the suffix `-SIP` of the coordinate types of both axes of the celestial system, e.g., `RA---TAN-SIP` and `DEC--TAN-SIP`. The pixel offsets from the
 reference pixel, `u = p₁ - CRPIX₁` and `v = p₂ - CRPIX₂`, are corrected before the linear transformation: `u + f(u, v)` and `v + g(u, v)`, where `f` and `g` are the

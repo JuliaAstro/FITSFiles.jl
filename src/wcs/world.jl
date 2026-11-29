@@ -38,7 +38,7 @@ have it, and the other HDUs of a file are the keyword `tables`, which is an HDU 
 not used. The celestial axes have the distortions of the SIP convention, which is the suffix `-SIP` of the coordinate types of both axes, e.g., `RA---TAN-SIP`,
 and corrects the pixel coordinates with the polynomials A_p_q and B_p_q before the linear transformation, and of the TPV convention, which is the algorithm code `TPV` in place of `TAN`,
 and corrects the intermediate world coordinates with the polynomials of the parameters PVi_m after it. The IRAF projections `TNX` and `ZPX` are the tangent plane and the zenithal polynomial,
-whose intermediate world coordinates a polynomial surface of the string of the cards `WATi_nnn` corrects first. The distortion functions of Paper IV (Calabretta et al.), `CPDISja` for a correction of the pixel coordinates before the matrix and `CQDISia` for one of the
+whose intermediate world coordinates a polynomial surface of the string of the cards `WATi_nnn` corrects first. The plate solution of the Digitized Sky Survey, whose header has no WCS keywords, is the primary description of the tangent plane that Paper IV translates it to. The distortion functions of Paper IV (Calabretta et al.), `CPDISja` for a correction of the pixel coordinates before the matrix and `CQDISia` for one of the
 intermediate pixel coordinates after it, are the polynomial (`Polynomial`, with the record-valued keywords `DPja` and `DQia`) and the lookup in the array of an image extension
 of the EXTNAME `WCSDVARR` (`Lookup`), which is made like the table of `-TAB`, from the HDUs of the file. An axis that has another non-linear algorithm or convention is not
 implemented yet, and is read as a linear axis, with a warning.
@@ -202,11 +202,18 @@ Paper IV. `distortions` is a dictionary, or a vector of pairs, of the key, `(:pr
 WCS(ctype = ["RA---TAN", "DEC--TAN"], crpix = [256.0, 257.0], cdelt = [-0.003, 0.003], crval = [45.83, 63.57], lonpole = 180.0)
 ```
 """
-function WCS(; version::Char = ' ', naxes = nothing, columns = Int[], name = "", ctype = nothing, cunit = nothing, cname = nothing, crpix = nothing, crval = nothing, cdelt = nothing,
+function WCS(; tables = nothing, kwargs...)
+    keywords = keywordsfrom(; kwargs...)
+    forward, backward = transforms(keywords, tables)
+    WCS(values(keywords)..., forward, backward)
+end
+
+#  The keywords of a WCS from the keywords of the constructor, with the default values of the standard
+function keywordsfrom(; version::Char = ' ', naxes = nothing, columns = Int[], name = "", ctype = nothing, cunit = nothing, cname = nothing, crpix = nothing, crval = nothing, cdelt = nothing,
     crder = nothing, csyer = nothing, pc = nothing, cd = nothing, pv = Pair{Tuple{Int, Int}, Float64}[], ps = Pair{Tuple{Int, Int}, String}[], sip = Pair{String, Float64}[], wat = Pair{Tuple{Int, Int}, String}[], distortions = Pair{Tuple{Symbol, Int}, NamedTuple}[],
     lonpole = nothing, latpole = nothing, radesys = nothing, equinox = nothing, restfrq = nothing, restwav = nothing, specsys = nothing, ssysobs = "TOPOCENT",
     ssyssrc = nothing, velosys = nothing, zsource = nothing, velangl = 90.0, dverr = nothing, obsgeo = nothing, mjdobs = nothing, dateobs = nothing, mjdavg = nothing, dateavg = nothing,
-    time = Pair{String, Any}[], phase = Pair{Tuple{Symbol, Int}, Float64}[], tables = nothing)
+    time = Pair{String, Any}[], phase = Pair{Tuple{Symbol, Int}, Float64}[])
     (version == ' ' || 'A' <= version <= 'Z') || throw(ArgumentError(
         "The version of a WCS is a blank, for the primary description, or a letter from A to Z, but it is $(repr(version)) (Sect. 8.2.1)."))
     vectors = (ctype = ctype, cunit = cunit, cname = cname, crpix = crpix, crval = crval, cdelt = cdelt, crder = crder, csyer = csyer)
@@ -242,8 +249,7 @@ function WCS(; version::Char = ' ', naxes = nothing, columns = Int[], name = "",
         ssyssrc = optional(String, ssyssrc), velosys = optional(Float64, velosys), zsource = optional(Float64, zsource), velangl = Float64(velangl), dverr = optional(Float64, dverr),
         obsgeo = isnothing(obsgeo) ? nothing : NTuple{3, Float64}(obsgeo), mjdobs = optional(Float64, mjdobs), dateobs = optional(String, dateobs),
         mjdavg = optional(Float64, mjdavg), dateavg = optional(String, dateavg), time = maketime(time), phase = makephase(phase))
-    forward, backward = transforms(keywords, tables)
-    WCS(values(keywords)..., forward, backward)
+    keywords
 end
 
 #  The keywords of a WCS, which are its fields but the transformations
