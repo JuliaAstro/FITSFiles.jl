@@ -391,6 +391,10 @@
         @test w([1.0]) == [4000.0] && w([3.0]) == [4025.0] && w([2.5]) ≈ [4017.5] && w([0.6]) ≈ [3996.0] && w([4.5]) ≈ [4055.0]
         @test inverse(w)([4017.5]) ≈ [2.5] && inverse(w)([4045.0]) ≈ [4.0] && inverse(inverse(w))([2.5]) ≈ [4017.5]
         @test WCS(image; tables = table)([2.5]) == w([2.5])
+        #  the algorithm of the axes has the inverse that has the keys of the other
+        algorithm = FITSFiles.TableAlgorithm(FITSFiles.WC.TableLookup((Float64[],), reshape(wave, 1, :)))
+        @test FITSFiles.WC.outputkeys(algorithm) == (:C1,) && FITSFiles.WC.outputkeys(FITSFiles.WC.inverse(algorithm)) == (:ψ1,) && FITSFiles.WC.inverse(FITSFiles.WC.inverse(algorithm)) === algorithm
+        @test algorithm((ψ1 = 2.5,)) == (C1 = 4017.5,) && FITSFiles.WC.inverse(algorithm)((C1 = 4017.5,)) == (ψ1 = 2.5,)
         #  the pixel that is not in the table is not defined
         @test_throws ErrorException w([5.0])
 
