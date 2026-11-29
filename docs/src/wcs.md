@@ -179,7 +179,7 @@ keyword for the image in the cell of a column, and the column `n` is a number af
 are `PV2_4`, `WCAX3` is `WCSAXES`, and an alternative description, `1CRV3A` for `CRVAL1A`, has the version code in place of a character of the keyword. The coordinates of a
 pixel list are columns, so the axis is the column: `TCRVL3` is `CRVAL` of the axis that column 3 has, `TPC3_5` and `TP3_5` are the matrix element of the columns 3 and 5, and
 `TCRV3A` is its alternative description. The keywords that are shared by the two, `LONPna`, `LATPna`, `EQUIna`, `RADEna`, `RFRQna`, `RWAVna`, `SPECna`, `SOBSna`, `SSRCna`,
-`VSYSna`, `ZSOUna`, and `VANGna`, have the column of the image or of an axis, and the observation keywords `OBSGXn`, `OBSGYn`, `OBSGZn`, `DOBSn`, `MJDOBn`, `DAVGn`, and `MJDAn` have it
+`VSYSna`, `ZSOUna`, and `VANGna`, have the column of the image or of an axis, and the name of the description is `WCSNna` for both, which the pixel list had as `TWCSna` (Paper I, erratum 3), and the observation keywords `OBSGXn`, `OBSGYn`, `OBSGZn`, `DOBSn`, `MJDOBn`, `DAVGn`, and `MJDAn` have it
 too. The cross references of the columns (`WCSTna` and `WCSXna`), the parameter arrays (`iVn_Xa`), the keywords of the time, and the keywords that are the columns of a table
 that have a different value in each row (the Green Bank convention) are not read yet.
 
