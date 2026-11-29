@@ -39,6 +39,9 @@ WC.outputkeys(::InverseTableAlgorithm{M}) where M = tabkeys(:ψ, M)
 #  The axes that have the algorithm code TAB
 tabaxes(keywords) = [i for (i, ctype) in enumerate(keywords.ctype) if splitctype(ctype)[2] == "TAB"]
 
+#  Whether the keywords need other HDUs of the file: a -TAB axis needs its table, and a distortion of Paper IV that is a lookup needs its distortion array
+needstables(keywords) = !isempty(tabaxes(keywords)) || any(d -> d.code == "Lookup", values(keywords.distortions))
+
 #  The HDUs that have the tables, which are given as an HDU, or a collection of HDUs
 tablehdus(tables::HDU) = (tables,)
 tablehdus(tables) = tables
@@ -134,7 +137,7 @@ function maketables!(hdus::AbstractVector)
                 keywords = Logging.with_logger(Logging.NullLogger()) do
                     wcskeywords(cards, version)
                 end
-                isempty(tabaxes(keywords)) && continue
+                needstables(keywords) || continue
                 forward, backward = transforms(keywords, hdus)
                 push!(made, WCS(values(keywords)..., forward, backward))
             catch e
