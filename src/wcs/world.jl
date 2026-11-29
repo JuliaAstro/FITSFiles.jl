@@ -46,7 +46,8 @@ implemented yet, and is read as a linear axis, with a warning.
 The fields are the keywords:
 
 - `version`, `name` (WCSNAMEa, default `""`), and `naxes`, the number of axes of the WCS (WCSAXESa, default NAXIS or the largest index of the
-  keywords, which is more than the number of axes of the array when the WCS has more)
+  keywords, which is more than the number of axes of the array when the WCS has more), and `columns`, the column of the table that has the image of a binary table (one column), or
+  the columns of the axes of a pixel list, which are empty for an image (see [Table columns](@ref))
 - `ctype`, `cunit`, and `cname`, the strings of each axis (`""` if there is none), `crpix`, the reference pixel of each pixel axis (default 0.0), `crval`,
   the world coordinate of the reference point of each axis (default 0.0), `cdelt`, the increment of each axis (default 1.0), `crder` and `csyer`, the
   random and systematic errors of each axis (default 0.0), and `crota`, the rotation of each axis (default 0.0), which is deprecated and is read for the
@@ -82,6 +83,7 @@ struct WCS{F, B}
     version::Char
     name::String
     naxes::Int
+    columns::Vector{Int}
     ctype::Vector{String}
     cunit::Vector{String}
     cname::Vector{String}
@@ -200,7 +202,7 @@ Paper IV. `distortions` is a dictionary, or a vector of pairs, of the key, `(:pr
 WCS(ctype = ["RA---TAN", "DEC--TAN"], crpix = [256.0, 257.0], cdelt = [-0.003, 0.003], crval = [45.83, 63.57], lonpole = 180.0)
 ```
 """
-function WCS(; version::Char = ' ', naxes = nothing, name = "", ctype = nothing, cunit = nothing, cname = nothing, crpix = nothing, crval = nothing, cdelt = nothing,
+function WCS(; version::Char = ' ', naxes = nothing, columns = Int[], name = "", ctype = nothing, cunit = nothing, cname = nothing, crpix = nothing, crval = nothing, cdelt = nothing,
     crder = nothing, csyer = nothing, pc = nothing, cd = nothing, pv = Pair{Tuple{Int, Int}, Float64}[], ps = Pair{Tuple{Int, Int}, String}[], sip = Pair{String, Float64}[], wat = Pair{Tuple{Int, Int}, String}[], distortions = Pair{Tuple{Symbol, Int}, NamedTuple}[],
     lonpole = nothing, latpole = nothing, radesys = nothing, equinox = nothing, restfrq = nothing, restwav = nothing, specsys = nothing, ssysobs = "TOPOCENT",
     ssyssrc = nothing, velosys = nothing, zsource = nothing, velangl = 90.0, dverr = nothing, obsgeo = nothing, mjdobs = nothing, dateobs = nothing, mjdavg = nothing, dateavg = nothing,
@@ -229,7 +231,7 @@ function WCS(; version::Char = ' ', naxes = nothing, name = "", ctype = nothing,
     isnothing(equinox) && (equinox = radesys in ("FK4", "FK4-NO-E") ? 1950.0 : radesys == "FK5" ? 2000.0 : nothing)
     isnothing(mjdobs) && !isnothing(dateobs) && (mjdobs = datetomjd(dateobs))
     optional(T, value) = isnothing(value) ? nothing : convert(T, value)
-    keywords = (; version, name = String(name), naxes = n,
+    keywords = (; version, name = String(name), naxes = n, columns = Vector{Int}(columns),
         ctype = peraxis(:ctype, ctype, "", String), cunit = peraxis(:cunit, cunit, "", String), cname = peraxis(:cname, cname, "", String),
         crpix = peraxis(:crpix, crpix, 0.0, Float64), crval = peraxis(:crval, crval, 0.0, Float64), cdelt = peraxis(:cdelt, cdelt, 1.0, Float64),
         crder = peraxis(:crder, crder, 0.0, Float64), csyer = peraxis(:csyer, csyer, 0.0, Float64), crota = zeros(n),
@@ -344,6 +346,8 @@ end
 #  and a WCS that was given to the HDU has its cards made, which replace those of the version, at the place of the first of them, and are at the end of the header if the
 #  header has none. The keywords of the observation, which do not have the version code, replace the cards that have them.
 function writewcs(cards::Cards, wcs::NamedTuple)
+    #  (the WCSs of the columns of a table keep their cards, which have the column numbers)
+    isempty(wcs) || all(w -> w isa WCS, values(wcs)) || return cards
     isempty(wcs) && return cards
     cards = Card{<:Any}[cards...]
     for w in values(wcs)

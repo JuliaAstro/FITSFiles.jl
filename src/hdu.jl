@@ -68,9 +68,9 @@ struct HDU{S <: AbstractHDU}
 	cards::Cards
 	"The data, either an AbstractArray, LazyArray, Tuple, NamedTuple, or Missing"
 	data::Union{AbstractArray, LazyArray, Tuple, NamedTuple, Missing}
-	"The world-coordinate systems (WCS) of the header, as a `NamedTuple` of the [`WCS`](@ref) of each version that it has, which are made when the HDU is: `default` for the primary description, and `A` to `Z` for the alternative descriptions"
+	"The world-coordinate systems (WCS) of the header, as a `NamedTuple` of the [`WCS`](@ref) of each version that it has, which are made when the HDU is: `default` for the primary description, and `A` to `Z` for the alternative descriptions. A table has those of the pixel list the same way, and the image in the cells of a column of a binary table as a `NamedTuple` of its versions under the name of the column, e.g., `hdu.wcs.flux.default`"
 	wcs::NamedTuple
-	HDU{S}(cards, data, wcs = ()) where S <: AbstractHDU = new{S}(cards, data, makewcs(cards, givenwcs(wcs)))
+	HDU{S}(cards, data, wcs = ()) where S <: AbstractHDU = new{S}(cards, data, makewcs(S, cards, givenwcs(wcs)))
 end
 
 const BLOCKLEN    = 2880

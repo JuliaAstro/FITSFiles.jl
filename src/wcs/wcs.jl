@@ -40,7 +40,9 @@ struct WCSCard
     j::Int
     version::Char
     index::Int
+    column::Int
 end
+WCSCard(name, i, j, version, index) = WCSCard(name, i, j, version, index, 0)
 
 #  The version code of the text of a pattern, which is a blank if it has none
 versioncode(text::AbstractString) = isempty(text) ? ' ' : first(text)
@@ -82,19 +84,29 @@ wcsversions(hdu::HDU) = wcsversions(getfield(hdu, :cards))
 
 wcskeywords(hdu::HDU, version::Char = ' ') = wcskeywords(getfield(hdu, :cards), version)
 
-#  The keywords of a version of a WCS, as a `NamedTuple` of the fields of a `WCS`, with the default values of the standard
-function wcskeywords(cards::Cards, version::Char = ' ')
+#  The keywords of a version of a WCS, as a `NamedTuple` of the fields of a `WCS`, with the default values of the standard. The form of the keywords is `:image`, for an image
+#  array, `:bintable`, for the image array of the column of a binary table, or `:pixellist`, for the columns of the coordinates of a pixel list (Sect. 8.2 and Table 22).
+function wcskeywords(cards::Cards, version::Char = ' '; form::Symbol = :image, column::Integer = 0)
     (version == ' ' || 'A' <= version <= 'Z') || throw(ArgumentError(
         "The version of a WCS is a blank, for the primary description, or a letter from A to Z, but it is $(repr(version)) (Sect. 8.2.1)."))
     #  The cards of the version, with their values
+    classify = form == :bintable ? bintablecard : form == :pixellist ? pixellistcard : wcscard
     found = WCSCard[]
     values = Any[]
     for (index, card) in enumerate(cards)
-        wcs = wcscard(card.key, index)
-        if !isnothing(wcs) && wcs.version == version
+        wcs = classify(card.key, index)
+        if !isnothing(wcs) && wcs.version == version && (form != :bintable || wcs.column == column)
             push!(found, wcs)
             push!(values, joinvalue(cards, index))
         end
+    end
+    #  The axes of a pixel list are the columns of its coordinates, which the keywords number, and the axes of the WCS are those columns in order
+    axiscolumns = Int[]
+    if form == :pixellist
+        axiscolumns = sort!(unique!(reduce(vcat, (pixellistcolumns(wcs) for wcs in found); init = Int[])))
+        number = Dict(c => k for (k, c) in enumerate(axiscolumns))
+        found = [pixellistcolumns(wcs) |> isempty ? wcs : WCSCard(wcs.name, get(number, wcs.i, wcs.i), wcs.name in ("PC", "CD") ? get(number, wcs.j, wcs.j) : wcs.j, wcs.version,
+            wcs.index, wcs.column) for wcs in found]
     end
     #  The keyword of a card, which the messages say
     keyword(wcs::WCSCard) = cards[wcs.index].key
@@ -137,8 +149,14 @@ function wcskeywords(cards::Cards, version::Char = ' ')
         @problem "WCSAXES$(version == ' ' ? "" : version) must be a positive integer (Sect. 8.2), but its value is $declared. It is read as the number of axes of the keywords."
         declared = nothing
     end
-    naxis = findfirst(card -> card.key == "NAXIS", cards)
-    naxis = isnothing(naxis) ? 0 : (v = joinvalue(cards, naxis); v isa Integer && !(v isa Bool) ? Int(v) : 0)
+    naxis = if form == :image
+        naxis = findfirst(card -> card.key == "NAXIS", cards)
+        isnothing(naxis) ? 0 : (v = joinvalue(cards, naxis); v isa Integer && !(v isa Bool) ? Int(v) : 0)
+    elseif form == :bintable
+        tabledimensions(cards, column)
+    else
+        length(axiscolumns)
+    end
     #  (the number of a parameter, which PVi_ma and PSi_ma have as j, is not an axis)
     largest = maximum((wcs.name in ("PV", "PS") ? wcs.i : max(wcs.i, wcs.j) for wcs in found); init = 0)
     naxes = isnothing(declared) ? max(naxis, largest) : declared
@@ -268,7 +286,10 @@ function wcskeywords(cards::Cards, version::Char = ' ')
 
     #  The keywords of the observation, which do not have the version code
     function unversioned(key, convert, default)
-        k = findfirst(card -> card.key == key, cards)
+        #  (the keywords of the observation of a table have the column, DOBSn, MJDOBn, DAVGn, MJDAn, OBSGXn, OBSGYn, and OBSGZn, and the others are those of the header)
+        tablekey = form == :image || !haskey(WCSOBSERVATIONKEYS, key) ? key : WCSOBSERVATIONKEYS[key] * string(form == :bintable ? column : isempty(axiscolumns) ? 0 : first(axiscolumns))
+        k = findfirst(card -> card.key == tablekey, cards)
+        isnothing(k) && (k = findfirst(card -> card.key == key, cards))
         isnothing(k) && return default
         value = joinvalue(cards, k)
         if convert === Float64
@@ -308,7 +329,7 @@ function wcskeywords(cards::Cards, version::Char = ' ')
     #  The MJD-OBS is that of DATE-OBS if it is not given (Sect. 8.3)
     isnothing(mjdobs) && !isnothing(dateobs) && (mjdobs = datetomjd(dateobs))
 
-    (; version, name, naxes, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, sip, wat, distortions, lonpole, latpole, radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, dverr, obsgeo, mjdobs, dateobs,
+    (; version, name, naxes, columns = form == :bintable ? [Int(column)] : axiscolumns, ctype, cunit, cname, crpix, crval, cdelt, crder, csyer, crota, pc, cd, pv, ps, sip, wat, distortions, lonpole, latpole, radesys, equinox, restfrq, restwav, specsys, ssysobs, ssyssrc, velosys, zsource, velangl, dverr, obsgeo, mjdobs, dateobs,
         mjdavg = unversioned("MJD-AVG", Float64, nothing), dateavg = unversioned("DATE-AVG", String, nothing), time, phase)
 end
 
