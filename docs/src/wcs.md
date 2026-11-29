@@ -242,7 +242,8 @@ scanning the coordinate array. No unit conversion is made: the coordinates are i
 
 The table is in another HDU, which may follow the image, so the HDUs of a file that are read by [`fits`](@ref) have their `-TAB` WCSs made when all of the HDUs are read. A WCS
 that is made apart from the file, or of an HDU that is made in memory, is given the HDUs that have the tables with the keyword `tables`, and its cards are
-written with the HDU (see Writing), while the table is an HDU of the file that the user makes.
+written with the HDU (see Writing), while the table is an HDU of the file that the user makes. The `-TAB` axes of the WCS of a table, of the image of a column (`1CTYP2 = 'WAVE-TAB'`,
+`1S2_0 = 'WCS-TAB'`, `1S2_1 = 'WAVELENGTH'`) or of a pixel list (`TCTYP3`, `TS3_0`, `TS3_1`), are made the same way (see Table columns).
 
 ```julia
 julia> table = HDU(Bintable, (WAVELENGTH = [reshape([4000.0, 4010.0, 4025.0, 4045.0], 1, :)],), Card[Card("EXTNAME", "WCS-TAB")]);

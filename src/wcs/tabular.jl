@@ -148,5 +148,15 @@ function maketables!(hdus::AbstractVector)
         end
         isempty(made) || (hdus[j] = withwcs(hdu, (values(hdu.wcs)..., made...)))
     end
+    #  (the tables, whose WCSs of the image of a column and of the pixel list have the -TAB axes of the keywords of a table, have them made too, with the WCSs that are made as they are)
+    for (j, hdu) in enumerate(hdus)
+        S = typeofhdu(hdu)
+        (S === Table || S === Bintable) || continue
+        made = makecolumnwcs(getfield(hdu, :cards), hdu.wcs, S, hdus)
+        count(w -> w isa WCS, wcsleaves(made)) > count(w -> w isa WCS, wcsleaves(hdu.wcs)) && (hdus[j] = withwcs(hdu, made))
+    end
     hdus
 end
+
+#  The WCSs of the pixel list of a table, and of the images of its columns
+wcsleaves(wcs::NamedTuple) = reduce(vcat, (value isa WCS ? [value] : collect(values(value)) for value in values(wcs)); init = WCS[])

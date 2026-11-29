@@ -994,6 +994,48 @@
             HDU(Bintable, two; wcs = (; a = WCS(; ctype = ["TT"], time = ["TIMESYS" => "TT"]), b = WCS(; ctype = ["TAI"], time = ["TIMESYS" => "TAI"])))])
     end
 
+    @testset "table lookup axes of tables" begin
+        #  the -TAB axis of the image in the cell of a column, or of a pixel list, has its coordinates in the binary table of another HDU, as for an image (Sect. 6.1.3), and the WCS is made
+        #  when all of the HDUs of the file are read, whatever their order
+        lookup = HDU(Bintable, (WAVELENGTH = [reshape([4000.0, 4010.0, 4025.0, 4045.0], 1, :)], INDEX = [[1.0, 2.0, 4.0, 5.0]]), Card{<:Any}[Card("EXTNAME", "WCS-TAB")])
+        #  (a table alone does not have the lookup, which is a warning that the file does not have)
+        spectra, list = FITSFiles.Logging.with_logger(FITSFiles.Logging.NullLogger()) do
+            HDU(Bintable, (id = Int32[1, 2], spec = [ones(Float32, 4), ones(Float32, 4)]), Card{<:Any}[Card("1CTYP2", "WAVE-TAB"), Card("1CUNI2", "Angstrom"), Card("1S2_0", "WCS-TAB"),
+                Card("1S2_1", "WAVELENGTH")]), HDU(Bintable, (a = Float32[1, 2], b = Float32[3, 4], x = Float32[5, 6]), Card{<:Any}[Card("TCTYP3", "WAVE-TAB"), Card("TS3_0", "WCS-TAB"),
+                Card("TS3_1", "WAVELENGTH"), Card("TS3_2", "INDEX")])
+        end
+        for hdus in ([HDU(Primary), spectra, list, lookup], [HDU(Primary), lookup, spectra, list])
+            io = IOBuffer()
+            write(io, hdus)
+            seekstart(io)
+            got = fits(io)
+            spec = got[findfirst(h -> haskey(getfield(h, :cards), "1CTYP2"), got)]
+            pixels = got[findfirst(h -> haskey(getfield(h, :cards), "TCTYP3"), got)]
+            @test keys(spec.wcs) == (:spec,) && spec.wcs.spec.default([2.5]) ≈ [4017.5] && FITSFiles.inverse(spec.wcs.spec.default)([4017.5]) ≈ [2.5] && spec.wcs.spec.default.columns == [2]
+            @test keys(pixels.wcs) == (:default,) && pixels.wcs.default([1.0]) ≈ [4000.0] && pixels.wcs.default([3.0]) ≈ [4017.5] && pixels.wcs.default([4.0]) ≈ [4025.0] && pixels.wcs.default.columns == [3]
+            #  (and the file is written as it is)
+            io2 = IOBuffer()
+            write(io2, got)
+            seekstart(io2)
+            @test take!(io2) == take!(io)
+        end
+        #  the table alone does not have the lookup, and the table of a file that has no such table does not have it, which is a warning
+        @test_logs (:warn, r"The WCS of version ' ' of the column spec cannot be made: CTYPE1 is \"WAVE-TAB\", whose coordinates are in a binary table of another HDU of the file, which is not given") HDU(Bintable,
+            (id = Int32[1], spec = [ones(Float32, 4)]), Card{<:Any}[Card("1CTYP2", "WAVE-TAB"), Card("1S2_0", "WCS-TAB"), Card("1S2_1", "WAVELENGTH")])
+        io = IOBuffer()
+        write(io, [HDU(Primary), spectra])
+        seekstart(io)
+        @test_logs (:warn, r"The WCS of version ' ' of the column spec cannot be made: The file has no binary table with the EXTNAME \"WCS-TAB\"") @test isempty(fits(io)[2].wcs)
+        #  the WCS that is given to a table has the table of the lookup, and has its cards written
+        w = WCS(; ctype = ["WAVE-TAB"], cunit = ["Angstrom"], ps = [(1, 0) => "WCS-TAB", (1, 1) => "WAVELENGTH"], tables = lookup, columns = [2])
+        given = HDU(Bintable, (id = Int32[1, 2], spec = [ones(Float32, 4), ones(Float32, 4)]); wcs = (; spec = w))
+        @test given.wcs.spec.default([2.5]) ≈ [4017.5]
+        io = IOBuffer()
+        write(io, [HDU(Primary), given, lookup])
+        seekstart(io)
+        @test fits(io)[2].wcs.spec.default([2.5]) ≈ [4017.5]
+    end
+
     @testset "time keywords of tables" begin
         #  a column has its own reference position and direction (TRPOSn and TRDIRn, Sects. 9.2.3 and 9.2.4), which override those of the header, and the zero point and the period of
         #  a phase axis (iCZPHn and iCPERn, and iCZPna and iCPRna of an alternative description), and the keywords of a table, TIMEOFFS, TIMEDEL, and TIMEPIXR, are allowed
