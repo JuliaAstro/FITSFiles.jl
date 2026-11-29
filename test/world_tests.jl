@@ -1217,6 +1217,133 @@
         @test_throws ArgumentError wcscards(reframe(w, "LSRK"))
     end
 
+    @testset "time scales and units of time axes" begin
+        #  the world coordinate of a time axis is the time since the reference time, which is the same number of days in every scale, so the coordinate in another scale is the time of the
+        #  same instant since it: UTC has the leap seconds, TAI is 37 s ahead of it in 2020, TT is 32.184 s ahead of TAI, and GPS is 19 s behind TAI
+        series(ctype = "UTC"; mjdref = 58849.0, kwargs...) = WCS(; ctype = [ctype], crpix = [1.0], crval = [0.0], cdelt = [1.0], cunit = ["s"], time = ["MJDREF" => mjdref], kwargs...)
+        utc = series()
+        elapsed(w, t) = only(w([t + 1.0]))
+        @test elapsed(retime(utc; scale = "TAI"), 0.0) ≈ 37.0 atol = 1.0e-6
+        @test elapsed(retime(utc; scale = "TT"), 0.0) ≈ 69.184 atol = 1.0e-6
+        @test elapsed(retime(utc; scale = "GPS"), 0.0) ≈ 18.0 atol = 1.0e-6
+        @test elapsed(retime(utc; scale = "TAI"), 100.0) ≈ 137.0 atol = 1.0e-6
+        #  (the synonyms, the realizations, and the scale of TIMESYS are the same scales)
+        for (name, canonical) in (("IAT", "TAI"), ("TDT", "TT"), ("ET", "TT"), ("tt(TAI)", "TT"), ("TT(BIPM08)", "TT"))
+            @test elapsed(retime(utc; scale = name), 5.0) == elapsed(retime(utc; scale = canonical), 5.0)
+        end
+        @test elapsed(retime(series("TT(TAI)"); scale = "UTC"), 69.184) ≈ 0.0 atol = 1.0e-6
+        @test elapsed(retime(series("GMT"); scale = "TAI"), 0.0) ≈ 37.0 atol = 1.0e-6
+        #  the leap second of the end of 2016: the offset of the TT from the UTC is 68.184 s before it, and 69.184 s after
+        leap = series(; mjdref = 57753.0)
+        @test elapsed(retime(leap; scale = "TT"), 0.0) ≈ 68.184 atol = 1.0e-6
+        @test elapsed(retime(leap; scale = "TT"), 2 * 86400.0) ≈ 2 * 86400.0 + 69.184 atol = 1.0e-6
+        #  the geocentric coordinate time runs faster than the terrestrial time by LG = 6.969290134e-10 (Sect. 4.1.1), from 1977-01-01 (JD 2443144.5003725), and the barycentric
+        #  one is TCB = TDB + LB (JD − 2443144.5003725) 86400 − TDB0, with LB = 1.550519768e-8, TDB0 = −6.55e-5 s
+        tt = series("TT")
+        jd = 2400000.5 + 58849.0
+        @test elapsed(retime(tt; scale = "TCG"), 0.0) ≈ 6.969290134e-10 * 86400 * (jd - 2443144.5003725) atol = 1.0e-9
+        @test elapsed(retime(series("TDB"); scale = "TCB"), 0.0) ≈ 1.550519768e-8 * 86400 * (jd - 2443144.5003725) + 6.55e-5 atol = 1.0e-4
+        #  the difference TDB − TT is the annual term 1.657 ms sin g, within 2 ms (g = 357.53° + 0.98560028° (JD − 2451545)), and the topocentric terms are of microseconds
+        for day in (0.0, 91.0, 182.0, 273.0)
+            g = deg2rad(357.53 + 0.98560028 * (jd + day - 2451545.0))
+            @test elapsed(retime(series("TT"; mjdref = 58849.0 + day); scale = "TDB"), 0.0) ≈ 0.001657 * sin(g) + 0.000014 * sin(2g) atol = 5.0e-5
+        end
+        geocentric, topocentric = retime(tt; scale = "TDB"), retime(series("TT"; obsgeo = (6378137.0, 0.0, 0.0)); scale = "TDB")
+        @test 0.0 < abs(elapsed(topocentric, 0.0) - elapsed(geocentric, 0.0)) < 3.0e-6
+        #  UT1 needs UT1 − UTC in seconds
+        @test elapsed(retime(utc; scale = "UT1", dut1 = -0.2), 0.0) ≈ -0.2 atol = 1.0e-9
+        @test elapsed(retime(series("UT1"); scale = "UTC", dut1 = -0.2), 0.0) ≈ 0.2 atol = 1.0e-9
+        @test_throws ArgumentError("The conversion of UT1 needs UT1 − UTC in seconds, dut1, which the keywords of the WCS do not have.") retime(utc; scale = "UT1")(Float64[1.0])
+        @test_throws ArgumentError("The conversion of UT1 needs UT1 − UTC in seconds, dut1, which the keywords of the WCS do not have.") retime(series("UT1"); scale = "UTC")([1.0])
+        #  the units of Table 34: the day and the minute are 86400 s and 60 s, the year and the century are 365.25 days and 100 of them
+        @test elapsed(retime(utc; unit = "d"), 86400.0) ≈ 1.0 && elapsed(retime(utc; unit = "min"), 120.0) ≈ 2.0 && elapsed(retime(utc; unit = "h"), 7200.0) ≈ 2.0
+        @test elapsed(retime(utc; unit = "a"), 365.25 * 86400) ≈ 1.0 && elapsed(retime(utc; unit = "yr"), 365.25 * 86400) ≈ 1.0 && elapsed(retime(utc; unit = "cy"), 36525.0 * 86400) ≈ 1.0
+        @test elapsed(retime(utc; unit = "ta"), 365.24219040211236 * 86400) ≈ 1.0 && elapsed(retime(utc; unit = "Ba"), 365.2421987817 * 86400) ≈ 1.0
+        #  (the unit and the scale together, from the unit of the keywords, CUNIT, or TIMEUNIT, to the one that is asked for, which is the time of the instant since the reference time)
+        days = series(; cunit = ["d"])
+        @test elapsed(retime(days; unit = "s"), 1.0) ≈ 86400.0
+        @test elapsed(retime(series(; cunit = [""], time = ["MJDREF" => 58849.0, "TIMEUNIT" => "h"]); unit = "min"), 2.0) ≈ 120.0
+        @test elapsed(retime(utc; scale = "TT", unit = "d"), 0.0) ≈ 69.184 / 86400 atol = 1.0e-12
+        @test retime(utc; unit = "d").cunit == ["d"] && retime(utc; scale = "TT").ctype == ["TT"] && retime(utc; scale = "TT").cunit == ["s"]
+        @test retime(utc) === utc
+        #  the inverse is the transformation of the coordinates in the scale and the unit to the pixels, for the scales, and the axes of the other coordinates
+        for scale in ("TAI", "TT", "GPS", "TCG", "TDB", "TCB"), unit in ("s", "d")
+            r = retime(utc; scale, unit)
+            @test inverse(r)(r([4.5])) ≈ [4.5] && inverse(inverse(r))([4.5]) ≈ r([4.5])
+        end
+        #  the time axis of a cube, whose coordinate type is TIME, has the scale TIMESYS (UTC), which the result has
+        cube(extra...) = WCS(; ctype = ["RA---TAN", "DEC--TAN", "TIME"], crpix = [1.0, 1.0, 1.0], crval = [10.0, 20.0, 5.0], cdelt = [-0.01, 0.01, 2.0], cunit = ["deg", "deg", "s"],
+            time = ["MJDREF" => 58849.0, extra...])
+        c = cube()
+        r = retime(c; scale = "TT")
+        @test r.time["TIMESYS"] == "TT" && r.ctype[3] == "TIME"
+        @test r([1.0, 1.0, 3.0])[3] ≈ 5.0 + 4.0 + 69.184 atol = 1.0e-6
+        @test r([1.0, 1.0, 3.0])[1:2] == c([1.0, 1.0, 3.0])[1:2]
+        @test retime(cube("TIMESYS" => "TAI"); scale = "UTC")([1.0, 1.0, 1.0])[3] ≈ 5.0 - 37.0 atol = 1.0e-6
+        @test timeaxes(r) == [3] && timereference(r) == timereference(c)
+
+        #  the reference position of the time: the time at another position is the time plus the light time between them, (r_A - r_B) · n / c, for the unit vector n to the source, so a source
+        #  at the longitude of the Earth in the ecliptic, whose heliocentric longitude was 100.2° on 2020-01-01 and distance 0.98330 AU (the light time of 1 AU is 499.00478 s), has the light time of
+        #  the distance of the Earth from the Sun to the Sun, and its antipode has the opposite sign
+        function equatorial(λ, β = 0.0)
+            ε = deg2rad(23.439291)
+            x, y, z = cosd(β) * cosd(λ), cosd(β) * sind(λ), sind(β)
+            (mod(rad2deg(atan(cos(ε) * y - sin(ε) * z, x)), 360), rad2deg(asin(sin(ε) * y + cos(ε) * z)))
+        end
+        earth = WCS(; ctype = ["TT"], crpix = [1.0], crval = [0.0], cdelt = [1.0], cunit = ["s"], time = ["MJDREF" => 58849.0, "TREFPOS" => "GEOCENTER"])
+        sun = elapsed(retime(earth; position = "HELIOCENTER", direction = equatorial(100.2)), 0.0)
+        @test sun ≈ 499.00478 * 0.98330 atol = 0.3
+        @test elapsed(retime(earth; position = "BARYCENTER", direction = equatorial(100.2)), 0.0) ≈ sun atol = 6.0
+        @test elapsed(retime(earth; position = "BARYCENTER", direction = equatorial(280.2)), 0.0) == -elapsed(retime(earth; position = "BARYCENTER", direction = equatorial(100.2)), 0.0)
+        @test abs(elapsed(retime(earth; position = "BARYCENTER", direction = equatorial(190.2)), 0.0)) < 6.0
+        @test abs(elapsed(retime(earth; position = "EMBARYCENTER", direction = equatorial(100.2)), 0.0)) < 0.0165
+        #  (the light time of the observatory is the position of the observatory, which the pole has on the axis of the Earth, the celestial pole to the precession and the nutation, 0.3° in 2020)
+        pole = WCS(; ctype = ["TT"], crpix = [1.0], crval = [0.0], cdelt = [1.0], cunit = ["s"], time = ["MJDREF" => 58849.0], obsgeo = (0.0, 0.0, 6356752.0))
+        @test elapsed(retime(pole; position = "GEOCENTER", direction = (123.0, 30.0)), 0.0) ≈ 6356752.0 * sind(30.0) / 299792458.0 atol = 2.0e-4
+        @test elapsed(retime(pole; position = "GEOCENTER", direction = (123.0, -90.0)), 0.0) ≈ -6356752.0 / 299792458.0 atol = 2.0e-4
+        @test abs(elapsed(retime(series("TT"; obsgeo = (6378137.0, 0.0, 0.0)); position = "GEOCENTER", direction = (50.0, 20.0)), 0.0)) <= 6378137.0 / 299792458.0
+        #  (the first three characters of the name are the significant ones, and the position of the keywords, TREFPOS, is the start, which the result has changed)
+        @test elapsed(retime(earth; position = "BAR", direction = (10.0, 20.0)), 0.0) == elapsed(retime(earth; position = "BARYCENTER", direction = [10.0, 20.0]), 0.0)
+        @test retime(earth; position = "bary", direction = (1.0, 2.0)).time["TREFPOS"] == "BARYCENTER" && earth.time["TREFPOS"] == "GEOCENTER" && retime(earth; position = "GEOCENTER") !== earth
+        #  (a position that is the same does not need the direction, and a position needs one if it is not)
+        @test elapsed(retime(earth; position = "GEOCENTER"), 3.0) == 3.0
+        #  the scale and the position are both converted, and the inverse is the one of the positions as well
+        direction = equatorial(100.2)
+        both = retime(series("UTC"; obsgeo = (6378137.0, 0.0, 0.0)); scale = "TDB", position = "BARYCENTER", direction)
+        steps = retime(retime(series("UTC"; obsgeo = (6378137.0, 0.0, 0.0)); position = "BARYCENTER", direction); scale = "TDB")
+        @test elapsed(both, 0.0) ≈ elapsed(steps, 0.0) atol = 1.0e-6
+        for position in ("TOPOCENTER", "GEOCENTER", "BARYCENTER", "HELIOCENTER", "EMBARYCENTER"), scale in ("UTC", "TDB")
+            r = retime(series("UTC"; obsgeo = (6378137.0, 0.0, 0.0), time = ["MJDREF" => 58849.0, "TREFPOS" => "TOPOCENTER"]); scale, position, direction)
+            @test inverse(r)(r([1234.5])) ≈ [1234.5] atol = 1.0e-9
+        end
+        #  the direction that is not given is the celestial reference value of the WCS
+        celestial = WCS(; ctype = ["RA---TAN", "DEC--TAN", "TT"], crpix = [1.0, 1.0, 1.0], crval = [equatorial(100.2)..., 0.0], cdelt = [-0.01, 0.01, 1.0], cunit = ["deg", "deg", "s"],
+            time = ["MJDREF" => 58849.0, "TREFPOS" => "GEOCENTER"])
+        @test retime(celestial; position = "BARYCENTER")([1.0, 1.0, 1.0])[3] == elapsed(retime(earth; position = "BARYCENTER", direction = equatorial(100.2)), 0.0)
+        @test_throws ArgumentError("The WCS has no celestial axes, whose directions give the reference direction of the time.") retime(earth; position = "BARYCENTER")
+        @test_throws ArgumentError("The direction is the longitude and the latitude in degrees of the ICRS, (longitude, latitude), but it is \"north\".") retime(earth; position = "BARYCENTER", direction = "north")
+        @test_throws ArgumentError("The time reference position TOPOCENTER needs the position of the observatory, OBSGEO-X, OBSGEO-Y, and OBSGEO-Z, which the WCS does not have.") retime(series("TT");
+            position = "GEOCENTER", direction = (1.0, 2.0))([1.0])
+        for name in ("JUPITER", "RELOCATABLE", "CUSTOM", "GALACTIC")
+            @test_throws ArgumentError("The time reference position $(repr(name)) has no position: the positions are BARYCENTER, EMBARYCENTER, GEOCENTER, HELIOCENTER and TOPOCENTER.") retime(earth; position = name)
+        end
+        @test_throws ArgumentError("The time reference position \"FOO\" is not one of Table 3 of Paper VII: the positions that the conversion knows are BARYCENTER, EMBARYCENTER, GEOCENTER, HELIOCENTER and TOPOCENTER.") retime(earth; position = "FOO")
+
+        #  the WCS and the scales that cannot be converted are errors
+        @test_throws ArgumentError("The WCS has no time axis, whose CTYPE is TIME or one of the time scales of Table 30 of the standard.") retime(WCS(; ctype = ["FREQ"]); scale = "TT")
+        @test_throws ArgumentError("The time scale LOCAL is a local clock, with no conversion to another time scale (Sect. 4.1.1 of Paper VII).") retime(utc; scale = "LOCAL")
+        @test_throws ArgumentError("The time scale LOCAL is a local clock, with no conversion to another time scale (Sect. 4.1.1 of Paper VII).") retime(series("LOCAL"); scale = "TT")
+        @test_throws ArgumentError("The time scale \"FOO\" is not one that has a conversion: TAI, TT, GPS, UTC, UT1, TCG, TDB, TCB, ET, GMT, IAT or TDT.") retime(utc; scale = "FOO")
+        @test_throws ArgumentError("The unit $(repr("fortnight")) is not one of Ba, a, cy, d, h, min, s, ta or yr (Table 34 of the standard).") retime(utc; unit = "fortnight")
+        @test_throws ArgumentError("The unit of the time axis is \"fortnight\", but it must be one of Ba, a, cy, d, h, min, s, ta or yr (Table 34 of the standard).") retime(series(; cunit = ["fortnight"]); unit = "s")
+        #  the keywords of the result are not those of its transformation, so it cannot be written, which the cards of a WCS would be
+        @test_throws ArgumentError write(IOBuffer(), [HDU(Primary), HDU(Image, ones(Float32, 2); wcs = retime(utc; scale = "TT"))])
+        @test_throws ArgumentError wcscards(retime(utc; unit = "d"))
+        #  (and a reframed and a retimed WCS are both derived)
+        @test_throws ArgumentError wcscards(retime(reframe(WCS(; ctype = ["RA---TAN", "DEC--TAN", "FREQ", "UTC"], crval = [10.0, 20.0, 1.4e9, 0.0], specsys = "BARYCENT", ssysobs = "BARYCENT", dateobs = "2020-01-01",
+            time = ["MJDREF" => 58849.0]), "HELIOCEN"); scale = "TT"))
+    end
+
     @testset "time keywords of tables" begin
         #  a column has its own reference position and direction (TRPOSn and TRDIRn, Sects. 9.2.3 and 9.2.4), which override those of the header, and the zero point and the period of
         #  a phase axis (iCZPHn and iCPERn, and iCZPna and iCPRna of an alternative description), and the keywords of a table, TIMEOFFS, TIMEDEL, and TIMEPIXR, are allowed

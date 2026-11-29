@@ -79,6 +79,9 @@ The fields are the keywords:
 A keyword that is deprecated, i.e., CROTAi, EPOCH, RADECSYS, and RESTFREQ, is read for the primary description, with a warning, since a new FITS file
 should not have it. A keyword that has an axis whose number is more than WCSAXESa is not used.
 """
+#  The transformation of a WCS that is made from that of another, by `reframe` or `retime`, whose keywords are not those of its transformation, so its cards cannot be made
+abstract type DerivedTransform end
+
 struct WCS{F, B}
     version::Char
     name::String
@@ -272,8 +275,8 @@ wcscards(WCS(; ctype = ["FREQ"], columns = [3]); form = FITSFiles.BintableForm(3
 ```
 """
 function wcscards(wcs::WCS; form::WCSForm = ImageForm())
-    wcs.forward isa ReframedForward && throw(ArgumentError("The WCS of version $(repr(wcs.version)) has been reframed by `reframe`: its keywords are not those of its transformation, " *
-        "so its cards cannot be made."))
+    wcs.forward isa DerivedTransform && throw(ArgumentError("The WCS of version $(repr(wcs.version)) has been converted by `reframe` or `retime`: its keywords are not those of its " *
+        "transformation, so its cards cannot be made."))
     any(!iszero, wcs.crota) && throw(ArgumentError("CROTAi is deprecated (Sect. 8.2), and is not written: the WCS of version $(repr(wcs.version)) must have the PCi_j or " *
         "CDi_j matrix instead."))
     checkform(form, wcs)
