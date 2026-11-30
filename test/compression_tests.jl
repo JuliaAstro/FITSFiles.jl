@@ -166,7 +166,7 @@ end
         list = encode(plio(mask), mask)
         @test list == Int16[0, 7, -100, 20, 0, 0, 0, 2, 16387, 8196, 2, 16388, 12290, 4, 16386, 12289, 1, 16389, 12289, 20483]
         @test decode(plio(mask), list) == mask
-        for values in (fill(Int16(4), 40), zeros(Int16, 33), Int16.(draw(200, 0, 9)), Int16.(draw(120, 0, 4095)), Int16.(draw(40, -5, 5)), Int16.(0:30), Int16[1], Int16[0, 1, 0])
+        for values in (fill(Int16(4), 40), zeros(Int16, 33), Int16.(draw(200, 0, 9)), Int16.(draw(120, 0, 4095)), Int16.(draw(40, 0, 5)), Int16.(0:30), Int16[1], Int16[0, 1, 0])
             @test decode(plio(values), encode(plio(values), values)) == values
         end
         #  the pixels of a part of the tile are those of a view of it, and the number of pixels is that of the tile
@@ -187,6 +187,16 @@ end
         @test encode(plio(Int16[0]), Int16[0]) == Int16[0, 7, -100, 8, 0, 0, 0, 1]
         @test encode(plio(Int16[0, 3, 3, 0]), Int16[0, 3, 3, 0]) == Int16[0, 7, -100, 11, 0, 0, 0, 8194, 1, 16386, 1]
         @test encode(plio(Int16[1, 1, 1, 1, 0, 0, 9000, 9000, 2]), Int16[1, 1, 1, 1, 0, 0, 9000, 9000, 2]) == Int16[0, 7, -100, 15, 0, 0, 0, 16388, 4904, 2, 2, 16386, 4098, 0, 16385]
+        #  the values are the integers from 0 to 2^24, which are decoded as Int32 (the list of more than 32767 instructions has its length in two integers), and the lists of cfitsio of them
+        huge = draw(20000, 0, 2^24)
+        list = encode(plio(huge), huge)
+        @test length(list) > 32767 && decode(plio(huge), list) == huge && eltype(decode(plio(huge), list)) == Int32
+        @test encode(plio(Int32[0, 100000, 100000, 3, 16777216, 0]), Int32[0, 100000, 100000, 3, 16777216, 0]) ==
+            Int16[0, 7, -100, 18, 0, 0, 0, 5792, 24, 1, 16386, 4099, 0, 16385, 4096, 4096, 16385, 1]
+        @test encode(plio(Int32[70000]), Int32[70000]) == Int16[0, 7, -100, 10, 0, 0, 0, 4464, 17, 16385]
+        @test encode(plio(UInt8[1, 2]), UInt8[1, 2]) == encode(plio(Int16[1, 2]), Int16[1, 2])
+        @test_throws ArgumentError("The PLIO compression is of the values from 0 to 16777216 (2^24), but the tile has the value -1.") encode(plio(Int16[0, -1]), Int16[0, -1])
+        @test_throws ArgumentError("The PLIO compression is of the values from 0 to 16777216 (2^24), but the tile has the value 16777217.") encode(plio(Int32[16777217]), Int32[16777217])
     end
 
     ####    H-compress    ####
