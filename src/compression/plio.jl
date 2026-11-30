@@ -1,20 +1,30 @@
-module PLIOCompression
+####    PLIO compression of the integers of a tile (Sect. 10.4.3 of the standard)
 
-using Statistics
+"""
+    PLIO(; npix)
 
-export encode, decode, PLIO
+The IRAF pixel list compression of the `npix` 16-bit integers of a tile (`ZCMPTYPE = 'PLIO_1'`, Sect. 10.4.3 of the standard), which compresses the masks and the pixels whose values are
+mostly repeated, as the lists of the values and the numbers of repeats, and has no parameters, but the number of pixels of the tile, which the list does not say (`ZTILE`).
 
-abstract type CompressionType end
-abstract type PLIO <: CompressionType end
+`encode(plio, data)` is the list of 16-bit integers of the `npix` pixels of `data`, and `decode(plio, list)` is the `npix` pixels.
+"""
+struct PLIO <: CompressionType
+    npix::Int
+    function PLIO(npix::Integer)
+        npix >= 1 || throw(ArgumentError("The number of pixels of the PLIO compression is a positive integer, but it is $npix."))
+        new(npix)
+    end
+end
+PLIO(; npix::Integer) = PLIO(npix)
 
 const MAX_VAL = 4096
 
 """
-    count(input::AbstractVector)
+    runs(input::AbstractVector)
 
 Counts the amount and value of consecutive integers as well as the number of preceding zeros and stores them in an n by 3 array.
 """
-function count(input::AbstractVector)
+function runs(input::AbstractVector)
     output = zeros(Int,length(input), 3)
     val = input[1]
     ct = 0
@@ -47,11 +57,11 @@ function count(input::AbstractVector)
 end
 
 """
-    write(list::AbstractArray, pixelval::Int, n::Int, nz::Int, op::Int, hi::Int)
+    putrun(list::AbstractArray, pixelval::Int, n::Int, nz::Int, op::Int, hi::Int)
 
 Takes a value, consecutive value count, and preceding zero count and encodes to the given list using the PLIO algorithm.
 """
-function write(list::AbstractArray, pixelval::Int, n::Int, nz::Int, op::Int, hi::Int)
+function putrun(list::AbstractArray, pixelval::Int, n::Int, nz::Int, op::Int, hi::Int)
     diff = pixelval - hi
     if diff != 0
         hi = pixelval
@@ -93,28 +103,22 @@ Convert an integer vector to a PLIO line list.
 """
 
 """
-    encode(::Type{PLIO}, input::AbstractVector{<:Int16};
-           xstart::Int = 1, npix::Int = length(input))
+    encode(plio::PLIO, input::AbstractVector{<:Int16}) -> Vector{Int16}
 
-Encodes the input vector using the PLIO algorithm.
-xstart: index of input vector to begin encoding at. Defaults to the first index.
-npix: Number of pixels to encode. Defaults to the full vector.
+Encodes the `plio.npix` pixels of the input vector using the PLIO algorithm.
 """
-function encode(::Type{PLIO}, input::AbstractVector{<:Int16};
-                xstart::Int = 1, npix::Int = length(input))
-    xend = min(xstart + npix - 1, length(input))
-    if npix <= 0 || xstart > xend
-        return
-    end
+function encode(plio::PLIO, input::AbstractVector{<:Int16})
+    npix = plio.npix
+    length(input) == npix || throw(ArgumentError("The tile has $(length(input)) pixels, but the PLIO compression is of $npix."))
     list = zeros(Int16,npix*3 + 8)
     list[1:3] .= (0, 7, -100)
     list[6:7] .= (0, 0)
     op = 8
-    counted = count(input[xstart:xend])
+    counted = runs(input)
     hi = 1
 
     for i in eachindex(counted[:,1])
-        list, op, hi = write(list, counted[i,1], counted[i,2], counted[i,3], op, hi)
+        list, op, hi = putrun(list, counted[i,1], counted[i,2], counted[i,3], op, hi)
     end
     list[4] = (op - 1) % (MAX_VAL*8)
     list[5] = div(op - 1, MAX_VAL*8)
@@ -124,21 +128,15 @@ end
 
 
 """
-    decode(::Type{PLIO}, list::AbstractVector, npix::Int;
-           xstart = 1, output = zeros(Int16,xstart + npix -1))
+    decode(plio::PLIO, list::AbstractVector) -> Vector{Int16}
 
-Decodes the PLIO encoded vector.
-
-### Arguments
-
-- `npix`: Number of pixels to decode. Typically the length of the original vector.
-  If shorter, will only decode that many pixels. If longer, will decode all
-  encoded pixels and fill remaining spots with zeros.
-- `xstart`: index of output vector to begin writing decoded values. Defaults to first index.
-- `output`: Optional output array to write values to. Will otherwise create an array of zeros to write to.
+Decodes the PLIO encoded vector into the `plio.npix` pixels that it was encoded from. If `npix` is less than the number of encoded pixels, only that many are decoded, and if it is more,
+the remaining pixels are zeros.
 """
-function decode(::Type{PLIO}, list::AbstractVector, npix::Int;
-                xstart = 1, output = zeros(Int16,xstart + npix -1))
+function decode(plio::PLIO, list::AbstractVector)
+    npix = plio.npix
+    xstart = 1
+    output = zeros(Int16, npix)
     if list[3] > 0
         len, firstpix = list[3], 4
     else
@@ -216,6 +214,4 @@ function decode(::Type{PLIO}, list::AbstractVector, npix::Int;
         output[i] = 0
     end
     output
-end
-
 end

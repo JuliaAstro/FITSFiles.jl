@@ -1,9 +1,25 @@
-module RiceCompression
+####    Rice compression of the integers of a tile (Sect. 10.4.1 of the standard)
 
-export encode, decode, Rice
+"""
+    Rice{T}(; blocksize = 32, npix)
 
-abstract type CompressionType end
-abstract type Rice <: CompressionType end
+The Rice compression of the `npix` integers of the type `T` of a tile (`ZCMPTYPE = 'RICE_1'`, Sect. 10.4.1 of the standard), where `T` is `Int8`, `Int16`, `Int32`, or `Int64`, the type of
+`BYTEPIX` of 1, 2, 4, or 8 bytes. The field `blocksize` is `ZNAME = 'BLOCKSIZE'`, the number of pixels in a block, which is 32 by default, and `npix` is the number of pixels of the tile,
+which the compressed bytes do not say (`ZTILE`; the last tile of an image is smaller than the others). The tile is encoded as the differences of adjacent pixels in blocks, whose smaller
+values take fewer bits, so a smaller block is better for a tile whose noise varies, but it stores more of the bits that say how many.
+
+`encode(rice, data)` is the bytes of the `npix` integers of `data`, and `decode(rice, bytes)` is the `npix` integers of the type `T`.
+"""
+struct Rice{T <: Union{Int8, Int16, Int32, Int64}} <: CompressionType
+    blocksize::Int
+    npix::Int
+    function Rice{T}(blocksize::Integer, npix::Integer) where T <: Union{Int8, Int16, Int32, Int64}
+        blocksize >= 1 || throw(ArgumentError("The block size of the Rice compression is a positive integer, but it is $blocksize."))
+        npix >= 1 || throw(ArgumentError("The number of pixels of the Rice compression is a positive integer, but it is $npix."))
+        new{T}(blocksize, npix)
+    end
+end
+Rice{T}(; blocksize::Integer = 32, npix::Integer) where T <: Union{Int8, Int16, Int32, Int64} = Rice{T}(blocksize, npix)
 
 """
     write!(encoded::Array{UInt8}, value::Integer, bit_length::Integer, pos::Integer, buffer::UInt8)
@@ -122,29 +138,30 @@ end
 
 
 """
-    encode(::Type{Rice}, data::AbstractVector{<:Integer}; nblock::Integer = 32)
+    encode(rice::Rice{T}, data::AbstractVector{<:Integer}) -> Vector{UInt8}
 
-Encodes an array of integers using Rice coding.
-nblock: Encoding block size. Smaller values result in better rice encoding but more fs values stored.
+Encodes the `npix` integers of `data` as integers of the type `T` with Rice coding in blocks of `rice.blocksize` pixels.
 """
-function encode(::Type{Rice}, data::AbstractVector{<:Integer};
-                nblock::Integer = 32)
+function encode(rice::Rice{T}, data::AbstractVector{<:Integer}) where T
+    length(data) == rice.npix || throw(ArgumentError("The tile has $(length(data)) pixels, but the Rice compression is of $(rice.npix)."))
 
-    #Assign constants based on Int type
-    typelen = sizeof(eltype(data))*8
+    #Assign constants based on the integer type
+    data = T.(data)
+    nblock = rice.blocksize
+    typelen = sizeof(T) * 8
     fsmax = typelen - 3
     fsbits = ndigits(typelen, base = 2) - 1
     bbits = 1 << fsbits
 
     #Initialize encoding variables
-    encoded::Array{UInt8} = zeros(UInt8, sizeof(eltype(data))*length(data)*2)
+    encoded::Array{UInt8} = zeros(UInt8, sizeof(T) * length(data) * 2)
     pos = 1
     buffer::UInt8 = 8
     nx = length(data)
 
     #Encode the initial entry
     lastpix = data[1]
-    encoded, pos, buffer = write!(encoded, lastpix, bbits, pos, buffer)
+    encoded, pos, buffer = write!(encoded, unsigned(lastpix), bbits, pos, buffer)
 
     #Encode pixel differences one block at a time
     thisblock = nblock
@@ -256,6 +273,9 @@ end
 Decodes the values of a block length thisblock
 """
 function decode_block!(encoded::Array{UInt8}, decoded::Vector{<:Integer}, pos::Integer, buffer::UInt8, lastpix::Integer, thisblock::Integer, fsmax::Integer, fsbits::Integer, iter::Int)
+    #The values wrap in the type of the integers, as the differences of the encoder do
+    type = eltype(decoded)
+    wrap(value) = Int(value % type)
     #Decode the fs value
     fs, pos, buffer = binary_decode!(encoded, fsbits, pos, buffer)
     bbits = 1 << fsbits
@@ -265,7 +285,7 @@ function decode_block!(encoded::Array{UInt8}, decoded::Vector{<:Integer}, pos::I
     if(fs > fsmax)
         for _ in 1:thisblock
             diff, pos, buffer = binary_decode!(encoded, bbits, pos, buffer)
-            lastpix += resign(diff)
+            lastpix = wrap(lastpix + resign(diff))
             decoded[iter] = lastpix
             iter += 1
         end
@@ -279,7 +299,7 @@ function decode_block!(encoded::Array{UInt8}, decoded::Vector{<:Integer}, pos::I
     else
         for _ in 1:thisblock
             diff, pos, buffer = decode_value!(encoded, fs-1, pos, buffer)
-            lastpix += diff
+            lastpix = wrap(lastpix + diff)
             decoded[iter] = lastpix
             iter += 1
         end
@@ -289,33 +309,30 @@ function decode_block!(encoded::Array{UInt8}, decoded::Vector{<:Integer}, pos::I
 end
 
 """
-    decode(::Type{Rice}, encoded::Array{UInt8}, nx::Integer, type::Type;
-           nblock::Integer = 32)
+    decode(rice::Rice{T}, encoded::AbstractVector{UInt8}) -> Vector{T}
 
-nx: Number of pixels in original image
-fsbits: Number of bits fs values were stored in
-fsmax: Maximum value for fs. Must be less than 2^fsbits
-nblock: Encoding block size. Smaller values result in better rice encoding but more fs values stored
-Decodes a Rice-coded UInt8 array into its original integer array.
+Decodes the Rice-coded bytes `encoded` into the `rice.npix` integers of the type `T` that they were encoded from, in blocks of `rice.blocksize` pixels.
 """
-function decode(::Type{Rice}, encoded::Array{UInt8}, nx::Integer, type::Type;
-                                nblock::Integer = 32)
+function decode(rice::Rice{T}, encoded::AbstractVector{UInt8}) where T
 
-    #Assign constants based on Int type
-    typelen = sizeof(type)*8
+    #Assign constants based on the integer type
+    nx = rice.npix
+    nblock = rice.blocksize
+    typelen = sizeof(T) * 8
     fsmax = typelen - 3
     fsbits = ndigits(typelen, base = 2) - 1
     bbits = 1 << fsbits
 
     #Initialize decoding variables
-    decoded = zeros(type, nx)
+    encoded = Vector{UInt8}(encoded)
+    decoded = zeros(T, nx)
     pos = 1
     buffer::UInt8 = 8
     iter = 1
 
     #Decode the initial value
     initial, pos, buffer = binary_decode!(encoded, bbits, pos, buffer)
-    lastpix = initial
+    lastpix = Int(initial % T)
 
     #Decode differences one block at a time
     thisblock = nblock
@@ -330,5 +347,3 @@ function decode(::Type{Rice}, encoded::Array{UInt8}, nx::Integer, type::Type;
 
     return decoded
 end
-
-end  # module
