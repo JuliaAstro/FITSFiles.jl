@@ -115,11 +115,11 @@
     invalidstructure(Bintable, "PCOUNT must be non-negative, but its value is -1.", "PCOUNT" => -1)
     @test verified(Bintable, structureheader(Bintable, "PCOUNT" => 0)) isa Any
 
-    #  the HDU types are independent: a keyword of one type is not verified by another type, and the other
+    #  the HDU types are independent: a keyword of one type is not verified by another type (a ZImage is a binary table, so it is verified as one), and the other
     #  keywords are not checked
     others = Dict(FITSFiles.Primary => ["TFIELDS", "THEAP", "TNULL1", "ZBITPIX"], Image => ["TBCOL1", "ZNAXIS"],
         Random => ["TFIELDS"], Table => ["BLANK", "THEAP", "TNULL1", "ZTHEAP"],
-        Bintable => ["BLANK", "TBCOL1", "ZTILELEN"], FITSFiles.ZImage => ["BLANK", "TFIELDS", "ZTHEAP"],
+        Bintable => ["BLANK", "TBCOL1", "ZTILELEN"], FITSFiles.ZImage => ["BLANK", "ZTHEAP"],
         FITSFiles.ZTable => ["BLANK", "THEAP", "ZBLANK"])
     for (type, keys) in others, key in [keys; "BSCALE"; "EQUINOX"; "NAXISX"; "OBJECT"]
         cards = Card{<:Any}[Card(key, 2.5)]
@@ -589,9 +589,9 @@
         "DATE", "DATE-OBS", "EPOCH", "EQUINOX", "EXTEND", "EXTLEVEL", "EXTNAME", "EXTVER", "FZALG", "FZALGOR",
         "FZTILELN", "INHERIT", "INSTRUME", "JDREFI", "MJDREFI", "OBJECT", "OBSERVER", "ORIGIN", "PSCAL", "PTYPE",
         "PZERO", "REFERENC", "TBCOL", "TDIM", "TDISP", "TDMAX", "TDMIN", "TELESCOP", "TFIELDS", "TFORM", "TLMAX",
-        "TLMIN", "TNULL", "TSCAL", "TTYPE", "TUNIT", "TZERO", "WCSAXES", "ZBLANK", "ZBLOCKED", "ZDATASUM",
-        "ZDITHER0", "ZEXTEND", "ZGCOUNT", "ZHECKSUM", "ZMASKCMP", "ZNAME", "ZPCOUNT", "ZQUANTIZ", "ZSIMPLE",
-        "ZTENSION", "ZTHEAP", "ZTILE", "ZVAL"]
+        "TLMIN", "TNULL", "TSCAL", "TTYPE", "TUNIT", "TZERO", "WCSAXES", "ZBITPIX", "ZBLANK", "ZBLOCKED", "ZCMPTYPE",
+        "ZDATASUM", "ZDITHER0", "ZEXTEND", "ZGCOUNT", "ZHECKSUM", "ZIMAGE", "ZMASKCMP", "ZNAME", "ZNAXIS", "ZPCOUNT", "ZQUANTIZ",
+        "ZSIMPLE", "ZTENSION", "ZTHEAP", "ZTILE", "ZVAL"]
         #  the types of HDUs add the roots of their keywords, in their files, to those of the HDUs, which are each once
         @test allunique(FITSFiles.MANDATORYKEYS) && allunique(FITSFiles.RESERVEDKEYS)
         @test sort(FITSFiles.MANDATORYKEYS) == sort(mandatory) && sort(FITSFiles.RESERVEDKEYS) == sort(reserved)
