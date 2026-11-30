@@ -1,0 +1,79 @@
+#  Makes the compressed images that the tests of ZImage read (test/zimage_tests.jl) with the cfitsio library, whose own decompression of each is the expected image, which is
+#  written as an uncompressed file, NAME.expected.fits, beside the compressed file, NAME.fits. The files are not made when the tests run: they are in this directory.
+#  Run it in an environment that has the CFITSIO package: julia --project=<that environment> generate.jl <this directory>
+using CFITSIO
+const LIB = CFITSIO.libcfitsio
+const RICE_1, GZIP_1, GZIP_2, PLIO_1, HCOMPRESS_1, NOCOMPRESS = 11, 21, 22, 31, 41, -1
+const NO_DITHER, SUBTRACTIVE_DITHER_1, SUBTRACTIVE_DITHER_2 = -1, 1, 2
+function check(s, what)
+    s[] == 0 || error("$what failed with status $(s[])")
+end
+function write_compressed(path, image; comptype, tile = nothing, quantize = nothing, method = nothing, scale = nothing, smooth = nothing, seed = nothing, keywords = ())
+    f = CFITSIO.fits_create_file("!" * path)
+    s = Ref{Cint}(0)
+    ccall((:fits_set_compression_type, LIB), Cint, (Ptr{Cvoid}, Cint, Ptr{Cint}), f.ptr, comptype, s); check(s, "type")
+    if !isnothing(tile)
+        t = Clong[tile...]
+        ccall((:fits_set_tile_dim, LIB), Cint, (Ptr{Cvoid}, Cint, Ptr{Clong}, Ptr{Cint}), f.ptr, length(t), t, s); check(s, "tile")
+    end
+    isnothing(quantize) || (ccall((:fits_set_quantize_level, LIB), Cint, (Ptr{Cvoid}, Cfloat, Ptr{Cint}), f.ptr, quantize, s); check(s, "q"))
+    isnothing(method) || (ccall((:fits_set_quantize_method, LIB), Cint, (Ptr{Cvoid}, Cint, Ptr{Cint}), f.ptr, method, s); check(s, "m"))
+    isnothing(scale) || (ccall((:fits_set_hcomp_scale, LIB), Cint, (Ptr{Cvoid}, Cfloat, Ptr{Cint}), f.ptr, scale, s); check(s, "hs"))
+    isnothing(smooth) || (ccall((:fits_set_hcomp_smooth, LIB), Cint, (Ptr{Cvoid}, Cint, Ptr{Cint}), f.ptr, smooth, s); check(s, "hm"))
+    CFITSIO.fits_create_img(f, eltype(image), collect(size(image)))
+    for (key, value) in keywords
+        CFITSIO.fits_write_key(f, key, value, "")
+    end
+    CFITSIO.fits_write_pix(f, ones(Int, ndims(image)), length(image), vec(image))
+    CFITSIO.fits_close_file(f)
+end
+function read_expected(path, T, dims)
+    f = CFITSIO.fits_open_file(path)
+    CFITSIO.fits_movabs_hdu(f, 2)
+    a = zeros(T, dims...)
+    CFITSIO.fits_read_pix(f, ones(Int, length(dims)), length(a), zero(T), a)
+    CFITSIO.fits_close_file(f)
+    a
+end
+function write_plain(path, image)
+    f = CFITSIO.fits_create_file("!" * path)
+    CFITSIO.fits_create_img(f, eltype(image), collect(size(image)))
+    CFITSIO.fits_write_pix(f, ones(Int, ndims(image)), length(image), vec(image))
+    CFITSIO.fits_close_file(f)
+end
+dir = isempty(ARGS) ? joinpath(@__DIR__, "fixtures") : ARGS[1]
+mkpath(dir)
+smooth(T, n1, n2) = T[round(Int, 100 + 30sin(i / 4) * cos(j / 3)) for i in 1:n1, j in 1:n2]
+noise(n1, n2, n3 = 1) = Float32[200 + 10sin(i / 5) * cos(j / 4) + 3sin(7i + 5j + 11k) for i in 1:n1, j in 1:n2, k in 1:n3]
+cases = [
+    "rice_int16" => (smooth(Int16, 20, 10), (comptype = RICE_1, tile = (10, 2))),
+    "rice_uint8" => (UInt8.(clamp.(smooth(Int16, 17, 9), 0, 255)), (comptype = RICE_1,)),
+    "rice_int32_3d" => (Int32[round(Int, 1000 + 10i - 3j + 50k) for i in 1:12, j in 1:8, k in 1:3], (comptype = RICE_1, tile = (6, 4, 1))),
+    "gzip1_int32" => (smooth(Int32, 15, 11), (comptype = GZIP_1, tile = (15, 4))),
+    "gzip2_int16" => (smooth(Int16, 15, 11), (comptype = GZIP_2, tile = (8, 8))),
+    "gzip1_float32" => (noise(14, 9), (comptype = GZIP_1, tile = (14, 3))),
+    "gzip2_float64" => (Float64.(noise(13, 7)), (comptype = GZIP_2,)),
+    "plio_int16" => (Int16[(i + 2j) % 7 == 0 ? 5 : (i > 12 ? 2 : 0) for i in 1:24, j in 1:10], (comptype = PLIO_1, tile = (24, 2))),
+    "hcompress_int32" => (smooth(Int32, 32, 24), (comptype = HCOMPRESS_1, tile = (32, 24), scale = 0.0f0)),
+    "hcompress_int16_lossy" => (smooth(Int16, 32, 32), (comptype = HCOMPRESS_1, tile = (16, 16), scale = 2.0f0)),
+    "rice_float32_dither1" => (noise(30, 20), (comptype = RICE_1, tile = (30, 5), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_1)),
+    "rice_float32_nodither" => (noise(30, 20), (comptype = RICE_1, tile = (30, 5), quantize = 4.0f0, method = NO_DITHER)),
+    "rice_float32_dither2" => (map(x -> x > 205 ? 0.0f0 : x, noise(30, 20)), (comptype = RICE_1, tile = (30, 5), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_2)),
+    "rice_float64_dither1" => (Float64.(noise(16, 12)), (comptype = RICE_1, tile = (16, 4), quantize = 8.0f0, method = SUBTRACTIVE_DITHER_1)),
+    "rice_int16_blank" => (Int16[(i + j) % 11 == 0 ? -32768 : round(Int, 100 + 20i - j) for i in 1:16, j in 1:8], (comptype = RICE_1, tile = (16, 2), keywords = ["BLANK" => -32768])),
+]
+let nan = NaN32
+    img = noise(30, 20); img[3, 3] = nan; img[10, 7] = nan; img[1, 20] = nan
+    push!(cases, "rice_float32_nan" => (img, (comptype = RICE_1, tile = (30, 5), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_1)))
+end
+for (name, (image, options)) in cases
+    path = joinpath(dir, name * ".fits")
+    try
+        write_compressed(path, image; options...)
+        expected = read_expected(path, eltype(image), size(image))
+        write_plain(joinpath(dir, name * ".expected.fits"), expected)
+        println(rpad(name, 28), filesize(path), " bytes, expected == original: ", expected == image)
+    catch e
+        println(rpad(name, 28), "FAILED: ", sprint(showerror, e)[1:min(end, 150)])
+    end
+end

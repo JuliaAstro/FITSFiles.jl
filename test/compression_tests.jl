@@ -83,6 +83,13 @@ end
         noisy = vcat(zeros(Int32, 64), Int32.(draw(64, -1000, 1000)), zeros(Int32, 64))
         @test length(encode(rice(Int32, noisy; blocksize = 16), noisy)) < length(encode(rice(Int32, noisy; blocksize = 192), noisy))
         @test length(encode(rice(Int32, zeros(Int32, 1000)), zeros(Int32, 1000))) < 100
+        #  a block that is not compressed has the code that cfitsio writes, which is 7, 15, or 26 of the 3, 4, or 5 bits of the code of a block, for the 8, 16, or 32-bit integers
+        for (T, code, bits) in ((Int8, 7, 3), (Int16, 15, 4), (Int32, 26, 5))
+            wide = T[typemin(T), typemax(T), typemin(T), typemax(T), 0, typemin(T)]
+            bytes = encode(Rice{T}(; npix = length(wide)), wide)
+            @test bytes[sizeof(T) + 1] >> (8 - bits) == code
+            @test decode(Rice{T}(; npix = length(wide)), bytes) == wide
+        end
     end
 
     ####    No compression    ####

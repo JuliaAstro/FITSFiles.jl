@@ -1,0 +1,215 @@
+# Tile-compressed images (FITS Standard 4.0, Sect. 10.1). The files in test/data/compressed were written by the cfitsio library (generate.jl there), and each has the image that
+# cfitsio itself gives back, NAME.expected.fits.
+
+@testset "ZImage" begin
+    using FITSFiles: Card, Rice, Gzip, PLIO, NoCompression
+    hdu_maxdiff(a, b) = maximum(abs(x - y) for (x, y) in zip(a, b) if !isnan(x) && !isnan(y))
+    dir = joinpath(@__DIR__, "data", "compressed")
+    compressed(name) = fits(joinpath(dir, name * ".fits"))[2]
+    expected(name) = fits(joinpath(dir, name * ".expected.fits"))[1].data
+
+    @testset "lossless integers" begin
+        for name in ("rice_int16", "rice_uint8", "rice_int32_3d", "gzip1_int32", "gzip2_int16", "plio_int16", "rice_int16_blank")
+            hdu = compressed(name)
+            @test hdu isa FITSFiles.HDU{FITSFiles.ZImage}
+            want = expected(name)
+            # a BLANK pixel is missing, and is the value of BLANK in the image that cfitsio gives back
+            got = hdu.data
+            @test coalesce.(got, get(hdu.cards, "BLANK", zero(eltype(want)))) == want
+            @test nonmissingtype(eltype(got)) == eltype(want)
+            @test count(ismissing, got) == (haskey(hdu.cards, "BLANK") ? count(==(hdu.cards["BLANK"]), want) : 0)
+            @test size(hdu) == size(expected(name))
+        end
+    end
+
+    @testset "floating point, quantized" begin
+        # cfitsio gives the same values, bit for bit, for these.
+        for name in ("rice_float32_dither1", "rice_float32_nodither", "gzip1_float32", "rice_float32_nan")
+            @test isequal(compressed(name).data, expected(name))
+        end
+        # cfitsio fuses a multiply and an add, which Julia does not, so these may differ by an ulp.
+        for name in ("rice_float32_dither2", "rice_float64_dither1", "gzip2_float64")
+            got, want = compressed(name).data, expected(name)
+            @test size(got) == size(want)
+            @test isequal(isnan.(got), isnan.(want))
+            @test all(isapprox.(got, want; rtol = 4 * eps(eltype(want)), nans = true))
+        end
+    end
+
+    @testset "H-compress" begin
+        for name in ("hcompress_int32", "hcompress_int16_lossy")
+            @test_broken compressed(name).data == expected(name)
+        end
+    end
+
+    ####    The HDU that is made from an image, and its write
+    @testset "write" begin
+        Z = FITSFiles.ZImage
+        path = joinpath(mktempdir(), "z.fits")
+        #  the compressed image is written after a primary HDU that has no data, and read from the file
+        function roundtrip(image, cards = missing; kwds...)
+            hdu = FITSFiles.HDU(Z, image, cards; kwds...)
+            open(path, "w") do io
+                write(io, FITSFiles.HDU(Int16[], missing))
+                write(io, hdu)
+            end
+            hdus = fits(path)
+            @test hdus[2] isa FITSFiles.HDU{Z}
+            hdus[2]
+        end
+        smooth(T, n1, n2) = T[round(Int, 100 + 30sin(i / 4) * cos(j / 3)) for i in 1:n1, j in 1:n2]
+        smooth(T, n1, n2, n3) = T[round(Int, 100 + 30sin(i / 4) * cos(j / 3) + k) for i in 1:n1, j in 1:n2, k in 1:n3]
+        noise(T, n1, n2) = T[200 + 10sin(i / 5) * cos(j / 4) + 3sin(7i + 5j) for i in 1:n1, j in 1:n2]
+
+        @testset "integers are written without loss" begin
+            image = smooth(Int16, 20, 10)
+            for compression in (Rice{Int32}(; npix = 1), Rice{Int16}(; blocksize = 16, npix = 1), Gzip{Int16}(), Gzip{Int16}(; shuffle = true), PLIO(; npix = 1))
+                for tile in (nothing, (10, 2), (7, 4), (20, 10))
+                    image2 = compression isa PLIO ? mod.(image, 4096) : image
+                    hdu = roundtrip(image2; compression, tile)
+                    @test hdu.data == image2
+                    @test size(hdu) == size(image2)
+                end
+            end
+            for image in (smooth(UInt8, 17, 9), smooth(Int32, 12, 8, 3), smooth(Int64, 9, 5), UInt16.(smooth(Int16, 15, 6) .+ 40000), Int8.(smooth(Int16, 9, 5) .- 100),
+                    smooth(Int16, 13, 1))
+                compression = sizeof(eltype(image)) > 4 ? Gzip{eltype(image)}() : Rice{Int32}(; npix = 1)
+                hdu = roundtrip(image; compression, tile = (6, 3, 2)[1:ndims(image)])
+                @test hdu.data == image
+                @test eltype(hdu.data) == eltype(image)
+            end
+        end
+
+        @testset "the keywords of the compression" begin
+            hdu = FITSFiles.HDU(Z, smooth(Int16, 20, 10); compression = Rice{Int16}(; blocksize = 16, npix = 1), tile = (10, 2))
+            @test hdu.cards["ZIMAGE"] === true && hdu.cards["ZBITPIX"] == 16 && hdu.cards["ZNAXIS"] == 2
+            @test (hdu.cards["ZNAXIS1"], hdu.cards["ZNAXIS2"], hdu.cards["ZTILE1"], hdu.cards["ZTILE2"]) == (20, 10, 10, 2)
+            @test hdu.cards["ZCMPTYPE"] == "RICE_1" && hdu.cards["ZNAME1"] == "BLOCKSIZE" && hdu.cards["ZVAL1"] == 16 && hdu.cards["ZNAME2"] == "BYTEPIX" && hdu.cards["ZVAL2"] == 2
+            @test hdu.cards["NAXIS2"] == 2 * 5 && hdu.data == smooth(Int16, 20, 10)
+            @test FITSFiles.HDU(Z, smooth(Int16, 20, 10); compression = Gzip{Int16}(; shuffle = true)).cards["ZCMPTYPE"] == "GZIP_2"
+            #  the tile is the first axis whole and one of the others, by default
+            @test FITSFiles.HDU(Z, smooth(Int16, 20, 10)).cards["ZTILE2"] == 1 && FITSFiles.HDU(Z, smooth(Int16, 20, 10)).cards["ZTILE1"] == 20
+            #  the cards that are given are kept, and those of the compression are not given
+            hdu = FITSFiles.HDU(Z, smooth(Int16, 20, 10), Card{<:Any}[Card("OBJECT", "m31"), Card("ZCMPTYPE", "GZIP_1")])
+            @test hdu.cards["OBJECT"] == "m31" && hdu.cards["ZCMPTYPE"] == "RICE_1"
+            hdu = roundtrip(smooth(Int16, 20, 10))
+            @test hdu.cards["ZCMPTYPE"] == "RICE_1" && hdu.cards["PCOUNT"] > 0
+        end
+
+        @testset "undefined values and the scale" begin
+            image = Union{Missing, Int16}[(i + j) % 7 == 0 ? missing : 100 + 3i - j for i in 1:16, j in 1:8]
+            hdu = roundtrip(image, Card{<:Any}[Card("BLANK", -32768)]; tile = (16, 2))
+            @test isequal(hdu.data, image)
+            @test hdu.cards["BLANK"] == -32768
+            values = Float64[1.5i + j for i in 1:8, j in 1:4]
+            hdu = roundtrip(FITSFiles.ScaledArray(values, 0.5, 10.0); compression = Gzip{Float64}(), quantize = nothing)
+            @test hdu.cards["BSCALE"] == 0.5 && hdu.cards["BZERO"] == 10.0
+        end
+
+        @testset "floating-point values are quantized" begin
+            for T in (Float32, Float64), dither in (0, 1, 2)
+                image = noise(T, 30, 12)
+                hdu = roundtrip(image; tile = (30, 3), dither, quantize = 8)
+                got = hdu.data
+                @test eltype(got) == T && size(got) == size(image)
+                #  the error is at most half the scale, which is the noise in units of 1/8
+                limit = maximum(FITSFiles.tilenoise(vec(image[:, j:j + 2])) for j in 1:3:12) / 8 / 2
+                @test maximum(abs.(got .- image)) <= limit * (1 + 8eps(T)) + 4eps(T) * 213
+                @test hdu.cards["ZQUANTIZ"] == ("NO_DITHER", "SUBTRACTIVE_DITHER_1", "SUBTRACTIVE_DITHER_2")[dither + 1]
+                @test hdu.cards["FZQVALUE"] == 8
+            end
+            #  the undefined values, and the zeros of the second dither, are as they were
+            image = noise(Float32, 30, 12)
+            image[3, 3] = NaN; image[10, 7] = NaN; image[image .> 205] .= 0
+            for dither in (1, 2)
+                got = roundtrip(image; tile = (30, 4), dither).data
+                @test isequal(isnan.(got), isnan.(image))
+                dither == 2 && @test got[image .== 0] == zeros(Float32, count(image .== 0))
+                @test hdu_maxdiff(got, image) < 1
+            end
+            #  a tile that cannot be quantized, or is not, is compressed without loss
+            image = noise(Float32, 30, 12); image[2, 2] = Inf; image[:, 7] .= 3.5f0
+            got = roundtrip(image; tile = (30, 1)).data
+            @test got[:, 7] == image[:, 7] && isinf(got[2, 2]) && got[:, 2] == image[:, 2]
+            @test roundtrip(noise(Float64, 30, 12); compression = Gzip{Float64}(), quantize = nothing).data == noise(Float64, 30, 12)
+            @test hdu_maxdiff(roundtrip(noise(Float32, 30, 12); compression = Gzip{Int32}()).data, noise(Float32, 30, 12)) < 1
+        end
+
+        @testset "dither of a large tile, and a small one" begin
+            #  the random numbers of the dither are 10000, and are started again after them, so a tile of more than that has them twice
+            image = Float32[200 + 10sin(i / 50) + 3sin(7i) for i in 1:25000]
+            @test hdu_maxdiff(roundtrip(image; tile = (25000,)).data, image) < 1
+            @test FITSFiles.ditherrandoms(25000, 1, 1)[1:3] == FITSFiles.ditherrandoms(25000, 1, 1)[1:3]
+            #  the noise of a few values is their deviation
+            @test hdu_maxdiff(roundtrip(Float32[1, 2, 4, 8, 16, 32]; tile = (3,)).data, Float32[1, 2, 4, 8, 16, 32]) < 2
+            @test FITSFiles.tilenoise(Float32[5]) == 0 && FITSFiles.tilenoise(Float32[1, 3, NaN]) ≈ sqrt(2)
+        end
+
+        @testset "tiles that are not compressed, and an HDU of no tiles" begin
+            #  tiles that are the bytes of their values (NOCOMPRESS), or are in other columns of the table (Sect. 10.1.3)
+            image = smooth(Int16, 6, 4)
+            cards = Card{<:Any}[Card("ZIMAGE", true), Card("ZBITPIX", 16), Card("ZNAXIS", 2), Card("ZNAXIS1", 6), Card("ZNAXIS2", 4), Card("ZTILE1", 6), Card("ZTILE2", 1),
+                Card("ZCMPTYPE", "NOCOMPRESS")]
+            tiles = [vec(image[:, j]) for j in 1:4]
+            function written(columns, cards)
+                open(path, "w") do io
+                    write(io, FITSFiles.HDU(Int16[], missing))
+                    write(io, FITSFiles.HDU(FITSFiles.Bintable, columns, cards; variable = (; (key => "P" for key in keys(columns) if key != :ZSCALE)...)))
+                end
+                fits(path)[2]
+            end
+            hdu = written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{Int16}(), tile) for tile in tiles],), cards)
+            @test hdu isa FITSFiles.HDU{Z} && hdu.data == image
+            cards[end] = Card("ZCMPTYPE", "RICE_1")
+            hdu = written((COMPRESSED_DATA = [UInt8[] for _ in 1:4], UNCOMPRESSED_DATA = tiles), cards)
+            @test hdu.data == image
+            hdu = written((COMPRESSED_DATA = [UInt8[] for _ in 1:4], GZIP_COMPRESSED_DATA = [FITSFiles.encode(Gzip{Int16}(), tile) for tile in tiles]), cards)
+            @test hdu.data == image
+            hdu = written((COMPRESSED_DATA = [UInt8[] for _ in 1:4], OTHER = tiles), cards)
+            @test_throws ArgumentError("The tile 1 of the compressed image has no values: its row of COMPRESSED_DATA, GZIP_COMPRESSED_DATA, and UNCOMPRESSED_DATA are empty (Sect. 10.1.3).") hdu.data
+            #  an HDU that is made from its cards has an image of zeros
+            hdu = FITSFiles.HDU(Z, image)
+            made = FITSFiles.HDU(hdu.cards)
+            @test made isa FITSFiles.HDU{Z} && made.data == zeros(Int16, 6, 4)
+            #  an image of no pixels has no tiles
+            empty = roundtrip(zeros(Int16, 0, 3))
+            @test size(empty) == (0, 3) && ismissing(getfield(empty, :data))
+            io = IOBuffer()
+            write(io, empty)
+            @test length(take!(io)) % 2880 == 0
+        end
+
+        @testset "what is not written" begin
+            image = smooth(Int16, 20, 10)
+            @test_throws ArgumentError("The tiles that are not compressed are not written: NOCOMPRESS is not an algorithm of the standard (Table 36), and the files of cfitsio do not have the same bytes.") FITSFiles.HDU(Z, image; compression = NoCompression{Int16}())
+            @test_throws ArgumentError FITSFiles.HDU(Z, image; compression = FITSFiles.HCompress())
+            @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int64, 9, 5); compression = Rice{Int64}(; npix = 1))
+            @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int32, 9, 5); compression = Rice{Int16}(; npix = 1))
+            @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); compression = Rice{Int16}(; npix = 1))
+            @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); compression = Rice{Int32}(; npix = 1), quantize = nothing)
+            @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); compression = PLIO(; npix = 1))
+            @test_throws ArgumentError FITSFiles.HDU(Z, image; tile = (1, 2, 3))
+            @test_throws ArgumentError FITSFiles.HDU(Z, image; tile = (0, 2))
+            @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); quantize = -1)
+            @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); dither = 3)
+            @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); seed = 10001)
+            @test_throws ArgumentError FITSFiles.HDU(Z, fill(1, ()))
+            #  the PLIO compression is of the values from 0 to 4095
+            @test_throws ArgumentError roundtrip(Int16[5000 1; 2 3]; compression = PLIO(; npix = 1))
+            #  an image whose array has other axes than its header says
+            hdu = FITSFiles.HDU(Z, image)
+            hdu = FITSFiles.HDU{Z}(hdu.cards, image[1:10, :], nothing)
+            @test_throws ArgumentError write(IOBuffer(), hdu)
+        end
+
+        @testset "a file that is read is written as it is" begin
+            for name in ("rice_int16", "rice_float32_dither1", "gzip1_float32")
+                original = read(joinpath(dir, name * ".fits"))
+                hdus = fits(joinpath(dir, name * ".fits"))
+                io = IOBuffer()
+                for hdu in hdus write(io, hdu) end
+                @test take!(io) == original
+            end
+        end
+    end
+end

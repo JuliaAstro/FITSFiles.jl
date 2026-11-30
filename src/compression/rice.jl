@@ -104,6 +104,14 @@ end
 
 
 """
+    ricefsmax(T::Type{<:Integer}) -> Int
+
+The largest Rice split of the integers of type `T`, 6, 14 and 25 bits for 8, 16 and 32 bit integers as in cfitsio. A block whose split would be this large or larger is written as it is, with the code `ricefsmax(T) + 1`
+in place of the split, so a file that cfitsio wrote has the same codes.
+"""
+ricefsmax(::Type{T}) where T = sizeof(T) == 1 ? 6 : sizeof(T) == 2 ? 14 : sizeof(T) == 4 ? 25 : 8 * sizeof(T) - 7
+
+"""
     encode_block!(encoded::Array{UInt8}, data::Vector{<:Integer}, pos::Integer,
                   buffer::UInt8, lastpix::Integer, thisblock::Integer, fsmax::Integer,
                   fsbits::Integer)
@@ -149,7 +157,7 @@ function encode(rice::Rice{T}, data::AbstractVector{<:Integer}) where T
     data = T.(data)
     nblock = rice.blocksize
     typelen = sizeof(T) * 8
-    fsmax = typelen - 3
+    fsmax = ricefsmax(T)
     fsbits = ndigits(typelen, base = 2) - 1
     bbits = 1 << fsbits
 
@@ -319,7 +327,7 @@ function decode(rice::Rice{T}, encoded::AbstractVector{UInt8}) where T
     nx = rice.npix
     nblock = rice.blocksize
     typelen = sizeof(T) * 8
-    fsmax = typelen - 3
+    fsmax = ricefsmax(T)
     fsbits = ndigits(typelen, base = 2) - 1
     bbits = 1 << fsbits
 

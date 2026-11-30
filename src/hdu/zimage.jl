@@ -1,5 +1,9 @@
-####    ZImage HDU functions
+####    ZImage HDU functions (Sect. 10.1 and 10.2 of the standard)
 
+#  A compressed image is a binary table whose rows are the compressed tiles of an image (ZIMAGE = T), so its header is that of a binary table, which has the keywords that describe
+#  the image and its compression (ZBITPIX, ZNAXISn, ZTILEn, ZCMPTYPE, ZNAMEi and ZVALi, ZQUANTIZ, ZDITHER0), and its data on the disk are those of a binary table, in the
+#  column COMPRESSED_DATA of arrays of the heap. The data of the HDU are the image, whose tiles are decompressed by the compression type of the algorithm of ZCMPTYPE (see
+#  `CompressionType`), with the keywords as its parameters, as the stored values of an image whose BSCALE, BZERO, and BLANK are those of the header.
 struct ZImage <: AbstractHDU end
 
 #  A compressed image is a binary table, so it is tried before the Bintable HDU
@@ -7,76 +11,432 @@ detectpriority(::Type{ZImage}) = 1
 frommandatory(::Type{ZImage}, mankeys) = isequal(xtensionvalue(mankeys), "BINTABLE") && get(mankeys, "ZIMAGE", false) === true
 registerhdu!(ZImage)
 
-#  The mandatory and reserved keywords of the HDU (see `getreservedkeys`)
+#  The mandatory and reserved keywords of the HDU (see `getreservedkeys`): the keywords of the image are reserved too, since the fields of the HDU have them
 union!(MANDATORYKEYS, ["ZIMAGE", "ZBITPIX", "ZNAXIS", "ZCMPTYPE"])
-union!(RESERVEDKEYS, ["ZTILE", "ZNAME", "ZVAL", "ZMASKCMP", "ZQUANTIZ", "ZDITHER0", "ZSIMPLE", "ZEXTEND", "ZBLOCKED",
+union!(RESERVEDKEYS, ["ZIMAGE", "ZBITPIX", "ZNAXIS", "ZCMPTYPE", "ZTILE", "ZNAME", "ZVAL", "ZMASKCMP", "ZQUANTIZ", "ZDITHER0", "ZSIMPLE", "ZEXTEND", "ZBLOCKED",
     "ZTENSION", "ZPCOUNT", "ZGCOUNT", "ZBLANK", "ZHECKSUM", "ZDATASUM"])
+
+"""
+	Base.size(hdu::HDU{ZImage})
+
+The dimensions of the image that a ZIMAGE extension holds, which are its ZNAXISn, not the NAXISn of the table of the compressed tiles that are in the file.
+"""
+Base.size(hdu::HDU{ZImage}) = Tuple(get(getfield(hdu, :cards), "ZNAXIS$j", 0) for j in 1:get(getfield(hdu, :cards), "ZNAXIS", 0))
 
 #  The fill after the data is zeros, as for a binary table (see `verifyfill`)
 fillrule(::Type{ZImage}) = (0x00, "zeros", "Sect. 7.3.3")
 
-using CodecZlib
-#  add Rice, PLIO, Hcompress, and No compression algorithms
+#  The values of ZCMPTYPE (Table 36 of the standard)
+const ZIMAGEALGORITHMS = ["RICE_1", "GZIP_1", "GZIP_2", "PLIO_1", "HCOMPRESS_1", "NOCOMPRESS"]
+#  The values of ZQUANTIZ (Sect. 10.2.1), which is NO_DITHER if the header does not have it
+const ZIMAGEQUANTIZATIONS = ["NO_DITHER", "SUBTRACTIVE_DITHER_1", "SUBTRACTIVE_DITHER_2"]
 
-struct ZImageField
-    #  Uncompressed image values
-    name::String
-    type::Type
-    comp::String
-    mask::String
-    quant::String
-    dithr::Int64
+"""
+    ZImageField(table, image, shape, tile, algorithm, parameters, quantization, dither, blank)
+
+The descriptor of the data of a compressed image: the fields of the binary table that has the tiles, the descriptor of the values of the image, the shape of the image and of its tiles,
+the algorithm and its parameters (ZNAMEi and ZVALi), the quantization of the floating-point values, and the seed of its dither, and the integer of the undefined values of the quantized
+values (ZBLANK).
+"""
+struct ZImageField <: AbstractField
+    "The fields of the binary table"
+    table::Vector{BinaryField}
+    "The descriptor of the values of the image: the type, BSCALE, BZERO, and BLANK"
+    image::ImageField
+    "The shape of the image (ZNAXISn)"
+    shape::Tuple{Vararg{Int}}
+    "The shape of a tile (ZTILEn)"
+    tile::Tuple{Vararg{Int}}
+    "The compression algorithm (ZCMPTYPE)"
+    algorithm::String
+    "The parameters of the algorithm (ZNAMEi => ZVALi)"
+    parameters::Dict{String, Any}
+    "The quantization of the floating-point values (ZQUANTIZ)"
+    quantization::String
+    "The seed of the dither (ZDITHER0)"
+    dither::Int
+    "The quantized integer of the undefined values (ZBLANK)"
+    blank::Union{Int, Nothing}
 end
 
-function Base.read(io::IO, ::Type{ZImage}, cards::Vector{Card}; kwds...)
-
-end
-
-function Base.write(io::IO, ::Type{ZImage}, cards::Vector{Card}; kwds...)
-
-end
-
-#  The keywords that describe the compressed image are integers (Sect. 10.1)
+#  The keywords that describe the compressed image are integers (Sect. 10.1), and the header is that of a binary table
 function verify!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, ZImage, cards,
-        mankeys, reskeys)
+    cards = verify!(Bintable, cards, mankeys, reskeys)
     verifyinteger(mankeys, r"^(ZBITPIX|ZNAXIS\d*|ZPCOUNT)$")
     verifyinteger(reskeys, r"^(ZTILE\d+|ZDITHER0|ZGCOUNT|ZBLANK)$")
     cards
 end
 
-function verify!(::Type{ZImage}, type::Type, shape::Tuple, cards::Cards,
-    mankeys::D) where D<:Dict{AbstractString, ValueType}
+#  The format of the data on the disk is that of a binary table
+DataFormat(::Type{ZImage}, data::Union{Missing, AbstractArray}, mankeys::Dict{S, V}) where {S <: AbstractString, V <: ValueType} = DataFormat(Bintable, missing, mankeys)
+verify!(::Type{ZImage}, cards::Cards, format::DataFormat, mankeys::AbstractDict) = verify!(Bintable, cards, format, mankeys)
 
-    if haskey(mankeys, "BITPIX") && type != BITS2TYPE[mankeys["BITPIX"]]
-        setindex!(cards, "BITPIX", TYPE2BITS[type])
-        @warn "BITPIX set to $(TYPE2BITS[type]))."
+function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, data::Union{Missing, AbstractArray}; kwds...) where {S <: AbstractString, V <: ValueType}
+    table = FieldFormat(Bintable, format, reskeys, missing; kwds...)
+    for key in ("ZBITPIX", "ZNAXIS", "ZCMPTYPE")
+        haskey(reskeys, key) || throw(ArgumentError("$key is missing, but it is a mandatory keyword of a compressed image (Sect. 10.1.1)."))
     end
-    if haskey(mankeys, "NAXIS1") && shape != datasize(cards, 1)
-        N = length(shape)
-        setindex!(cards, "NAXIS", N)
-        for j=1:N setindex!(cards, "NAXIS$j", shape[j]) end
-        @warn "NAXIS$(1:N) set to $shape"
+    haskey(BITS2TYPE, reskeys["ZBITPIX"]) || throw(ArgumentError("ZBITPIX is $(reskeys["ZBITPIX"]), but it is one of $(join(sort!(collect(keys(BITS2TYPE))), ", ", " or ")) (Sect. 10.1.1)."))
+    type = BITS2TYPE[reskeys["ZBITPIX"]]
+    naxis = reskeys["ZNAXIS"]
+    for d in 1:naxis
+        haskey(reskeys, "ZNAXIS$d") || throw(ArgumentError("ZNAXIS$d is missing, but ZNAXIS is $naxis (Sect. 10.1.1)."))
     end
-    cards
+    shape = ntuple(d -> Int(reskeys["ZNAXIS$d"]), naxis)
+    #  The tiles are the rows of the image if the header does not have their size (Sect. 10.1.1)
+    tile = ntuple(d -> Int(get(reskeys, "ZTILE$d", d == 1 ? shape[1] : 1)), naxis)
+    algorithm = uppercase(strip(String(reskeys["ZCMPTYPE"])))
+    algorithm in ZIMAGEALGORITHMS || throw(ArgumentError("ZCMPTYPE is $(repr(algorithm)), but it is one of $(join(ZIMAGEALGORITHMS, ", ", " or ")) (Table 36 of the standard)."))
+    parameters = Dict{String, Any}()
+    for k in 1:99
+        haskey(reskeys, "ZNAME$k") || break
+        parameters[uppercase(strip(String(reskeys["ZNAME$k"])))] = get(reskeys, "ZVAL$k", nothing)
+    end
+    quantization = uppercase(strip(String(get(reskeys, "ZQUANTIZ", "NO_DITHER"))))
+    quantization in ZIMAGEQUANTIZATIONS || throw(ArgumentError("ZQUANTIZ is $(repr(quantization)), but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1)."))
+    #  The values of the image are described as those of an image
+    image = FieldFormat(Image, DataFormat(type, prod(shape), shape, 0, 1, 0), reskeys, data)
+    blank = get(reskeys, "ZBLANK", nothing)
+    ZImageField(table, image, shape, tile, algorithm, parameters, quantization, Int(get(reskeys, "ZDITHER0", 1)), isnothing(blank) ? nothing : Int(blank))
 end
 
-function DataFormat(::Type{ZImage}, data::Nothing, mankeys::Dict{S, V}) where
-    {S<:AbstractString, V<:ValueType}
+#  The random numbers of the subtractive dither (Appendix I of the standard): the 10000 values of the generator of Park and Miller (1988) with the seed 1, as 32-bit floating-point numbers
+const ZRANDOMLENGTH = 10000
+#  The integer of a pixel of 0.0 in the second dither, which is that of cfitsio (Sect. 10.2.1 of the standard says -2147483647, which is the integer of cfitsio of an undefined pixel)
+const ZEROVALUE = -2147483646
+function zrandom()
+    values = Vector{Float32}(undef, ZRANDOMLENGTH)
+    seed = 1.0
+    a, m = 16807.0, 2147483647.0
+    for k in 1:ZRANDOMLENGTH
+        temp = a * seed
+        seed = temp - m * trunc(temp / m)
+        values[k] = Float32(seed / m)
+    end
+    values
+end
+const ZRANDOM = zrandom()
 
+#  The compression of a tile that has `npix` values of the type `type`: the algorithm of ZCMPTYPE with its parameters, whose values that the tile does not say are the type of the values
+#  (the quantized values are 32-bit integers) and the number of pixels
+function tilecompression(fields::ZImageField, npix::Integer, type::Type)
+    parameters, algorithm = fields.parameters, fields.algorithm
+    number(key, default) = (value = get(parameters, key, default); value isa Number ? value : default)
+    if algorithm == "RICE_1"
+        Rice{integertype(Int(number("BYTEPIX", 4)))}(; blocksize = Int(number("BLOCKSIZE", 32)), npix)
+    elseif algorithm == "GZIP_1"
+        Gzip{type}(; shuffle = false)
+    elseif algorithm == "GZIP_2"
+        Gzip{type}(; shuffle = true)
+    elseif algorithm == "PLIO_1"
+        PLIO(; npix)
+    elseif algorithm == "HCOMPRESS_1"
+        HCompress(; scale = round(Int, number("SCALE", 0)), smooth = number("SMOOTH", 0) != 0)
+    else
+        NoCompression{type}()
+    end
 end
 
-function FieldFormat(::Type{ZImage}, mankeys::DataFormat, reskeys::Dict{S, V},
-    data::Nothing) where {S<:AbstractString, V<:ValueType}
-
+#  The column of the table of a name, whose case is not significant (Sect. 10.1.3), or nothing
+function tilecolumn(table::NamedTuple, name::AbstractString)
+    for key in keys(table)
+        uppercase(String(key)) == name && return table[key]
+    end
+    nothing
 end
 
-function createcards!(::Type{ZImage}, format::DataFormat,
-    fields::Vector{ZImageField}, cards::Cards; kwds...)
-
+#  The random numbers of the subtractive dither of the tile of the row `row` of the table, for each of its `n` pixels (Appendix I and Sect. 10.2.1). The first random number of the tile is that
+#  of the index `row + ZDITHER0 - 2` (the files of cfitsio, which the standard describes as `row - 1 + ZDITHER0`, begin the sequence one place earlier, which a file that cfitsio wrote shows). The
+#  sequence goes on to the end of the numbers, 10000, before it is started again at the next of the first numbers, as cfitsio does, and not at 500, as the standard says, which a tile of more than
+#  500 pixels shows
+function ditherrandoms(n::Integer, row::Integer, seed::Integer)
+    randoms = Vector{Float64}(undef, n)
+    i0 = mod(row - 2 + seed, ZRANDOMLENGTH)
+    i1 = trunc(Int, ZRANDOM[i0 + 1] * 500)
+    for k in 1:n
+        randoms[k] = ZRANDOM[i1 + 1]
+        i1 += 1
+        if i1 == ZRANDOMLENGTH
+            i0 += 1
+            i0 == ZRANDOMLENGTH && (i0 = 0)
+            i1 = trunc(Int, ZRANDOM[i0 + 1] * 500)
+        end
+    end
+    randoms
 end
 
-function createdata(::Type{ZImage}, format::DataFormat,
-    fields::Vector{ZImageField}; kwds...)
+#  The values of a tile as the floating-point numbers of its pixels: the quantized integers I of the tile of the row `row` of the table are F = (I - R + 0.5) ZSCALE + ZZERO for the
+#  random number R of the subtractive dither of the tile (Eq. 14 and Sect. 10.2.1), F = I ZSCALE + ZZERO without the dither (Eq. 12), the pixels of ZBLANK are NaN, and
+#  with the second dither the integer ZEROVALUE is the pixel of 0.0 (the standard says -2147483647, which cfitsio does not write, and is read as 0.0 too)
+function dequantize(ints::AbstractVector{<:Integer}, type::Type, zscale::Real, zzero::Real, quantization::AbstractString, row::Integer, seed::Integer, blank::Union{Integer, Nothing})
+    values = Vector{type}(undef, length(ints))
+    dither = quantization != "NO_DITHER"
+    randoms = dither ? ditherrandoms(length(ints), row, seed) : Float64[]
+    for (k, integer) in enumerate(ints)
+        if !isnothing(blank) && integer == blank
+            values[k] = NaN
+        elseif quantization == "SUBTRACTIVE_DITHER_2" && integer in (ZEROVALUE, -2147483647)
+            values[k] = 0
+        elseif dither
+            values[k] = (Float64(integer) - randoms[k] + 0.5) * zscale + zzero
+        else
+            values[k] = Float64(integer) * zscale + zzero
+        end
+    end
+    values
+end
 
+#  The values of the tile of the row `row` of the table: the compressed bytes of the row, decompressed by the algorithm, or the pixels that the table has for the tiles that are not
+#  compressed by it, the pixels that are compressed by gzip (GZIP_COMPRESSED_DATA) and the pixels as they are (UNCOMPRESSED_DATA), as a vector of the pixels of the tile
+function tilevalues(fields::ZImageField, table::NamedTuple, row::Integer, extents::Tuple)
+    type, npix = fields.image.type, prod(extents)
+    compressed = tilecolumn(table, "COMPRESSED_DATA")
+    isnothing(compressed) && throw(ArgumentError("The table of the compressed image has no column COMPRESSED_DATA (Sect. 10.1.3)."))
+    zscale, zzero = tilecolumn(table, "ZSCALE"), tilecolumn(table, "ZZERO")
+    quantized = type <: AbstractFloat && !isnothing(zscale) && !isnothing(zzero)
+    buffer = compressed[row]
+    if !isempty(buffer)
+        compression = tilecompression(fields, npix, quantized ? Int32 : type)
+        values = fields.algorithm == "HCOMPRESS_1" ? vec(hcompressimage(decode(compression, buffer), extents)) : decode(compression, buffer)
+        if quantized
+            blank = tilecolumn(table, "ZBLANK")
+            return dequantize(values, type, zscale[row], zzero[row], fields.quantization, row, fields.dither, isnothing(blank) ? fields.blank : blank[row])
+        end
+        return type <: Integer ? values .% type : type.(values)
+    end
+    gzipped = tilecolumn(table, "GZIP_COMPRESSED_DATA")
+    !isnothing(gzipped) && !isempty(gzipped[row]) && return decode(Gzip{type}(), gzipped[row])
+    uncompressed = tilecolumn(table, "UNCOMPRESSED_DATA")
+    !isnothing(uncompressed) && !isempty(uncompressed[row]) && return Vector{type}(vec(uncompressed[row]))
+    throw(ArgumentError("The tile $row of the compressed image has no values: its row of COMPRESSED_DATA, GZIP_COMPRESSED_DATA, and UNCOMPRESSED_DATA are empty (Sect. 10.1.3)."))
+end
+
+#  The pixels of a tile of the image that H-compress decodes as a matrix, whose axes are those of the tile (the first two)
+hcompressimage(image::AbstractMatrix, extents::Tuple) = size(image) == (extents[1], prod(extents[2:end])) ? image : permutedims(image)
+
+#  The tiles of the table, which are numbered as the rows, in the order of the axes of the image, the first fastest, are put in the array of the image
+function decompress(fields::ZImageField, table::NamedTuple)
+    shape, tile = fields.shape, fields.tile
+    N = length(shape)
+    image = Array{fields.image.type, N}(undef, shape...)
+    ntiles = ntuple(d -> cld(shape[d], tile[d]), N)
+    compressed = tilecolumn(table, "COMPRESSED_DATA")
+    isnothing(compressed) && throw(ArgumentError("The table of the compressed image has no column COMPRESSED_DATA (Sect. 10.1.3)."))
+    length(compressed) >= prod(ntiles) || throw(ArgumentError("The compressed image has $(prod(ntiles)) tiles, but its table has $(length(compressed)) rows (Sect. 10.1)."))
+    for (row, index) in enumerate(CartesianIndices(ntiles))
+        ranges = ntuple(d -> (index[d] - 1) * tile[d] + 1:min(index[d] * tile[d], shape[d]), N)
+        extents = length.(ranges)
+        image[ranges...] = reshape(tilevalues(fields, table, row, extents), extents)
+    end
+    image
+end
+
+function Base.read(io::IO, ::Type{ZImage}, format::DataFormat, fields::ZImageField; scale::Bool = true, kwds...)
+    table = read(io, Bintable, format, fields.table)
+    data = decompress(fields, table)
+    #  The undefined values are the ones equal to BLANK, and the values are those of the BSCALE and BZERO, as for an image
+    data = setmissing(data, fields.image.miss)
+    scale || return data
+    values = physical(data, fields.image.type, fields.image.scale, fields.image.zero)
+    physicalfloat(fields.image) ? ScaledArray(values, fields.image.scale, fields.image.zero) : values
+end
+
+####    The HDU that is made from an image, and its write
+
+#  The keywords of the table are made when it is written (the structure of the table is that of the tiles that are made then), so the cards of an HDU that is made from an image have those of
+#  the table of its tiles with no values, which are its structure
+createcards!(::Type{ZImage}, format::DataFormat, fields::ZImageField, cards::Cards; kwds...) = offsetcards!(cards, fields.image)
+scalecards!(::Type{ZImage}, cards::Cards, data::ScaledArray) = scalecards!(Image, cards, data)
+Base.write(io::IO, ::Type{ZImage}, data::Missing, format::DataFormat, fields::ZImageField; kwds...) = nothing
+#  The data of an HDU that is made from its cards are the image of zeros
+createdata(::Type{ZImage}, format::DataFormat, fields::ZImageField; kwds...) = zeros(fields.image.type, fields.shape...)
+
+#  The keywords of the header of the table that are made when the HDU is written (the structure of the table, which the tiles that are made then give), and the keywords of the compression
+#  that are made when the HDU is made (the keywords of the image and of the compression, and the keywords that the options of the compression make)
+const ZTABLEKEYS = r"^(XTENSION|BITPIX|NAXIS\d*|PCOUNT|GCOUNT|TFIELDS|THEAP|T(FORM|TYPE|DIM|UNIT|DISP|SCAL|ZERO|NULL)\d+)$"
+const ZCOMPRESSIONKEYS = r"^(ZIMAGE|ZBITPIX|ZNAXIS\d*|ZTILE\d+|ZCMPTYPE|ZNAME\d+|ZVAL\d+|ZQUANTIZ|ZDITHER0|FZQVALUE)$"
+
+riceinteger(::Rice{T}) where T = T
+
+#  The name of the algorithm and the parameters of a compression type, which are the keywords ZCMPTYPE and ZNAMEi and ZVALi of the header (Table 36 of the standard)
+compressionkeys(rice::Rice{T}) where T = ("RICE_1", Pair{String, Any}["BLOCKSIZE" => rice.blocksize, "BYTEPIX" => sizeof(T)])
+compressionkeys(gzip::Gzip) = (gzip.shuffle ? "GZIP_2" : "GZIP_1", Pair{String, Any}[])
+compressionkeys(::PLIO) = ("PLIO_1", Pair{String, Any}[])
+compressionkeys(hcompress::HCompress) = ("HCOMPRESS_1", Pair{String, Any}["SCALE" => Float64(hcompress.scale), "SMOOTH" => Int(hcompress.smooth)])
+compressionkeys(::NoCompression) = ("NOCOMPRESS", Pair{String, Any}[])
+
+#  The columns of the table of the tiles of an image of `shape` that has `rows` tiles, with no values, which have the structure of the table of the keywords of an HDU that is made
+function tilecolumns(compressed, rows::Integer, quantized::Bool)
+    columns = Pair{Symbol, Any}[:COMPRESSED_DATA => [similar(compressed, 0) for _ in 1:rows]]
+    quantized && push!(columns, :ZSCALE => zeros(rows), :ZZERO => zeros(rows))
+    (; columns...)
+end
+
+#  The cards of the HDU that is made from an image: the cards that are given, except the keywords that the image and its compression give, and the structure of the table of the tiles, then those of the
+#  image and the compression (`compression` is the type of compression of the tiles, `tile` their size, `quantize` the quantization of floating-point values in units of their noise, which is not
+#  done if nothing, `dither` is the dither of the quantization, 0 for none, 1 and 2 for the subtractive dithers, and `seed` is the seed of the dither, which is the keyword ZDITHER0)
+function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compression::CompressionType = Rice{Int32}(; blocksize = 32, npix = 1), tile = nothing,
+    quantize::Union{Real, Nothing} = 4, dither::Integer = 1, seed::Integer = 1, kwds...)
+
+    stored = data isa ScaledArray ? data.parent : data
+    type = storedtype(nonmissingtype(eltype(stored)))
+    shape = size(stored)
+    N = length(shape)
+    N >= 1 || throw(ArgumentError("The image of a compressed image has at least one axis, but the array has none (Sect. 10.1.1)."))
+    haskey(TYPE2BITS, type) || throw(ArgumentError("The array has the type $(eltype(stored)), whose stored values are of the type $type, which is not one of the types of an image (Table 8)."))
+    #  The size of the tiles is the first axis whole, and one of the others if it is not given (Sect. 10.1.1)
+    tile = isnothing(tile) ? (max(shape[1], 1), ntuple(_ -> 1, N - 1)...) : tile
+    length(tile) <= N || throw(ArgumentError("The tile has $(length(tile)) axes, but the image has $N."))
+    tile = ntuple(d -> d <= length(tile) ? Int(tile[d]) : 1, N)
+    all(>=(1), tile) || throw(ArgumentError("The tile has axes of 1 or more pixels, but its size is $tile."))
+    tile = min.(tile, max.(shape, 1))
+    floating = type <: AbstractFloat
+    quantized = floating && !isnothing(quantize)
+    isnothing(quantize) || quantize > 0 || throw(ArgumentError("The quantization is a positive number of the units of the noise, or nothing, but it is $quantize."))
+    dither in 0:2 || throw(ArgumentError("The dither is 0 for none, 1 for the first subtractive dither, or 2 for the second, but it is $dither (Sect. 10.2.1)."))
+    seed in 1:ZRANDOMLENGTH || throw(ArgumentError("The seed of the dither is from 1 to $ZRANDOMLENGTH, but it is $seed (Sect. 10.2.1)."))
+    zcmptype, parameters = compressionkeys(compression)
+    #  The algorithms that are not written
+    compression isa NoCompression && throw(ArgumentError("The tiles that are not compressed are not written: NOCOMPRESS is not an algorithm of the standard (Table 36), and the files of cfitsio do not have the same bytes."))
+    compression isa HCompress && throw(ArgumentError("The H-compress compression is not written: its encoder does not give the files of cfitsio (see `HCompress`)."))
+    #  The tiles are compressed as integers of the size of the type of the image, or of 32 bits if they are quantized
+    if compression isa Rice
+        size_ = sizeof(riceinteger(compression))
+        size_ <= 4 || throw(ArgumentError("The Rice compression is of the 8, 16, or 32-bit integers (BYTEPIX is 1, 2, or 4, Sect. 10.4.1), but it is of $(8 * size_)-bit integers. Use GZIP for 64-bit integers."))
+        need = quantized ? 4 : sizeof(type)
+        size_ >= need || throw(ArgumentError("The Rice compression is of $(8 * size_)-bit integers, but the $(quantized ? "quantized values" : "values of the type $type") need $(8 * need) bits."))
+    elseif compression isa PLIO
+        floating && throw(ArgumentError("The PLIO compression is of integer images, but the image has the type $type."))
+    end
+    if floating && !quantized && !(compression isa Gzip)
+        throw(ArgumentError("The floating-point values that are not quantized (quantize = nothing) are compressed without loss by GZIP, not by $zcmptype."))
+    end
+    rows = prod(cld.(shape, tile))
+    table = HDU(Bintable, tilecolumns(compression isa PLIO ? Int16[] : UInt8[], rows, quantized); variable = (; COMPRESSED_DATA = "P"))
+    required = Pair{String, Any}[card.key => card.value for card in getfield(table, :cards)]
+    push!(required, "ZIMAGE" => true, "ZBITPIX" => TYPE2BITS[type], "ZNAXIS" => N)
+    for d in 1:N push!(required, "ZNAXIS$d" => shape[d]) end
+    for d in 1:N push!(required, "ZTILE$d" => tile[d]) end
+    push!(required, "ZCMPTYPE" => zcmptype)
+    for (k, (name, value)) in enumerate(parameters) push!(required, "ZNAME$k" => name, "ZVAL$k" => value) end
+    if quantized
+        push!(required, "ZQUANTIZ" => ("NO_DITHER", "SUBTRACTIVE_DITHER_1", "SUBTRACTIVE_DITHER_2")[dither + 1])
+        dither > 0 && push!(required, "ZDITHER0" => Int(seed))
+        push!(required, "FZQVALUE" => quantize)
+    end
+    kards = Card{<:Any}[card for card in cards if !occursin(ZTABLEKEYS, card.key) && !occursin(ZCOMPRESSIONKEYS, card.key)]
+    pushfirst!(kards, (Card(key, value) for (key, value) in required)...)
+    kards
+end
+
+#  The tile of the pixels of a quantized tile: the noise of the values, which is the median of the third differences of the values that are numbers (Stoehr et al., 2007, as cfitsio does it)
+function tilenoise(values::AbstractVector{<:AbstractFloat})
+    good = Float64[value for value in values if isfinite(value)]
+    n = length(good)
+    n < 2 && return 0.0
+    if n < 5
+        mean = sum(good) / n
+        return sqrt(sum(abs2, good .- mean) / (n - 1))
+    end
+    differences = [abs(2 * good[i] - good[i - 2] - good[i + 2]) for i in 3:n - 2]
+    sort!(differences)
+    0.6052697 * differences[(length(differences) + 1) ÷ 2]
+end
+
+#  The quantization of a tile of floating-point values, which is its integers, the scale and the zero of its values (Eq. 14): I = round((F - ZZERO) / ZSCALE + R - 0.5) for the random
+#  number R of the subtractive dither (round(F - ZZERO) / ZSCALE) without the dither, a NaN is `blank`, and a 0.0 of the second dither is `ZEROVALUE`. It is nothing if the values cannot be quantized
+#  (an infinite value, or values that are all one value, or that have a range of more than 2^30 of the scale), which are compressed without loss.
+function quantizetile(values::AbstractVector{<:AbstractFloat}, quantize::Real, dither::Integer, row::Integer, seed::Integer, blank::Integer)
+    any(isinf, values) && return nothing
+    good = Float64[value for value in values if !isnan(value)]
+    isempty(good) && return (fill(Int32(blank), length(values)), 1.0, 0.0)
+    low, high = extrema(good)
+    high > low || return nothing
+    noise = tilenoise(values)
+    scale = noise > 0 ? noise / quantize : (high - low) / 2^24
+    (high - low) / scale <= 2^30 || return nothing
+    zero = low + (high - low) / 2
+    randoms = dither > 0 ? ditherrandoms(length(values), row, seed) : nothing
+    ints = Vector{Int32}(undef, length(values))
+    for (k, value) in enumerate(values)
+        ints[k] = if isnan(value)
+            blank
+        elseif dither == 2 && value == 0
+            ZEROVALUE
+        elseif dither > 0
+            round(Int32, (Float64(value) - zero) / scale + randoms[k] - 0.5)
+        else
+            round(Int32, (Float64(value) - zero) / scale)
+        end
+    end
+    (ints, scale, zero)
+end
+
+#  The bytes of the tile of the integers or of the pixels `values` of the compression of a type
+compresstile(compression::Rice{T}, values::AbstractVector{<:Integer}) where T = encode(compression, values .% T)
+compresstile(compression::PLIO, values::AbstractVector{<:Integer}) = begin
+    all(v -> 0 <= v <= 4095, values) || throw(ArgumentError("The PLIO compression is of the values from 0 to 4095, but the tile has values from $(minimum(values)) to $(maximum(values))."))
+    encode(compression, Int16.(values))
+end
+compresstile(compression::CompressionType, values::AbstractVector{<:Number}) = encode(compression, values)
+
+#  The table of the tiles of an image, whose rows are the tiles in the order of the axes of the image, the first fastest, as the table of the compressed HDU has them, and the keyword ZBLANK
+#  if the values that are quantized have NaN, which is nothing if it has none
+function compress(fields::ZImageField, image::AbstractArray, cards::Cards)
+    shape, tile = fields.shape, fields.tile
+    N = length(shape)
+    type = fields.image.type
+    quantized = type <: AbstractFloat && !isnothing(fields.parameters) && fields.quantization != "" && any(card -> card.key == "FZQVALUE", cards)
+    quantize = quantized ? Float64(cards["FZQVALUE"]) : nothing
+    dither = quantized ? findfirst(==(fields.quantization), ZIMAGEQUANTIZATIONS) - 1 : 0
+    blank = quantized && any(isnan, image) ? -2147483648 : nothing
+    ntiles = ntuple(d -> cld(shape[d], tile[d]), N)
+    rows = prod(ntiles)
+    plio = fields.algorithm == "PLIO_1"
+    compressed = Vector{plio ? Vector{Int16} : Vector{UInt8}}(undef, rows)
+    gzipped = Vector{Vector{UInt8}}(undef, rows)
+    zscale, zzero = zeros(rows), zeros(rows)
+    for (row, index) in enumerate(CartesianIndices(ntiles))
+        ranges = ntuple(d -> (index[d] - 1) * tile[d] + 1:min(index[d] * tile[d], shape[d]), N)
+        values = vec(image[ranges...])
+        compressed[row] = plio ? Int16[] : UInt8[]
+        gzipped[row] = UInt8[]
+        if quantized
+            quantization = quantizetile(values, quantize, dither, row, fields.dither, something(blank, -2147483648))
+            if isnothing(quantization)
+                gzipped[row] = encode(Gzip{type}(), values)
+                zscale[row], zzero[row] = 1.0, 0.0
+            else
+                ints, zscale[row], zzero[row] = quantization
+                compressed[row] = compresstile(tilecompression(fields, length(values), Int32), ints)
+            end
+        else
+            compressed[row] = compresstile(tilecompression(fields, length(values), type), values)
+        end
+    end
+    columns = Pair{Symbol, Any}[:COMPRESSED_DATA => compressed]
+    quantized && any(!isempty, gzipped) && push!(columns, :GZIP_COMPRESSED_DATA => gzipped)
+    quantized && push!(columns, :ZSCALE => zscale, :ZZERO => zzero)
+    (; columns...), blank
+end
+
+#  An HDU that is made from an image is written as the binary table of the tiles that its image is compressed into, as an HDU of the data that are read from a file and are not read is written as it is
+function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, kwds...)
+    image = getfield(hdu, :data)
+    if isnothing(lazysource(image)) && !ismissing(image)
+        cards = writewcs(ZImage, getfield(hdu, :cards), getfield(hdu, :wcs))
+        mankeys, reskeys = getreservedkeys(cards)
+        cards = verify!(ZImage, cards, mankeys, reskeys)
+        format = DataFormat(ZImage, missing, mankeys)
+        cards = verify!(ZImage, cards, format, mankeys)
+        fields = FieldFormat(ZImage, format, reskeys, image)
+        stored = image isa ScaledArray ? image.parent : image
+        values = unsetmissing(storedvalues(stored, fields.image.type, fields.image.scale, fields.image.zero, fields.image.miss; check = get(kwds, :check, true)), fields.image.miss, fields.image.type)
+        size(values) == fields.shape || throw(ArgumentError("The array has the size $(size(values)), but the image of the header has the size $(fields.shape) (ZNAXISn). Make an HDU of the array to change it."))
+        table, blank = compress(fields, values, cards)
+        kards = Card{<:Any}[card for card in cards if !occursin(ZTABLEKEYS, card.key) && !(card.key == "ZBLANK" && !isnothing(blank))]
+        isnothing(blank) || push!(kards, Card("ZBLANK", blank))
+        return writehdu(io, HDU(Bintable, table, kards; variable = (; (key => "P" for key in (:COMPRESSED_DATA, :GZIP_COMPRESSED_DATA) if haskey(table, key))...)); checksum, kwds...)
+    end
+    invoke(writehdu, Tuple{IO, HDU{<:AbstractHDU}}, io, hdu; checksum, kwds...)
 end
