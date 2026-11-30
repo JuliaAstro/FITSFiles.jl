@@ -161,6 +161,21 @@ The keywords of the structure of the compressed table (`NAXIS1`, `NAXIS2`, `PCOU
 those of a table of no values. An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again. The tables that are written
 are read by cfitsio (`fits_uncompress_table`), which gives the same table.
 
+The checksums of the table that is compressed, `CHECKSUM` and `DATASUM` of its cards, are kept as `ZHECKSUM` and `ZDATASUM` with their values and comments (Sect. 10.3.4), as they are for an image. The table that
+was compressed is made again from a compressed table with `HDU(hdu)` (or `HDU(Bintable, hdu)`), which has its data and the cards of its header: `ZNAXIS1`, `ZNAXIS2`, `ZPCOUNT`, `ZTHEAP`, and `ZFORMn` are
+`NAXIS1`, `NAXIS2`, `PCOUNT`, `THEAP`, and `TFORMn` again, `ZHECKSUM` and `ZDATASUM` are the last cards, `CHECKSUM` and `DATASUM`, and the keywords of the compression (`ZTABLE`, `ZTILELEN`, `ZCTYPn`) are
+not there. The keywords of cfitsio that steer the compression (`FZTILELN`, `FZALGOR`, `FZALGn`) are kept, since they are keywords of the header that was compressed. The strings that are read have not their
+fill, so the width of a column of strings is that of the longest string, and a warning says the `TFORMn` and `NAXIS1` that are set.
+
+```julia
+julia> plain = HDU(hdu);   # the HDU of a Bintable, which is written as any other
+
+julia> open("plain.fits", "w") do io
+           write(io, HDU(Int16[], missing))
+           write(io, plain)
+       end;
+```
+
 ## Threads
 
 The tiles of a compressed image, and the columns of the tiles of a compressed table, are compressed and decompressed each on its own, on the threads of Julia (`Threads.@threads`), so start Julia with

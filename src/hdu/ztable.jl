@@ -297,6 +297,11 @@ function keywordcards!(::Type{ZTable}, cards::Cards, data::Union{AbstractArray, 
     haskey(mankeys, "THEAP") && push!(kards, Card("ZTHEAP", mankeys["THEAP"]))
     for (j, card) in enumerate(Card("ZFORM$j", reskeys["TFORM$j"]) for j in 1:length(fields)) push!(kards, card) end
     for j in 1:length(fields) push!(kards, Card("ZCTYP$j", algorithms[j])) end
+    #  the checksums of the table that is compressed, which are CHECKSUM and DATASUM of its header or ZHECKSUM and ZDATASUM of the header of a compressed table, are kept with their values and comments (Sect. 10.3.4)
+    compressed = any(card -> card.key == "ZTABLE", cards)
+    for (key, zkey) in ("CHECKSUM" => "ZHECKSUM", "DATASUM" => "ZDATASUM"), card in cards
+        card.key == (compressed ? zkey : key) && push!(kards, Card(zkey, card.value, card.comment))
+    end
     kards
 end
 
@@ -425,3 +430,27 @@ function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, kwds...)
     end
     invoke(writehdu, Tuple{IO, HDU{<:AbstractHDU}}, io, hdu; checksum, kwds...)
 end
+
+####    The HDU of the table that was compressed
+
+"""
+    HDU(hdu::HDU{ZTable}) -> HDU{Bintable}
+    HDU(Bintable, hdu::HDU{ZTable})
+
+The HDU of the table that was compressed, which has its data (the table of the compressed table, which is decompressed if it is not yet) and the cards of its header: the keywords of its structure, which the
+compressed table has as `ZNAXIS1`, `ZNAXIS2`, `ZPCOUNT`, `ZTHEAP`, and `ZFORMn`, are `NAXIS1`, `NAXIS2`, `PCOUNT`, `THEAP`, and `TFORMn` again, and `ZHECKSUM` and `ZDATASUM` are `CHECKSUM` and
+`DATASUM` again, with their values and comments, which are the last cards of the header. The keywords of the compression (`ZTABLE`, `ZTILELEN`, and `ZCTYPn`) are not there (Sect. 10.3.1 and 10.3.4 of the
+standard).
+"""
+function HDU(::Type{Bintable}, hdu::HDU{ZTable}; kwds...)
+    cards = getfield(hdu, :cards)
+    kards = originalcards(cards)
+    #  (the checksums of the table that was compressed are the last cards of a header)
+    for (zkey, key) in ("ZHECKSUM" => "CHECKSUM", "ZDATASUM" => "DATASUM"), card in cards
+        card.key == zkey && push!(kards, Card(key, card.value, card.comment))
+    end
+    data = hdu.data
+    #  (a table of no rows has no data, and the table of its columns, which have no elements, is the data of the HDU that is made)
+    HDU(Bintable, data, kards; kwds...)
+end
+HDU(hdu::HDU{ZTable}; kwds...) = HDU(Bintable, hdu; kwds...)
