@@ -19,113 +19,93 @@ PLIO(; npix::Integer) = PLIO(npix)
 
 const MAX_VAL = 4096
 
-"""
-    runs(input::AbstractVector)
-
-Counts the amount and value of consecutive integers as well as the number of preceding zeros and stores them in an n by 3 array.
-"""
-function runs(input::AbstractVector)
-    output = zeros(Int,length(input), 3)
-    val = input[1]
-    ct = 0
-    op = 1
-    for i in 1:(length(input)-1)
-        ct += 1
-        next = input[i+1]
-        if val != next
-            if val == 0
-                output[op,3] = ct
-                ct = 0
-                val = next
-            else
-                output[op,1] = val
-                output[op,2] = ct
-                ct = 0
-                val = next
-                op += 1
-            end
-        end
-    end
-    ct += 1
-    if val == 0
-        output[op,3] = ct
-    else
-        output[op,1] = val
-        output[op,2] = ct
-    end
-    output[1:op,:]
+#  The codes are put in the list that the encoder makes (`putcode!(sink, code)`), which has the largest number of them that the pixels can have
+mutable struct PLIOFill
+    list::Vector{Int16}
+    pos::Int
 end
+@inline putcode!(f::PLIOFill, code::Integer) = (f.list[f.pos += 1] = code; nothing)
 
-"""
-    putrun(list::AbstractArray, pixelval::Int, n::Int, nz::Int, op::Int, hi::Int)
-
-Takes a value, consecutive value count, and preceding zero count and encodes to the given list using the PLIO algorithm.
-"""
-function putrun(list::AbstractArray, pixelval::Int, n::Int, nz::Int, op::Int, hi::Int)
+#  The codes of a run of `n` pixels of the value `pixelval`, which has `nz` zeros before it, and the value of the last of the high values, `hi`, after it. The value is written as the difference from `hi`,
+#  or as it is if it is far from it, a lone pixel is marked in the code of the difference or of the zeros, and the zeros and the pixels are written in the runs of at most MAX_VAL - 1.
+function putrun!(sink, pixelval::Integer, n::Integer, nz::Integer, hi::Integer)
     diff = pixelval - hi
-    if diff != 0
+    if diff != 0 && n > 0   # (a run of no pixels is the zeros at the end, which leave the high value as it is)
         hi = pixelval
         if abs(diff) > 4095 #High entropy, write diff as remainder and quotient
-            list[op] = (pixelval & MAX_VAL-1) + MAX_VAL
-            op += 1
-            list[op] = div(pixelval, MAX_VAL)
-            op += 1
+            putcode!(sink, (pixelval & (MAX_VAL - 1)) + MAX_VAL)
+            putcode!(sink, div(pixelval, MAX_VAL))
         else
-            list[op] = diff < 0 ? -diff + MAX_VAL*3 : diff + MAX_VAL*2
-            op += 1
+            code = diff < 0 ? -diff + MAX_VAL*3 : diff + MAX_VAL*2
             if n == 1 && nz == 0 #Mark as lone pixel
-                list[op-1] = list[op-1] | MAX_VAL*4
-                return list, op, hi
+                putcode!(sink, code | MAX_VAL*4)
+                return hi
             end
+            putcode!(sink, code)
         end
     end
     if nz > 0
         while nz > 0 #Write out the number of zeros
-            list[op] = min(MAX_VAL-1, nz)
-            op += 1
+            code = min(MAX_VAL-1, nz)
             nz -= MAX_VAL-1
-        end
-        if n == 1 && pixelval > 0 #Mark as lone pixel
-            list[op-1] += MAX_VAL*5 + 1
-            return list, op, hi
+            if nz <= 0 && n == 1 && pixelval > 0 #Mark as lone pixel
+                putcode!(sink, code + MAX_VAL*5 + 1)
+                return hi
+            end
+            putcode!(sink, code)
         end
     end
     while n > 0
-        list[op] = min(MAX_VAL-1, n) + MAX_VAL*4
-        op += 1
+        putcode!(sink, min(MAX_VAL-1, n) + MAX_VAL*4)
         n -= MAX_VAL-1
     end
-    list, op, hi
+    hi
+end
+
+#  The runs of the equal values of the pixels, each of the nonzero value with the number of the zeros before it (a run of the zeros at the end is a run of no pixels of the value 0), whose codes are put in the sink
+function plioencode!(sink, input::AbstractVector{<:Integer})
+    npix = length(input)
+    hi = 1
+    nz = 0
+    i = 1
+    while i <= npix
+        value = Int(Int16(input[i]))
+        j = i
+        while j < npix && Int(Int16(input[j + 1])) == value
+            j += 1
+        end
+        if value == 0
+            nz = j - i + 1
+        else
+            hi = putrun!(sink, value, j - i + 1, nz, hi)
+            nz = 0
+        end
+        i = j + 1
+    end
+    nz > 0 && putrun!(sink, 0, 0, nz, hi)
+    sink
 end
 
 """
-Convert an integer vector to a PLIO line list.
-"""
+    encode(plio::PLIO, input::AbstractVector{<:Integer}) -> Vector{Int16}
 
+Encodes the `plio.npix` pixels of the input vector using the PLIO algorithm, in one pass. The pixels are 16-bit integers (an integer of another type is converted to `Int16`, which is an error if it does
+not fit). The codes are put in a list of the largest size that they can have (3 for a pixel), from which the codes are copied to the list that is returned.
 """
-    encode(plio::PLIO, input::AbstractVector{<:Int16}) -> Vector{Int16}
-
-Encodes the `plio.npix` pixels of the input vector using the PLIO algorithm.
-"""
-function encode(plio::PLIO, input::AbstractVector{<:Int16})
+function encode(plio::PLIO, input::AbstractVector{<:Integer})
     npix = plio.npix
     length(input) == npix || throw(ArgumentError("The tile has $(length(input)) pixels, but the PLIO compression is of $npix."))
-    list = zeros(Int16,npix*3 + 8)
+    #  (the header is 7 values, and the codes are after it)
+    fill = PLIOFill(Vector{Int16}(undef, 7 + 3 * npix + 1), 7)
+    plioencode!(fill, input)
+    total = fill.pos
+    list = fill.list
     list[1:3] .= (0, 7, -100)
+    list[4] = total % (MAX_VAL*8)
+    list[5] = div(total, MAX_VAL*8)
     list[6:7] .= (0, 0)
-    op = 8
-    counted = runs(input)
-    hi = 1
-
-    for i in eachindex(counted[:,1])
-        list, op, hi = putrun(list, counted[i,1], counted[i,2], counted[i,3], op, hi)
-    end
-    list[4] = (op - 1) % (MAX_VAL*8)
-    list[5] = div(op - 1, MAX_VAL*8)
-    list[1:op-1]
+    list[1:total]
 end
-
-
 
 """
     decode(plio::PLIO, list::AbstractVector) -> Vector{Int16}

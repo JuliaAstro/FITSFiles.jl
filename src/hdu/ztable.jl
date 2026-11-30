@@ -334,7 +334,12 @@ function compresstable(fields::ZTableField, cards::Cards, table::AbstractVector{
         field = fields.fields[j]
         algorithm = fields.algorithms[j]
         if isnothing(field.pntr)
-            raw = reduce(vcat, (table[(row - 1) * width + first(field.slice):(row - 1) * width + last(field.slice)] for row in range); init = UInt8[])
+            #  (the bytes of the column of the rows, which are made once)
+            span = length(field.slice)
+            raw = Vector{UInt8}(undef, span * length(range))
+            for (i, row) in enumerate(range)
+                copyto!(raw, (i - 1) * span + 1, table, (row - 1) * width + first(field.slice), span)
+            end
             cells[k] = compressbytes(algorithm, raw, shufflesize(field))
             arrays[k], originals[k] = Vector{UInt8}[], UInt8[]
         else

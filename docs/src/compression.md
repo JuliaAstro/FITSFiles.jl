@@ -42,9 +42,14 @@ FITSFiles.encode
 FITSFiles.decode
 ```
 
-Known limit of the algorithms as they were first implemented: the PLIO list does not decode a pixel value that is more than 4095, which has a `@test_broken` test, and is not corrected yet.
-The bytes of `HCompress` are those of `fits_hcompress` of cfitsio for every image that was compared (575 images of 1 to 200 pixels per side, of 5 kinds of values, and 5 scales), and cfitsio decodes
-the images that are written here, smoothed or not.
+The encoders work in one pass, for speed: the bits are put in an array of the largest size that they can have (a little more than the bytes of the integers for `Rice`, 3 codes a pixel for `PLIO`, and the
+bits of the planes and the signs for `HCompress`), from which the bytes that are filled are copied to the array that is returned. `NoCompression` fills its array directly, and `Gzip` compresses with zlib
+(`Zlib_jll`) from a buffer of 2 kilobytes into an array of the bound of the size of its stream, which is copied to the exact size if it is much smaller. `HCompress` also makes the copy of the image that its
+transform changes, and the buffers of its quadtrees. The decoders allocate the array that they return (`Gzip` reads its size from the end of the stream, and inflates into it).
+
+The bytes of `Rice` (825 tiles of 1 to 257 pixels, in blocks of 1 to 32, of 8-, 16- and 32-bit integers), the list of `PLIO` (196 tiles, of values as large as 30000) and the bytes of `HCompress` are those of `fits_rcomp`,
+`pl_p2li` and `fits_hcompress` of cfitsio for every tile that was compared, and for `HCompress` (575 images of 1 to 200 pixels per side, of 5 kinds of values, and 5 scales), and cfitsio decodes the
+images that are written here, smoothed or not. The values of `PLIO` are the integers from 0 to 32767 (the standard says up to 2^24, which a 16-bit pixel does not have).
 
 ## Tile-compressed images
 
