@@ -378,12 +378,12 @@ function quantizetile(values::AbstractVector{<:AbstractFloat}, quantize::Real, d
 end
 
 #  The bytes of the tile of the integers or of the pixels `values` of the compression of a type
-compresstile(compression::Rice{T}, values::AbstractVector{<:Integer}, extents) where T = encode(compression, values .% T)
+compresstile(compression::Rice{T}, values::AbstractVector{<:Integer}, extents) where T = encode(compression, values)
 #  (the tile of H-compress is the matrix of the first axis of the tile and the others, which have one pixel)
 compresstile(compression::HCompress, values::AbstractVector{<:Integer}, extents) = encode(compression, reshape(values, extents[1], :))
 compresstile(compression::PLIO, values::AbstractVector{<:Integer}, extents) = begin
     all(v -> 0 <= v <= 4095, values) || throw(ArgumentError("The PLIO compression is of the values from 0 to 4095, but the tile has values from $(minimum(values)) to $(maximum(values))."))
-    encode(compression, Int16.(values))
+    encode(compression, values)
 end
 compresstile(compression::CompressionType, values::AbstractVector{<:Number}, extents) = encode(compression, values)
 
@@ -408,7 +408,7 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards)
     Threads.@threads for row in 1:rows
         index = indices[row]
         ranges = ntuple(d -> (index[d] - 1) * tile[d] + 1:min(index[d] * tile[d], shape[d]), N)
-        values = vec(image[ranges...])
+        values = vec(view(image, ranges...))   # (the tile is a view of the image: the encoders do not copy it)
         compressed[row] = plio ? Int16[] : UInt8[]
         gzipped[row] = UInt8[]
         if quantized

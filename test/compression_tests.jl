@@ -1,6 +1,5 @@
 using FITSFiles: CompressionType, Rice, PLIO, HCompress, HCompressError, Gzip, NoCompression, encode, decode
-const GzipDecompressor = FITSFiles.GzipDecompressor
-const transcode = FITSFiles.transcode
+using CodecZlib: GzipDecompressor, transcode   # the independent decompressor of the streams that FITSFiles makes
 
 
 #  A deterministic sequence of integers from low to high (a linear congruential generator), so the data of the tests are the same each time, without another package
@@ -51,11 +50,11 @@ end
     ####    Rice    ####
 
     @testset "Rice" begin
-        #  the bytes of the algorithm, which are those of the first implementation of it
+        #  the bytes of the algorithm, which are those of cfitsio (it writes no empty block after a last block that is full: the second case)
         rice(T, data; blocksize = 32) = Rice{T}(; blocksize, npix = length(data))
         data = Int32[10, 12, 11, 15, 15, 14, 100, 3]
         @test encode(rice(Int32, data; blocksize = 4), data) == UInt8[0x00, 0x00, 0x00, 0x0a, 0x14, 0x58, 0x47, 0x81, 0x04, 0xd8, 0x20, 0x80]
-        @test encode(rice(Int16, 1:8; blocksize = 8), Int16[5, 6, 6, 7, 9, 9, 9, 8]) == UInt8[0x00, 0x05, 0x19, 0x90, 0xe8, 0x00]
+        @test encode(rice(Int16, 1:8; blocksize = 8), Int16[5, 6, 6, 7, 9, 9, 9, 8]) == UInt8[0x00, 0x05, 0x19, 0x90, 0xe8]
         @test encode(rice(Int32, 1:6), fill(Int32(7), 6)) == UInt8[0x00, 0x00, 0x00, 0x07, 0x00]
         @test decode(rice(Int32, data; blocksize = 4), encode(rice(Int32, data; blocksize = 4), data)) == data
         #  the integers, of the type, which wrap in it, are decoded as the ones that were encoded, in any block size: noise, a walk, a constant, zeros, and all of the range
@@ -72,6 +71,12 @@ end
                 @test decoded == tile && eltype(decoded) == type
             end
         end
+        #  the differences of 64-bit integers that are too large for the split (57 bits) are written as they are, in 64 bits
+        extreme = Int64.(draw(70, -2^58, 2^58))
+        @test decode(rice(Int64, extreme), encode(rice(Int64, extreme), extreme)) == extreme
+        #  a quotient of more than 32 (a jump in a block of small differences) is written as zero bits in parts of 32
+        jump = Int32[zeros(Int32, 31); 1_000_000; zeros(Int32, 32)]
+        @test decode(rice(Int32, jump), encode(rice(Int32, jump), jump)) == jump
         #  (the integers of another type are converted to the type of the compression, which an integer that does not fit is an error for)
         @test decode(Rice{Int16}(; npix = 4), encode(Rice{Int16}(; npix = 4), [1, 2, 3, -4])) == Int16[1, 2, 3, -4]
         @test_throws InexactError encode(Rice{Int8}(; npix = 1), [1000])
@@ -142,7 +147,15 @@ end
         @test length(encode(Gzip{Int32}(; shuffle = true), ramp)) < length(encode(Gzip{Int32}(; shuffle = false), ramp))
         #  the bytes that are not whole numbers, and the stream that is not gzip, are errors
         @test_throws ArgumentError("The 5 bytes that were compressed are not the bytes of a whole number of the 4-byte numbers of the type Int32.") decode(Gzip{Int32}(), encode(Gzip{UInt8}(), UInt8[1, 2, 3, 4, 5]))
-        @test_throws Exception decode(Gzip{Int32}(), UInt8[0x00, 0x01, 0x02])
+        @test_throws ArgumentError("The 3 bytes are not a gzip stream, which has at least 18.") decode(Gzip{Int32}(), UInt8[0x00, 0x01, 0x02])
+        #  (a stream that is damaged, that is cut short, that says it has fewer bytes than it has, or more bytes than it can have, is an error, and so is one that is not gzip)
+        @test_throws ArgumentError decode(Gzip{Int32}(), [stream[1:20]; stream[21] ⊻ 0xff; stream[22:end]])
+        @test_throws ArgumentError decode(Gzip{Int32}(), [stream[1:end - 40]; stream[end - 3:end]])
+        @test_throws ArgumentError decode(Gzip{Int32}(), [stream[1:end - 4]; UInt8[0xe8, 0x01, 0x00, 0x00]])
+        @test_throws ArgumentError("The gzip stream of $(length(stream)) bytes cannot be of 4294967292 bytes.") decode(Gzip{Int32}(), [stream[1:end - 4]; UInt8[0xfc, 0xff, 0xff, 0xff]])
+        @test_throws ArgumentError decode(Gzip{Int32}(), fill(0x41, 40))
+        #  (the stream may be a view of bytes, as the bytes of a table are)
+        @test decode(Gzip{Int32}(), view([0x00; stream; 0x00], 2:length(stream) + 1)) == data
     end
 
     ####    PLIO    ####
@@ -165,9 +178,15 @@ end
         #  (the runs that are longer than the largest of an instruction)
         long = vcat(fill(Int16(0), 10000), fill(Int16(9), 9000), Int16[1, 1])
         @test decode(plio(long), encode(plio(long), long)) == long
-        #  a value that is more than 4095 is not decoded as it was encoded, which is the algorithm of the first implementation, and is not corrected yet
+        #  the values that are more than 4095 are written as the remainder and the quotient, and are decoded as they were (the first implementation had the precedence of `&` wrong)
         large = Int16.(draw(120, 0, 5000))
-        @test_broken decode(plio(large), encode(plio(large), large)) == large
+        @test decode(plio(large), encode(plio(large), large)) == large
+        wide = Int16.(draw(300, 0, 32767))
+        @test decode(plio(wide), encode(plio(wide), wide)) == wide
+        #  the lists of cfitsio (pl_p2li): the zeros at the end are a count of them, without a change of the value, and a value that is far from the one before is its remainder and quotient
+        @test encode(plio(Int16[0]), Int16[0]) == Int16[0, 7, -100, 8, 0, 0, 0, 1]
+        @test encode(plio(Int16[0, 3, 3, 0]), Int16[0, 3, 3, 0]) == Int16[0, 7, -100, 11, 0, 0, 0, 8194, 1, 16386, 1]
+        @test encode(plio(Int16[1, 1, 1, 1, 0, 0, 9000, 9000, 2]), Int16[1, 1, 1, 1, 0, 0, 9000, 9000, 2]) == Int16[0, 7, -100, 15, 0, 0, 0, 16388, 4904, 2, 2, 16386, 4098, 0, 16385]
     end
 
     ####    H-compress    ####
@@ -239,21 +258,21 @@ end
     ####    the helpers of the bit stream    ####
 
     @testset "bit stream" begin
-        #  writing: the bits are packed from the most significant, and the bits that are left are filled with zeros
-        w = FITSFiles.BitWriter()
-        FITSFiles.putbits!(w, 0b101, 3)
-        FITSFiles.putbits!(w, 0b10, 2)
-        FITSFiles.putbits!(w, 0b11111111, 8)
-        FITSFiles.flushbits!(w)
-        @test w.bytes == UInt8[0b10110111, 0b11111000]
-        FITSFiles.flushbits!(w)
+        #  writing: the bits are packed from the most significant into the bytes, and the bits that are left are filled with zeros
+        written(f, nbytes = 16) = (w = FITSFiles.BitFill(8 * nbytes); f(w); FITSFiles.finishbits!(w); w.bytes[1:w.pos])
+        bytes = written(w -> (FITSFiles.putbits!(w, 0b101, 3); FITSFiles.putbits!(w, 0b10, 2); FITSFiles.putbits!(w, 0b11111111, 8)))
+        @test bytes == UInt8[0b10110111, 0b11111000]
+        w = FITSFiles.BitFill(13)
+        FITSFiles.putbits!(w, 0b101, 3); FITSFiles.putbits!(w, 0b10, 2); FITSFiles.putbits!(w, 0b11111111, 8)
+        FITSFiles.finishbits!(w); FITSFiles.finishbits!(w)
         @test length(w.bytes) == 2
-        w = FITSFiles.BitWriter()
-        FITSFiles.putint!(w, 0x01020304, 4)
-        FITSFiles.putint!(w, -2, 8)
-        @test w.bytes == UInt8[1, 2, 3, 4, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe]
+        #  (more than 32 bits at once, as the 64 bits of a Rice block of 64-bit integers)
+        bytes = written(w -> (FITSFiles.putbits!(w, 0b1, 1); FITSFiles.putbits!(w, 0x0123456789abcdef, 64)))
+        @test bytes == UInt8[0x80, 0x91, 0xa2, 0xb3, 0xc4, 0xd5, 0xe6, 0xf7, 0x80]
+        bytes = written(w -> (FITSFiles.putint!(w, 0x01020304, 4); FITSFiles.putint!(w, -2, 8)))
+        @test bytes == UInt8[1, 2, 3, 4, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe]
         #  reading: the bits, the integers, and the bytes, and the end of them
-        r = FITSFiles.BitReader(w.bytes)
+        r = FITSFiles.BitReader(bytes)
         @test FITSFiles.getint!(r, 4) == 0x01020304 && FITSFiles.getint!(r, 8) == -2
         @test_throws HCompressError FITSFiles.getbits!(r, 1)
         @test_throws HCompressError FITSFiles.takebytes!(r, 1)
@@ -264,10 +283,8 @@ end
         @test FITSFiles.getint!(FITSFiles.BitReader(UInt8[0xff, 0xff, 0xff, 0xfe]), 4) == -2
         #  the Huffman codes of the 16 values are read as they are written
         for v in 0:15
-            w = FITSFiles.BitWriter()
-            FITSFiles.putbits!(w, FITSFiles.HUFFMANCODE[v + 1], FITSFiles.HUFFMANBITS[v + 1])
-            FITSFiles.flushbits!(w)
-            @test FITSFiles.gethuffman!(FITSFiles.BitReader(w.bytes)) == v
+            bytes = written(w -> FITSFiles.putbits!(w, FITSFiles.HUFFMANCODE[v + 1], FITSFiles.HUFFMANBITS[v + 1]))
+            @test FITSFiles.gethuffman!(FITSFiles.BitReader(bytes)) == v
         end
         #  the number of reductions of the transform is the log2 of the larger side, rounded up
         @test [FITSFiles.hlog2(n) for n in (1, 2, 3, 4, 5, 8, 9, 100, 1024)] == [0, 1, 2, 2, 3, 3, 4, 7, 10]

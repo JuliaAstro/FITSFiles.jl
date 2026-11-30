@@ -46,32 +46,7 @@ end
 
 ####    The bits that are written and read
 
-#  The bytes that are written, with the bits that do not fill a byte yet, which are the lowest `nbits` bits of `buffer`
-mutable struct BitWriter
-    bytes::Vector{UInt8}
-    buffer::UInt64
-    nbits::Int
-end
-BitWriter() = BitWriter(UInt8[], UInt64(0), 0)
-
-#  The `n` lowest bits of `bits` (up to 32), the most significant first
-function putbits!(w::BitWriter, bits::Integer, n::Integer)
-    w.buffer = (w.buffer << n) | (UInt64(bits) & ((UInt64(1) << n) - 1))
-    w.nbits += n
-    while w.nbits >= 8
-        w.nbits -= 8
-        push!(w.bytes, UInt8((w.buffer >> w.nbits) & 0xff))
-    end
-    w.buffer &= (UInt64(1) << w.nbits) - 1
-    nothing
-end
-
-#  The bits that are left, which are in the high bits of a byte that is filled with zeros
-function flushbits!(w::BitWriter)
-    w.nbits > 0 && push!(w.bytes, UInt8((w.buffer << (8 - w.nbits)) & 0xff))
-    w.buffer, w.nbits = UInt64(0), 0
-    nothing
-end
+#  (the bits are written with `putbits!` of `BitFill` of compression.jl)
 
 #  The bytes that are read, the index of the next byte, and the bits that are read of a byte and not used yet, which are the lowest `nbits` bits of `buffer`
 mutable struct BitReader{V <: AbstractVector{UInt8}}
@@ -117,9 +92,9 @@ function getint!(r::BitReader, nbytes::Integer)
     nbytes == 4 ? Int(value % Int32) : value
 end
 
-function putint!(w::BitWriter, value::Integer, nbytes::Integer)
+function putint!(w, value::Integer, nbytes::Integer)
     for k in nbytes - 1:-1:0
-        push!(w.bytes, UInt8((UInt64(value % UInt64) >> (8k)) & 0xff))
+        putbits!(w, (value % UInt64) >> (8k), 8)
     end
     nothing
 end
@@ -247,7 +222,7 @@ end
 #  The 4-bit values of the bit `bit` of the 2x2 blocks of the quadrant of `nx` rows and `ny` columns that begins at `first` (the stride of a row is `n`), which are in `b`:
 #  the bit of the pixel of the row and column of the block, the next column, the next row, and the next row and column, are the bits 3, 2, 1, and 0
 function qtreeonebit!(b::Vector{UInt8}, a::Vector{Int32}, first::Integer, n::Integer, nx::Integer, ny::Integer, bit::Integer)
-    bitof(index) = (a[first + index + 1] >> bit) & 1
+    bitof(index) = (abs(Int(a[first + index + 1])) >> bit) & 1
     k = 0
     i = 0
     while i < nx - 1
@@ -327,13 +302,14 @@ end
 #  bytes of the buffer, `count`). It is true if the buffer is full, and the codes are more than the bits of the quadrant.
 mutable struct CodeBuffer
     bytes::Vector{UInt8}
+    limit::Int
     count::Int
     bits::UInt64
     nbits::Int
 end
 
 function bufcopy!(c::CodeBuffer, a::Vector{UInt8}, n::Integer)
-    bmax = length(c.bytes)
+    bmax = c.limit
     for i in 1:n
         v = a[i]
         v == 0 && continue
@@ -352,14 +328,13 @@ end
 
 #  The bit planes of a quadrant of `nqx` rows and `nqy` columns that begins at `first` (the stride of a row is `n`), from the highest, each as the quadtree of its 4-bit blocks, or as the
 #  blocks as they are if the quadtree is not smaller
-function qtreeencode!(w::BitWriter, a::Vector{Int32}, first::Integer, n::Integer, nqx::Integer, nqy::Integer, nbitplanes::Integer)
+function qtreeencode!(w, a::Vector{Int32}, first::Integer, n::Integer, nqx::Integer, nqy::Integer, nbitplanes::Integer, scratch::Vector{UInt8}, code::CodeBuffer)
     nbitplanes == 0 && return nothing
     nqmax = max(nqx, nqy)
     log2n = hlog2(nqmax)
     nqx2, nqy2 = (nqx + 1) >> 1, (nqy + 1) >> 1
     bmax = (nqx2 * nqy2 + 1) ÷ 2
-    scratch = Vector{UInt8}(undef, max(2 * bmax, nqx2 * nqy2, 1))
-    code = CodeBuffer(Vector{UInt8}(undef, max(bmax, 1)), 0, UInt64(0), 0)
+    code.limit = max(bmax, 1)
     for bit in nbitplanes - 1:-1:0
         code.count, code.bits, code.nbits = 0, UInt64(0), 0
         qtreeonebit!(scratch, a, first, n, nqx, nqy, bit)
@@ -403,11 +378,44 @@ function qtreeencode!(w::BitWriter, a::Vector{Int32}, first::Integer, n::Integer
     nothing
 end
 
+#  The bits of the transformed and digitized image `a` of `nx` columns and `ny` rows (`first`, which is the sum of all the pixels, is not compressed, and is 0 in `a`, and the signs are those of the values), which
+#  are put in the writer: the header, the bit planes of the 3 quadrants, and the signs. `a` is not changed. The buffers of the quadtrees are made once.
+function hwrite!(w, a::Vector{Int32}, first::Integer, nx::Integer, ny::Integer, scale::Integer, nbitplanes, scratch::Vector{UInt8}, code::CodeBuffer)
+    for byte in HCOMPRESSMAGIC
+        putbits!(w, byte, 8)
+    end
+    putint!(w, nx, 4)
+    putint!(w, ny, 4)
+    putint!(w, scale, 4)
+    #  the first value does not compress well
+    putint!(w, first, 8)
+    for q in 1:3
+        putbits!(w, nbitplanes[q], 8)
+    end
+    #  the bit planes of each of 3 quadrants, which are those of the top left, the top right and bottom left, and the bottom right (the absolute values of a, without the first)
+    nx2, ny2 = (nx + 1) >> 1, (ny + 1) >> 1
+    qtreeencode!(w, a, 0, ny, nx2, ny2, nbitplanes[1], scratch, code)
+    qtreeencode!(w, a, ny2, ny, nx2, ny ÷ 2, nbitplanes[2], scratch, code)
+    qtreeencode!(w, a, ny * nx2, ny, nx ÷ 2, ny2, nbitplanes[2], scratch, code)
+    qtreeencode!(w, a, ny * nx2 + ny2, ny, nx ÷ 2, ny ÷ 2, nbitplanes[3], scratch, code)
+    #  zero is the symbol of the end of the bit planes, and the signs of the non-zero values are after them, from the next byte
+    putbits!(w, 0x0, 4)
+    finishbits!(w)
+    for k in 1:length(a)
+        a[k] > 0 && putbits!(w, 0, 1)
+        a[k] < 0 && putbits!(w, 1, 1)
+    end
+    w
+end
+
 """
     encode(hcompress::HCompress, image::AbstractMatrix{<:Integer}) -> Vector{UInt8}
 
 The bytes of the `image` that the H-compress algorithm gives with the scale of `hcompress`: the transform of the image, whose coefficients are divided by the scale, and the bit planes of their absolute
 values that are coded by quadtrees, with the signs. The first axis of the matrix is the fast one. The values are of 32 bits or less, and are not more than the transform can hold. A failure is an `HCompressError`.
+
+The arrays that it makes are the bytes that it returns, the copy of the image that the transform changes (the transform is in place, and the image is not changed), and the buffers of the quadtrees,
+which are a small part of the image. The bits are put in one pass in an array of the largest size that they can have, from which the bytes are copied.
 """
 function encode(hcompress::HCompress, image::AbstractMatrix{<:Integer})
     ny, nx = size(image)
@@ -420,44 +428,30 @@ function encode(hcompress::HCompress, image::AbstractMatrix{<:Integer})
     end
     htrans!(a, nx, ny)
     digitize!(a, hcompress.scale)
-    w = BitWriter()
-    sizehint!(w.bytes, 4 * nel + 64)
-    append!(w.bytes, HCOMPRESSMAGIC)
-    putint!(w, nx, 4)
-    putint!(w, ny, 4)
-    putint!(w, hcompress.scale, 4)
-    #  the first value, which is the sum of all the pixels, does not compress well
-    putint!(w, a[1], 8)
+    #  the number of bit planes of each of the 3 quadrants (the first value is written apart, and is not a coefficient)
+    first = a[1]
     a[1] = 0
-    #  the signs of the non-zero values, and the absolute values
-    signs = BitWriter()
-    for k in 1:nel
-        if a[k] > 0
-            putbits!(signs, 0, 1)
-        elseif a[k] < 0
-            putbits!(signs, 1, 1)
-            a[k] = -a[k]
-        end
-    end
-    flushbits!(signs)
-    #  the bit planes of each of 3 quadrants, which are those of the top left, the top right and bottom left, and the bottom right
     nx2, ny2 = (nx + 1) >> 1, (ny + 1) >> 1
-    vmax = zeros(Int, 3)
+    vmax = (0, 0, 0)
     for k in 0:nel - 1
-        q = (k % ny >= ny2) + (k ÷ ny >= nx2)
-        vmax[q + 1] = max(vmax[q + 1], Int(a[k + 1]))
+        q = (k % ny >= ny2) + (k ÷ ny >= nx2) + 1
+        vmax = Base.setindex(vmax, max(vmax[q], abs(Int(a[k + 1]))), q)
     end
-    nbitplanes = [vmax[q] > 0 ? 8 * sizeof(Int) - leading_zeros(vmax[q]) : 0 for q in 1:3]
-    append!(w.bytes, UInt8.(nbitplanes))
-    qtreeencode!(w, a, 0, ny, nx2, ny2, nbitplanes[1])
-    qtreeencode!(w, a, ny2, ny, nx2, ny ÷ 2, nbitplanes[2])
-    qtreeencode!(w, a, ny * nx2, ny, nx ÷ 2, ny2, nbitplanes[2])
-    qtreeencode!(w, a, ny * nx2 + ny2, ny, nx ÷ 2, ny ÷ 2, nbitplanes[3])
-    #  zero is the symbol of the end of the bit planes
-    putbits!(w, 0x0, 4)
-    flushbits!(w)
-    append!(w.bytes, signs.bytes)
-    w.bytes
+    nbitplanes = map(v -> v > 0 ? 8 * sizeof(Int) - leading_zeros(v) : 0, vmax)
+    #  the buffers of the quadtrees are those of the largest quadrant, which is the first
+    nq2 = ((nx2 + 1) >> 1) * ((ny2 + 1) >> 1)
+    bmax = (nq2 + 1) ÷ 2
+    scratch = Vector{UInt8}(undef, max(2 * bmax, nq2, 1))
+    code = CodeBuffer(Vector{UInt8}(undef, max(bmax, 1)), 1, 0, UInt64(0), 0)
+    #  (the bits are put in an array of the most that they can be, and are copied to the bytes that are returned: the header, for each plane of a quadrant the code and the blocks as they are, or the code of
+    #  the quadtree, which is not more than the blocks, with the end of the byte, and the signs)
+    nbits = 8 * 25 + 4 + 8 + nel
+    for (nbitplane, nqx, nqy) in ((nbitplanes[1], nx2, ny2), (nbitplanes[2], nx2, ny ÷ 2), (nbitplanes[2], nx ÷ 2, ny2), (nbitplanes[3], nx ÷ 2, ny ÷ 2))
+        nbits += nbitplane * (4 * ((nqx + 1) >> 1) * ((nqy + 1) >> 1) + 20)
+    end
+    w = hwrite!(BitFill(nbits), a, first, nx, ny, hcompress.scale, nbitplanes, scratch, code)
+    finishbits!(w)
+    w.bytes[1:w.pos]
 end
 
 ####    The decoding of the bytes to an image

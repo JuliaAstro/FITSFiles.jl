@@ -16,20 +16,41 @@ function bytesof(::Type{T}) where T
     sizeof(T)
 end
 
-#  The bytes of the values of an array, in the big-endian order of FITS, in the order of the array
-function tobytes(data::AbstractArray{T}) where T <: Number
-    bytesof(T)
-    bits = reinterpret(unsignedtype(T), vec(collect(data)))
-    collect(reinterpret(UInt8, hton.(bits)))
+#  The bytes of the values of an array, in the big-endian order of FITS, in the order of the array, which are of the numbers converted to the type `T`: the array of the bytes is the only one made
+function tobytes(::Type{T}, data::AbstractArray{<:Number}) where T <: Number
+    size = bytesof(T)
+    U = unsignedtype(T)
+    values = vec(data)
+    bytes = Vector{UInt8}(undef, length(values) * size)
+    pos = 0
+    for value in values
+        bits = reinterpret(U, T(value))
+        for k in (size - 1):-1:0
+            bytes[pos += 1] = (bits >> (8 * k)) % UInt8
+        end
+    end
+    bytes
 end
+tobytes(data::AbstractArray{T}) where T <: Number = tobytes(T, data)
 
-#  The values of a type of the bytes, which are in the big-endian order of FITS
+#  The values of a type of the bytes, which are in the big-endian order of FITS: the array of the values is the only one made, the bytes are copied to it, and are swapped in it if the machine is little-endian
 function frombytes(bytes::AbstractVector{UInt8}, ::Type{T}) where T <: Number
     size = bytesof(T)
     length(bytes) % size == 0 || throw(ArgumentError("The $(length(bytes)) bytes are not the bytes of a whole number of the $size-byte numbers of the type $T."))
-    bits = reinterpret(unsignedtype(T), Vector{UInt8}(bytes))
-    collect(reinterpret(T, ntoh.(bits)))
+    U = unsignedtype(T)
+    source = bytes isa DenseVector{UInt8} ? bytes : Vector{UInt8}(bytes)
+    values = Vector{T}(undef, length(source) ÷ size)
+    GC.@preserve source values begin
+        unsafe_copyto!(Ptr{UInt8}(pointer(values)), pointer(source), length(source))
+        if size > 1 && ENDIAN_BOM == 0x04030201
+            target = Ptr{U}(pointer(values))
+            @inbounds for j in 1:length(values)
+                unsafe_store!(target, bswap(unsafe_load(target, j)), j)
+            end
+        end
+    end
+    values
 end
 
-encode(::NoCompression{T}, data::AbstractArray{<:Number}) where T = tobytes(T.(data))
+encode(::NoCompression{T}, data::AbstractArray{<:Number}) where T = tobytes(T, data)
 decode(::NoCompression{T}, bytes::AbstractVector{UInt8}) where T = frombytes(bytes, T)

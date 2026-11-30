@@ -33,6 +33,52 @@ function decode end
 #  The signed integer type of a number of bytes, which `BYTEPIX` gives
 integertype(bytes::Integer) = bytes == 1 ? Int8 : bytes == 2 ? Int16 : bytes == 4 ? Int32 : bytes == 8 ? Int64 : throw(ArgumentError("There is no integer type of $bytes bytes."))
 
+#  The bits that an encoder writes are put in an array of bytes that is the most that they can fill, by `BitFill`: `putbits!(writer, bits, n)` writes the `n` lowest bits of `bits` (up to 64), the most
+#  significant first, and the encoder copies the bytes that are filled to the array that it returns.
+#  The bytes `bytes` that are filled with the bits, from the first, with the bits that do not fill a byte, which are the lowest `nacc` bits of `acc`, and the number of the bytes that are filled, `pos`
+mutable struct BitFill
+    bytes::Vector{UInt8}
+    pos::Int
+    acc::UInt64
+    nacc::Int
+end
+BitFill(nbits::Integer) = BitFill(Vector{UInt8}(undef, cld(nbits, 8)), 0, UInt64(0), 0)
+
+@inline function putbits!(f::BitFill, bits::Integer, n::Integer)
+    if n > 32
+        #  the bits that are more than the accumulator takes at once are put in two parts
+        putbits!(f, (bits % UInt64) >> 32, n - 32)
+        return putbits!(f, (bits % UInt64) & 0xffffffff, 32)
+    end
+    #  (the bits of `acc` that are above those that are not put yet are the bytes that were put, which are not used again)
+    acc = (f.acc << n) | ((bits % UInt64) & ((UInt64(1) << n) - 1))
+    nacc = f.nacc + n
+    pos = f.pos
+    bytes = f.bytes
+    while nacc >= 8
+        nacc -= 8
+        pos += 1
+        bytes[pos] = (acc >> nacc) % UInt8
+    end
+    f.acc = acc
+    f.nacc = nacc
+    f.pos = pos
+    nothing
+end
+
+#  The bits that are left are in the high bits of the last byte, whose other bits are zeros
+function finishbits!(f::BitFill)
+    if f.nacc > 0
+        f.pos += 1
+        f.bytes[f.pos] = UInt8((f.acc << (8 - f.nacc)) & 0xff)
+        f.acc, f.nacc = UInt64(0), 0
+    end
+    f.bytes
+end
+
+#  The value of an integer of the type `T` that an encoder is given: an integer that is of the size of `T` is the bits of it (a `UInt8` is an `Int8` of the same bits), and any other must be a value of `T`
+rawvalue(::Type{T}, x::Integer) where T <: Integer = (x isa Unsigned && sizeof(x) == sizeof(T)) ? x % T : T(x)
+
 include("nocompression.jl")
 include("gzip.jl")
 include("rice.jl")
