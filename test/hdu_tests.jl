@@ -120,7 +120,7 @@
     others = Dict(FITSFiles.Primary => ["TFIELDS", "THEAP", "TNULL1", "ZBITPIX"], Image => ["TBCOL1", "ZNAXIS"],
         Random => ["TFIELDS"], Table => ["BLANK", "THEAP", "TNULL1", "ZTHEAP"],
         Bintable => ["BLANK", "TBCOL1", "ZTILELEN"], FITSFiles.ZImage => ["BLANK", "ZTHEAP"],
-        FITSFiles.ZTable => ["BLANK", "THEAP", "ZBLANK"])
+        FITSFiles.ZTable => ["BLANK", "ZBLANK"])
     for (type, keys) in others, key in [keys; "BSCALE"; "EQUINOX"; "NAXISX"; "OBJECT"]
         cards = Card{<:Any}[Card(key, 2.5)]
         @test verified(type, cards) === cards
@@ -591,7 +591,7 @@
         "PZERO", "REFERENC", "TBCOL", "TDIM", "TDISP", "TDMAX", "TDMIN", "TELESCOP", "TFIELDS", "TFORM", "TLMAX",
         "TLMIN", "TNULL", "TSCAL", "TTYPE", "TUNIT", "TZERO", "WCSAXES", "ZBITPIX", "ZBLANK", "ZBLOCKED", "ZCMPTYPE",
         "ZDATASUM", "ZDITHER0", "ZEXTEND", "ZGCOUNT", "ZHECKSUM", "ZIMAGE", "ZMASKCMP", "ZNAME", "ZNAXIS", "ZPCOUNT", "ZQUANTIZ",
-        "ZSIMPLE", "ZTENSION", "ZTHEAP", "ZTILE", "ZVAL"]
+        "ZSIMPLE", "ZTENSION", "ZTHEAP", "ZTILE", "ZVAL", "ZCTYP", "ZFORM", "ZTABLE", "ZTILELEN"]
         #  the types of HDUs add the roots of their keywords, in their files, to those of the HDUs, which are each once
         @test allunique(FITSFiles.MANDATORYKEYS) && allunique(FITSFiles.RESERVEDKEYS)
         @test sort(FITSFiles.MANDATORYKEYS) == sort(mandatory) && sort(FITSFiles.RESERVEDKEYS) == sort(reserved)

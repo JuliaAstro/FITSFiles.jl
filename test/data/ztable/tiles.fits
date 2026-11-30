@@ -1,0 +1,74 @@
+SIMPLE  =                    T / file does conform to FITS standard             BITPIX  =                   16 / number of bits per data pixel                  NAXIS   =                    0 / number of data axes                            EXTEND  =                    T / FITS dataset may contain extensions            COMMENT   FITS (Flexible Image Transport System) format is defined in 'AstronomyCOMMENT   and Astrophysics', volume 376, page 359; bibcode: 2001A&A...376..359H END                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             XTENSION= 'BINTABLE'           / binary table extension                         BITPIX  =                    8 / 8-bit bytes                                    NAXIS   =                    2 / 2-dimensional binary table                     NAXIS1  =                  112 / width of table in bytes                        NAXIS2  =                    3 / number of rows in table                        PCOUNT  =                 3976 / size of special data area                      GCOUNT  =                    1 / one data group (required keyword)              TFIELDS =                    7 / number of fields in each row                   TTYPE1  = 'I16     '           / label for field   1                            TFORM1  = '1QB(87) '           / data format of field: 2-byte INTEGER           TTYPE2  = 'F32     '           / label for field   2                            TFORM2  = '1QB(250)'           / data format of field: 4-byte REAL              TTYPE3  = 'J3      '           / label for field   3                            TFORM3  = '1QB(297)'           / data format of field: 4-byte INTEGER           TTYPE4  = 'D       '           / label for field   4                            TFORM4  = '1QB(540)'           / data format of field: 8-byte DOUBLE            TTYPE5  = 'S8      '           / label for field   5                            TFORM5  = '1QB(162)'           / data format of field: ASCII Character          TTYPE6  = 'B       '           / label for field   6                            TFORM6  = '1QB(30) '           / data format of field: BYTE                     TTYPE7  = 'L       '           / label for field   7                            TFORM7  = '1QB(26) '           / data format of field: 1-byte LOGICAL           EXTNAME = 'TAB     '           / name of this binary table extension            FZTILELN=                   70                                                  ZTABLE  =                    T / this is a compressed table                     ZTILELEN=                   70 / number of rows in each tile                    ZNAXIS1 =                   36 / width of table in bytes                        ZNAXIS2 =                  200 / number of rows in table                        ZPCOUNT =                    0 / size of special data area                      ZFORM1  = '1I      '           / data format of field: 2-byte INTEGER           ZFORM2  = '1E      '           / data format of field: 4-byte REAL              ZFORM3  = '3J      '           / data format of field: 4-byte INTEGER           ZFORM4  = '1D      '           / data format of field: 8-byte DOUBLE            ZFORM5  = '8A      '           / data format of field: ASCII Character          ZFORM6  = '1B      '           / data format of field: BYTE                     ZFORM7  = '1L      '           / data format of field: 1-byte LOGICAL           ZCTYP1  = 'GZIP_2  '           / compression algorithm for column               ZCTYP2  = 'GZIP_2  '           / compression algorithm for column               ZCTYP3  = 'RICE_1  '           / compression algorithm for column               ZCTYP4  = 'GZIP_2  '           / compression algorithm for column               ZCTYP5  = 'GZIP_1  '           / compression algorithm for column               ZCTYP6  = 'GZIP_1  '           / compression algorithm for column               ZCTYP7  = 'GZIP_1  '           / compression algorithm for column               END                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    W               ú       W      )      Q            z             –             3             Q       W      k       ö      Â      )      ¸            á       ¢      	ú             
+œ             
+º       V      
+Ô       Ó      *       ÿ      ý      Ð      ü       „      Ì             P             n‹     c``dddbbfffaaeeeccggçàààääâââf` R6v—Nç³ˆ­B-í6ðfÝ±œÆ‘zÈdâ»„½R=/Ýˆ• 8P‡Œ   ‹     ³w G4àD*¸å7qç>-çÈÜ¦¾9+·î?uíÉÇ¿Ìœü¢2JºÆ–n>á±)Y¥Õ-í]½ý“¦Îœ3á’å«×mÜ¼mçÞ‡ž8}îÒÛÅO!|]v‰áíõß>9Âõ>—×üU—¸wø‹kóŒÞÿí“˜¢½¿í».:•)§˜në½Ð:£{Íëo´,-Íü3©÷crh5‹ÂÃƒRLoÝ?Ï8R¿7/nOœŽœùÕ(‰Z¿Š’¥ïï>ßáò*ïâª×Ù§¼ÖUqØ]kü–œsøÚ¬:A~ ^Ïk    òT
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨…!AÔBŠ…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨…!AÔ*…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨…!E¢…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨…
+¢…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨T)
+¢…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+BŠD)
+¢…Q
+Bƒ¨…!AÔB ê!HP‹     ³·Ç$ƒ?~úôùË—¯ß¾ÿñó×ï?ÿýg``ddbffaeecçààäâæáåã—””’–‘•“WPPTRRVVé’Zçñ¬ËäñÌ±{k›ÝŒÔU4e–[œÍàXÁ±¿ÚŽãæ†þ²”¨È‹£ao;4ÏWë>]œnÄrwß²i}}3B•ò¬ôþ4ÿjüqó[w±æê7/<¢É¿#-þµÖ—êi
+.Œ\{.w­›)½#ïx›Ûiû³ž_ì
+ØíÂóèÌ°”ÛÌ"gÏåÆœx0ëÉf{ÝyVö=ÿOÊÊï; Ì- ˜™ÆcÚ¬Ñ=í§Ñ¢9e3§™õ
+…g}ÖpgwÆ™òuu'‚oÊ|ËÚQÔm)8âÿ
+®Ï(F…ˆ;;zv	ýVÝ!t^ð@•ÚÝNcfÄˆ<«q±óHËã!8ï®ÿŠ¿Ñ'÷ó:5½ï^rcQëYKŽ¶%GÞ+¾_Ö?“ãÀU9)]©ýB:lóªWæétîyá¦ÞX¼0üØÔ«sæ§þxó#õh”ùŠ£»×›+ü0mxç×lswÓ<Yæû|áfú©VW
+ºz9Ó§	W?ðÏœÓ·óýzžv×—æ÷¤ýÍ|rmòC¥%¾[ÌäÜ;V:þOzSÖ·<ðAkÁ¡oi"ëžøÝÙ/fï« I°U¡0  ‹     -Ì»Â DÁV(ßÏP•%'´OšMÞFs_¿ãõì¾~¡©¥­£§~ô«Çû9s,¸]p»àvÁí‚Û·nÜ.ø4xÁ^ð‚¼à/xÁK^ò’—¼ä%/yÉK^òŠW¼â¯xÅ+^ñŠW¼æ5¯yÍk^óš×¼æ5oxÃÞð†7¼áoxÃ;×ûó{Ô~0  ‹     cdbfaec`¤Œ æñ³F   ‹     ssq£ •èq¨F   ‹     caaeeeccggçàààääâââf```dddbbfff!RÖnoÖËi©‡L&¾KØ+ÕóÒ!v—Nç³ˆ­B-‰• :ä>ªŒ   ‹     srBÎä«7nÝ}ðäù«7ï?}ûùç+;'7Ÿ€ ˆ¨¸¤”´¬œ‚’²Ššº¦¶Žž¾‘‰©¹…¥µ­ƒ£“‹›»§—·¯_@P¥ÂÊÆsõŽÇÖkTÇ¾<âÍ´Ý²íœó‡Õv3n;ÜŸc¿üµãÅnë-=ŽWíá>˜¡º_>é@„è>½â#>ÌÛ-ZÏ:\c·§6áylÙ‡Sê'$>ß,{–îÂm~BÖßo÷go?ÞïVßÏ~\v9ÐM{5×	Û&Õ;Öšo_OtŸ,ï :¯’?mîæYë2z÷  ÇVy   bT
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨…!AÔBŠ…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨…!AÔ*…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨…!E¢…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨…
+¢…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨T)
+¢…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+BŠD)
+¢…Q
+Bƒ¨…!AÔB ê!HP‹     sp PUSS×ÐÔÒÒÖÑÕÓ704422611533·°´²¶±±µsppttrrvqqusw÷ðôòöñõó
+	ˆˆŒ
+â>=!Ö€ûíõ‡Žœ/d˜¢s*WôH…Ñç]±–2¿¿ýbî“ÛäóºßòÅ¼Hé'›;Ó},õ´VÛ\ÊáÙÃ{¤Ñ…ïÞ¶©×îj}Î¿]/¶2gÙÂ+­¼SÜƒŸê%¬ñÊ6ö¼*rþÂ…ãÅÿ&E·9îÕ>°Á¤ùfñ„‚È¾Æ7ÓÔN®üz»ÛR"Îéÿ¹wóŽòÜdÙ$”ci”ä·AçÔ»’ý‡ßG+<³Ýò|â|'–<ÅÅ—>m´vžùÜ¦¸5Kïy÷ÿ¶›®Ÿ²×™q\¶vÒöô”Ëž³…W~Œ9ý-|£Ï›æâª†·ùšaé3þ©¨†5¬Ÿ·÷I¨¥ðÛÒWïøÏÝÜöþdå;uå\§¬pö Õæ¹‘v7{z—pðŸÎ95éåƒsÓjŠkÉÚ+ý=×(ÞºQ=à_Ê„íVVïJ\òx[öG‘ŠûgÞðÎÌuO4¶:ùyõ‚;/äöÚoš|¯Ñâ®@h†ÁÝÝ¿_lý±Ïî¯³SøµyŠlÇ3l³6O9°®zÝƒ‹ó·»Ž²¯ñoL<o“ãdÄ±_lÛŽ#&\“jÝENÉ®2µùð ]^¯0  ‹     -Ï±mA ÁV¾„')[dU”¨}Sç‰6`ß¯Ï3®ëzoSKú£¿úÔÖùoßÊk^óš×¼æ5¯yÍÞð†7¼áoxÃÞðâ^p?ã^ðtÁÓO<]ðtÁÓO<]ðÛà/xÁ^ð‚¼à/yÉK^ò’—¼ä%/yÉ+^ñŠW¼â¯xÅ+^ñëý6dú0  ‹     cdbfaec`¤Œ æñ³F   ‹     sqs£ ®ÌF   ‹     ãàààääâââf```dddbbfffaaeeeccggçÀ+k2ñ]Â^©ž—n±»t:ŸEljyh·7ëŽå4ŽÔCøeQÑBx   ‹     sv&‡„…GFÇÄÆ'$¥¤¦edfçæ•”•WVU×Ö74665·´´¶µµwtvuu÷ôôöõ÷O˜8iòä)S§N¿åð`®ý²WŽ—z¬7ÿñ8^e´‡/ø`¦Ú~¹Ä‘bñb;“Ô˜îÌqz¶¨2LþtŽÂ‡óóƒ¿,Èt—»Y«üÄ.Izò‡c¿#çÛØ3‡SfâË÷ŠÜ<‰žÂwÞMÔ«4pXëÈë"*êËé¸ÎAbøÉòwœK6´±	–—œà pçGð    &ÒT
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨…!AÔBŠ…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨…!AÔ*…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨…!E¢…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨…
+¢…Q
+Bƒ¨…!AÔB ê!HPu¤(:ˆRD)
+¢…Q
+Bƒ¨T)
+¢…Q
+Bƒ¨…!AÔB ê!HPu¤(‹     sp DÇÄÆÅ'$$&&%'§¤¦¦¥gdffeçäæå—”–••WTVUU×ÔÖÕ746655·´´¶µµwÔd'&dØœŒúØ«w¥ÁèÕŠ\®'GÖÎ:m~Ä³JÁµþß—„^˜–l&øùîù“§¯—²Ì08W(u²ÖüÇ¾y
+ÛW9¦¸¾mµ0Z°yv×¶àÙÇ…v3ª¨tÿ¸T-óàkç©×ò3'ÚÝYvkgkË³ý“m_úº^©îû!qÝJ—yë~Ù=øüj¦Ï¹2ËM&7zTsb˜Šüç¾ŸÀ#}ÿSÞÿ÷FåGÂâs/M}ïúæùböFÙŸ¹MXÓm%ßsÿ×((7úpaÓô®?ÛœõÙ/SüP5½¦ôš¹V³æó†»ÒZä‡7‹½{ÞÉüÄ†FÏ“¥ü“.Ÿ8qÖ® cÆ†ÂÍVg|¿…uZ–ïV‘}ÈØ¡à§ð‰ygó„Îé•v…¶y¹;ræ8çpGžt³Þm¶3yóœ?7Oöß^ýøj"—ðSŸ½=®ìßZoõ<n[¿1^ùÝœ‹wÂûç%F>?Ö®÷.zæ‡Ÿ6Ç¾^ ox@’à  ‹     -Ì»ƒ@ °U.¼ßT‘h²~@¸rçëû;ÎcÛ®ÇÅO“Åæ¼ÆN_øÂ¾ð…/|á_úÒ—¾ô¥/}éK_úÒW¾ò•¯|å+_ùÊW¾òµ¯}ík_ûÚ×¾öµ¯}ãßøÆ7¾ño|ã›÷[ûýý!-°“à  ‹     cdbfaec`$‡ Ž@Ù²<   ‹     qs! bôÎ<                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           

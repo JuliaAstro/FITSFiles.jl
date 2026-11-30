@@ -223,7 +223,10 @@ function decompress(fields::ZImageField, table::NamedTuple)
     compressed = tilecolumn(table, "COMPRESSED_DATA")
     isnothing(compressed) && throw(ArgumentError("The table of the compressed image has no column COMPRESSED_DATA (Sect. 10.1.3)."))
     length(compressed) >= prod(ntiles) || throw(ArgumentError("The compressed image has $(prod(ntiles)) tiles, but its table has $(length(compressed)) rows (Sect. 10.1)."))
-    for (row, index) in enumerate(CartesianIndices(ntiles))
+    #  the tiles are decompressed on the threads, and each is put in its own part of the image
+    indices = CartesianIndices(ntiles)
+    Threads.@threads for row in 1:prod(ntiles)
+        index = indices[row]
         ranges = ntuple(d -> (index[d] - 1) * tile[d] + 1:min(index[d] * tile[d], shape[d]), N)
         extents = length.(ranges)
         image[ranges...] = reshape(tilevalues(fields, table, row, extents), extents)
@@ -297,7 +300,7 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     seed in 1:ZRANDOMLENGTH || throw(ArgumentError("The seed of the dither is from 1 to $ZRANDOMLENGTH, but it is $seed (Sect. 10.2.1)."))
     zcmptype, parameters = compressionkeys(compression)
     #  The algorithms that are not written
-    compression isa NoCompression && throw(ArgumentError("The tiles that are not compressed are not written: NOCOMPRESS is not an algorithm of the standard (Table 36), and the files of cfitsio do not have the same bytes."))
+    compression isa NoCompression && throw(ArgumentError("The tiles that are not compressed are not written: NOCOMPRESS is the value of an HDU that remains uncompressed (Table 36 of the standard), and cfitsio cannot read tiles of it. Use an image HDU, or GZIP."))
     compression isa HCompress && throw(ArgumentError("The H-compress compression is not written: its encoder does not give the files of cfitsio (see `HCompress`)."))
     #  The tiles are compressed as integers of the size of the type of the image, or of 32 bits if they are quantized
     if compression isa Rice
@@ -396,7 +399,10 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards)
     compressed = Vector{plio ? Vector{Int16} : Vector{UInt8}}(undef, rows)
     gzipped = Vector{Vector{UInt8}}(undef, rows)
     zscale, zzero = zeros(rows), zeros(rows)
-    for (row, index) in enumerate(CartesianIndices(ntiles))
+    #  the tiles are compressed on the threads, and each has its own row of the columns
+    indices = CartesianIndices(ntiles)
+    Threads.@threads for row in 1:rows
+        index = indices[row]
         ranges = ntuple(d -> (index[d] - 1) * tile[d] + 1:min(index[d] * tile[d], shape[d]), N)
         values = vec(image[ranges...])
         compressed[row] = plio ? Int16[] : UInt8[]

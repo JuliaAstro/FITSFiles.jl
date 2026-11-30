@@ -77,7 +77,7 @@ The keywords of the HDU that is made are:
 
 - `compression = Rice{Int32}(; blocksize = 32, npix = 1)`: the compression type, whose parameters are those of the header (`BLOCKSIZE` and `BYTEPIX` of `Rice{T}`, `GZIP_2` for `Gzip(; shuffle = true)`).
   The `npix` is set to that of each tile when it is written. A Rice integer has at least the bits of the type of the values of the image, and of the quantized integers (32 bits) of a floating-point
-  image, and at most 32; use `Gzip` for 64-bit integers. `HCompress` and `NoCompression` (`NOCOMPRESS` is not an algorithm of the standard) are not written.
+  image, and at most 32; use `Gzip` for 64-bit integers. `HCompress` and `NoCompression` (`NOCOMPRESS` is the value of an HDU that remains uncompressed, Table 36, and cfitsio cannot read tiles of it) are not written.
 - `tile`: the size of the tiles, the first axis whole and one of the others if it is `nothing`; a shorter tuple has 1 for the other axes.
 - `quantize = 4`: the floating-point values are quantized with a scale of the noise of the tile (the median of its third differences, as cfitsio does) divided by this number, which is `FZQVALUE` of
   the header. If it is `nothing` the values are not quantized, which is only for `Gzip`, and they are compressed without loss. A tile that cannot be quantized (an infinite value, values that are all one
@@ -89,3 +89,47 @@ A `NaN` of a quantized image is `ZBLANK = -2147483648`, and the undefined values
 (`NAXIS1`, `NAXIS2`, `PCOUNT`, `TFORMn`) are made when the HDU is written, from the tiles that are made then, and those of the HDU that is made are those of a table of no values.
 An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again, which is lossy for a quantized image. The files that
 are written are read by cfitsio, which gives the same pixels as this package does.
+
+## Tile-compressed tables
+
+A compressed table (`ZTABLE = T`, Sect. 10.3 of the standard) is a binary table whose rows are tiles of rows of another table, and each column of a row has the bytes of the column of the rows of the tile
+compressed by the algorithm of `ZCTYPn` (`RICE_1`, `GZIP_1`, `GZIP_2`, or `NOCOMPRESS`) as a variable-length array of bytes (`1QB`). It is the HDU `FITSFiles.ZTable`: the header is that of the table that
+was compressed, except for the keywords of its structure, which are `ZNAXIS1`, `ZNAXIS2`, `ZPCOUNT`, `ZTHEAP`, and `ZFORMn`, and `hdu.data` is the table that was compressed, with the same types as the data
+of a `Bintable` (a named tuple of columns, or the records if the HDU is read with `record = true`). `size(hdu)` is the width in bytes and the number of rows of that table, which are `ZNAXIS1` and
+`ZNAXIS2`, without reading the data. The tiles are made of `ZTILELEN` rows, the last of fewer.
+
+The values of a column of a tile that has fixed-size cells are the bytes of its rows in order. `GZIP_2` shuffles the bytes of each number, and `RICE_1` compresses the 1, 2, or 4-byte integers. The cells of
+a variable-length column are compressed one by one, and those of a tile are described by the gzip-compressed array of the descriptors of the table that was compressed and those of the arrays that were
+compressed (Sect. 10.3.6). The files of cfitsio are read as the table that cfitsio gives back, and have two details that the standard does not say: the descriptors of the table that was compressed come first,
+and an array that is not smaller compressed is not compressed, which is known from its number of bytes.
+
+```julia
+julia> using FITSFiles: HDU, ZTable
+
+julia> table = (id = Int32.(1:1000), flux = [sin(i / 10) for i in 1:1000], name = ["star$i" for i in 1:1000]);
+
+julia> hdu = HDU(ZTable, table; compression = "GZIP_2", tilelen = 250);
+
+julia> open("table.fits", "w") do io
+           write(io, HDU(Int16[], missing))
+           write(io, hdu)
+       end;
+```
+
+The keywords of the HDU that is made are:
+
+- `compression`: the algorithm of the columns, a string of one of them for all, or the columns that a named tuple, a dictionary, or a vector of pairs names (by name or by number) with their algorithms;
+  the others have that of the keywords `FZALGn` and `FZALGOR` of the header (Sect. 10.3.3), or the algorithm that cfitsio chooses: `RICE_1` for the 32-bit integers, `GZIP_2` for the other numbers, and
+  `GZIP_1` for the others. `RICE_1` is for the integers of 1, 2, or 4 bytes, so the other numbers have `GZIP_2`, and the columns of one byte, of strings, of logicals, of bits, and of complex numbers have
+  `GZIP_1`, since cfitsio does not read them as shuffled. cfitsio cannot read `NOCOMPRESS`, which is written as the standard says.
+- `tilelen`: the number of rows of a tile, which is `ZTILELEN` of the cards, or `FZTILELN` of the header, or all of the rows (up to 100 MB).
+
+The keywords of the structure of the compressed table (`NAXIS1`, `NAXIS2`, `PCOUNT`, `TFORMn`) are made when the HDU is written, from the tiles that are made then, and those of the HDU that is made are
+those of a table of no values. An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again. The tables that are written
+are read by cfitsio (`fits_uncompress_table`), which gives the same table.
+
+## Threads
+
+The tiles of a compressed image, and the columns of the tiles of a compressed table, are compressed and decompressed each on its own, on the threads of Julia (`Threads.@threads`), so start Julia with
+`julia -t auto` to use them. The files that are written are the same whatever the number of threads. A tile that cannot be decompressed (a corrupt file) raises its exception in a task of a thread, so with more than
+one thread it is a `TaskFailedException` (or a `CompositeException`) that has it.
