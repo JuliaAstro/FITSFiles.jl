@@ -28,8 +28,7 @@ julia> decode(rice, bytes)
 
 The compression types of the algorithms that are implemented are `Rice` (`RICE_1`), `Gzip` (`GZIP_1`, and `GZIP_2` if the bytes are shuffled), `PLIO` (`PLIO_1`), `HCompress`
 (`HCOMPRESS_1`), and `NoCompression` (`NOCOMPRESS`). The bytes of `Gzip` and `NoCompression` are those of the values in the big-endian order of FITS, and a gzip stream is read by the `gzip`
-program. The compressed buffer of `PLIO` is a vector of 16-bit integers, and the others are bytes. The bit stream of H-compress has a state, which the `HCompress` has as its own, so each task
-that compresses at the same time makes its own; its failures are an `HCompressError`.
+program. The compressed buffer of `PLIO` is a vector of 16-bit integers, and the others are bytes. The image of `HCompress` is a matrix of `Int32` whose first axis is the fast one, with the dimensions and the scale in its bytes, and its failures are an `HCompressError`.
 
 ```@docs
 FITSFiles.CompressionType
@@ -43,9 +42,9 @@ FITSFiles.encode
 FITSFiles.decode
 ```
 
-Known limits of the algorithms as they were first implemented: the PLIO list does not decode a pixel value that is more than 4095, and an H-compress image is not decoded exactly as it was
-encoded, even if it is lossless (`scale = 0`), is not decoded from the files that cfitsio wrote (their orientation and bit order differ), and the images of one row or column are an `HCompressError`.
-They have `@test_broken` tests, and are not corrected yet. An H-compress image is therefore not written, and a file that has one cannot be read.
+Known limit of the algorithms as they were first implemented: the PLIO list does not decode a pixel value that is more than 4095, which has a `@test_broken` test, and is not corrected yet.
+The bytes of `HCompress` are those of `fits_hcompress` of cfitsio for every image that was compared (575 images of 1 to 200 pixels per side, of 5 kinds of values, and 5 scales), and cfitsio decodes
+the images that are written here, smoothed or not.
 
 ## Tile-compressed images
 
@@ -77,7 +76,8 @@ The keywords of the HDU that is made are:
 
 - `compression = Rice{Int32}(; blocksize = 32, npix = 1)`: the compression type, whose parameters are those of the header (`BLOCKSIZE` and `BYTEPIX` of `Rice{T}`, `GZIP_2` for `Gzip(; shuffle = true)`).
   The `npix` is set to that of each tile when it is written. A Rice integer has at least the bits of the type of the values of the image, and of the quantized integers (32 bits) of a floating-point
-  image, and at most 32; use `Gzip` for 64-bit integers. `HCompress` and `NoCompression` (`NOCOMPRESS` is the value of an HDU that remains uncompressed, Table 36, and cfitsio cannot read tiles of it) are not written.
+  image, and at most 32; use `Gzip` for 64-bit integers. `NoCompression` (`NOCOMPRESS` is the value of an HDU that remains uncompressed, Table 36, and cfitsio cannot read tiles of it) is not written. `HCompress` is of the tiles of two dimensions (the axes of the tile after
+  the second have one pixel) of integers of 32 bits or less, or of the quantized values of a floating-point image: its `scale` is `ZVAL` of `SCALE`, which is 0 for a lossless compression, and `smooth` is `ZVAL` of `SMOOTH`.
 - `tile`: the size of the tiles, the first axis whole and one of the others if it is `nothing`; a shorter tuple has 1 for the other axes.
 - `quantize = 4`: the floating-point values are quantized with a scale of the noise of the tile (the median of its third differences, as cfitsio does) divided by this number, which is `FZQVALUE` of
   the header. If it is `nothing` the values are not quantized, which is only for `Gzip`, and they are compressed without loss. A tile that cannot be quantized (an infinite value, values that are all one

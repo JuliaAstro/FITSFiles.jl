@@ -38,8 +38,6 @@ end
         @test_throws ArgumentError("The level of the gzip compression is from 1 to 9, but it is 0.") Gzip{Int32}(false, 0)
         @test_throws ArgumentError("The level of the gzip compression is from 1 to 9, but it is 10.") Gzip{Int32}(; level = 10)
         @test_throws ArgumentError("The scale of the H-compress compression is not negative, but it is -1.") HCompress(-1, false)
-        #  (each compression has the state of its own bit stream)
-        @test HCompress().state !== HCompress().state
         #  every compression has the same two methods, encode(compression, data) and decode(compression, buffer), and the method of the type is the one that is called
         for compression in (Rice{Int32}(; npix = 3), PLIO(; npix = 3), Gzip{Int32}(), NoCompression{Int32}())
             @test applicable(encode, compression, Int16[1, 2, 3]) && applicable(decode, compression, UInt8[])
@@ -175,118 +173,117 @@ end
     ####    H-compress    ####
 
     @testset "HCompress" begin
-        image = Int32[1 2 3 4; 5 6 7 8; 9 10 11 12]
-        bytes = encode(HCompress(), image)
-        @test bytes == UInt8[0xdd, 0x99, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x58, 0x04, 0x04, 0x00,
-            0xf2, 0xfd, 0x80, 0xff, 0x80, 0xff, 0x80, 0xfa, 0xff, 0x80, 0xff, 0x80, 0xff, 0x80, 0xff, 0x80, 0xff, 0x80, 0xfc, 0xff, 0x80, 0x00, 0x08, 0x00]
-        decoded = decode(HCompress(), bytes)
-        @test size(decoded) == size(image) && eltype(decoded) <: Integer
-        #  the images of any size and scale are encoded and decoded to an image of the same size, and the compression is used again; the image is not the same as it was, which a
-        #  lossless compression (scale 0) must give back, and a lossy one must have within the scale of the coefficients, but the first implementation does not (the errors are tens of
-        #  the values), and it is not corrected yet
-        compression = HCompress()
-        for (nrows, ncols) in ((8, 8), (17, 13), (40, 40), (3, 4), (2, 2)), scale in (0, 1, 2, 5)
-            original = reshape(Int32.(draw(nrows * ncols, -100, 500)), nrows, ncols)
-            back = decode(compression, encode(HCompress(; scale), original))
-            @test size(back) == size(original)
+        smoothimage(n1, n2) = Int32[round(Int, 100 + 30sin(i / 4) * cos(j / 3)) for i in 1:n1, j in 1:n2]
+        #  the bytes that cfitsio (fits_hcompress) gives for an image: the magic bytes, the rows and the columns of the C array (the second and the first axes), the scale, the sum of the pixels, the bit
+        #  planes of the 3 quadrants, and the coded bit planes and the signs
+        references = [
+            (smoothimage(6, 4), 0, "dd990000000400000006000000000000000000000730060502078f720a5ecfa3ff7fdeec2e018bfef441e024006bfe0b006a00071f7e"),
+            (smoothimage(5, 7), 2, "dd990000000700000005000000020000000000000330070401f67d9018d0012700626af3df15ff06105c833feda20f101ef9fe6c05e0000e7fffff80"),
+            (smoothimage(17, 9), 5, "dd990000000900000011000000050000000000000540070301f6dcfbb78d9ad7bb3e6c4fdbc6cf7ad35fae14024ab446001990000ffcb5feeb5188900536416110580091ff060661819e06601e39c1e446247db6e6cc03e50c69d2d0483b0306d47dea9b2400163f283f511c9c1c9c1f9f8bf17e00"),
+            (smoothimage(2, 9), 0, "dd990000000900000002000000000000000000000c00080402f6cfb2fdd3204500151ff7fdff0414055401047fc050105e4ffc150054005fff80"),
+            (smoothimage(8, 1), 0, "dd9900000001000000080000000000000000000007b0070400f6bd3f68123d5ffdff7bb0840c8ffbfeffbfeff80022"),
+            (Int32[107;;], 0, "dd99000000010000000100000000000000000000006b00000000"),
+        ]
+        for (image, scale, hex) in references
+            bytes = hex2bytes(hex)
+            @test encode(HCompress(; scale), image) == bytes
+            decoded = decode(HCompress(), bytes)
+            @test size(decoded) == size(image) && eltype(decoded) == Int32
+            #  the lossless image is the same, and the lossy image has the values to the scale of the coefficients
+            @test scale <= 1 ? decoded == image : maximum(abs.(decoded .- image)) <= 2scale
         end
-        original = reshape(Int32.(draw(64, 0, 50)), 8, 8)
-        @test_broken decode(HCompress(), encode(HCompress(), original)) == original
-        #  (the state of each compression is its own, so the compressions that are made together do not share it)
-        one, two = HCompress(), HCompress()
-        @test encode(one, image) == encode(one, image) == encode(two, image) && one.state !== two.state
+        #  the images of any size are encoded and decoded without loss with the scale 0, of values of 8 to 32 bits, and are the same bytes again
+        for (n1, n2) in ((2, 2), (3, 3), (8, 8), (17, 13), (40, 40), (3, 4), (1, 8), (8, 1), (1, 2), (2, 1), (1, 1), (129, 3), (50, 31))
+            for (lo, hi) in ((0, 255), (-100, 500), (-30000, 30000), (-2^20, 2^20), (0, 0))
+                original = reshape(Int32.(draw(n1 * n2, lo, hi)), n1, n2)
+                bytes = encode(HCompress(), original)
+                @test decode(HCompress(), bytes) == original
+                @test encode(HCompress(), decode(HCompress(), bytes)) == bytes
+            end
+        end
+        #  the images of other types of integers
+        @test decode(HCompress(), encode(HCompress(), UInt8[1 2 3; 4 5 250])) == Int32[1 2 3; 4 5 250]
+        @test decode(HCompress(), encode(HCompress(), Int16[-5 2; 3 -32768])) == Int32[-5 2; 3 -32768]
+        #  the scale divides the coefficients: the lossy image has the values to within the scale, and the smoothing, which has an effect on a lossy image only, changes it
+        image = smoothimage(40, 30)
+        for scale in (2, 4, 8)
+            bytes = encode(HCompress(; scale), image)
+            @test maximum(abs.(decode(HCompress(), bytes) .- image)) <= 2scale
+            @test length(bytes) < length(encode(HCompress(), image))
+            smoothed = decode(HCompress(; smooth = true), bytes)
+            @test smoothed != decode(HCompress(), bytes) && maximum(abs.(smoothed .- image)) <= 2scale
+        end
+        lossless = encode(HCompress(), image)
+        @test decode(HCompress(; smooth = true), lossless) == image
+        #  the compressions that are made together do not share anything
+        @test encode(HCompress(), image) == encode(HCompress(), image)
         #  the images and the bytes that cannot be encoded and decoded are an HCompressError
-        @test_throws HCompressError encode(HCompress(), Int32[1, 2, 3, 4])
-        @test_throws HCompressError encode(HCompress(), Int32[1 2 3 4])
+        @test_throws HCompressError encode(HCompress(), zeros(Int32, 0, 3))
+        @test_throws HCompressError encode(HCompress(), Int64[2^40 1; 1 1])
         @test_throws HCompressError decode(HCompress(), UInt8[0x00, 0x01, 0x02])
         @test_throws HCompressError decode(HCompress(), UInt8[0xdd, 0x99])
+        @test_throws HCompressError decode(HCompress(), UInt8[0xdd, 0x99, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        valid = encode(HCompress(), smoothimage(8, 8))
+        @test_throws HCompressError decode(HCompress(), valid[1:end - 3])
+        @test_throws HCompressError decode(HCompress(), valid[1:30])
+        #  the code of a bit plane that is neither of the quadtree nor of the blocks, the end of the planes that is not zero, and a scale that is negative
+        corrupt = copy(valid); corrupt[26] = 0x70
+        @test_throws HCompressError decode(HCompress(), corrupt)
+        negative = copy(valid); negative[11:14] .= 0xff
+        @test_throws HCompressError decode(HCompress(), negative)
+        zeros_ = copy(valid); zeros_[3:6] .= 0x00
+        @test_throws HCompressError decode(HCompress(), zeros_)
         @test occursin("HCompressError", sprint(showerror, HCompressError("the message"))) && occursin("the message", sprint(showerror, HCompressError("the message")))
     end
 
-    ####    the helpers of the bit stream, which have the state of it    ####
+    ####    the helpers of the bit stream    ####
 
     @testset "bit stream" begin
-        state = FITSFiles.BitState()
-        #  writing: the integers in the byte order, the bytes, until there is no room, and the bits and the nybbles
-        state.nchar, state.nmax = 0, 4
-        out = zeros(UInt8, 4)
-        FITSFiles.writeint!(state, out, 0x01020304)
-        @test out == UInt8[0x01, 0x02, 0x03, 0x04]
-        state.nchar, state.nmax = 0, 2
-        out2 = zeros(UInt8, 2)
-        FITSFiles.writeint!(state, out2, 0x1234, nbytes = 2)
-        @test out2 == UInt8[0x12, 0x34]
-
-        state.nchar, state.nmax = 0, 6
-        out = zeros(UInt8, 6)
-        @test FITSFiles.qwrite!(state, out, UInt8[0xAA, 0xBB]) == 2 && out[1:2] == UInt8[0xAA, 0xBB] && state.nchar == 2
-        state.nmax = 5
-        @test FITSFiles.qwrite!(state, out, UInt8[0xCC, 0xDD, 0xEE, 0xFF]) == 0 && out[3:6] == zeros(UInt8, 4)
-
-        state.nchar, state.nmax = 0, 8
-        out = zeros(UInt8, 8)
-        FITSFiles.start_outputting_bits(state)
-        @test state.buffer == 0 && state.togo == 8
-        FITSFiles.output_nbits!(state, out, 0b101, 3)
-        FITSFiles.output_nbits!(state, out, 0b10, 2)
-        @test state.count == 5
-        FITSFiles.done_outputting_bits!(state, out)
-        @test state.nchar == 1 && out[1] == 0xB0
-
-        state.nchar, state.nmax = 0, 8
-        out = zeros(UInt8, 8)
-        FITSFiles.start_outputting_bits(state)
-        FITSFiles.output_nybble!(state, out, 0xA)
-        @test state.count == 4
-        FITSFiles.done_outputting_bits!(state, out)
-        @test out[1] == 0xA0
-
-        input = Int32[-3, -2, -1, 0, 1, 2, 3]
-        digitized = copy(input)
-        FITSFiles.digitize!(digitized, 2)
-        @test digitized == map(x -> div(x, 2, RoundNearest), input)
-        unchanged = Int32[4, 5, 6]
-        FITSFiles.digitize!(unchanged, 1)
-        @test unchanged == Int32[4, 5, 6]
-
-        #  reading: the state is reset, the bits, the number of bits, the nybbles, the Huffman codes, the bytes, and the integers
-        state.nchar, state.buffer, state.togo = 5, UInt64(0xAA), 3
-        FITSFiles.start_inputing_bits(state)
-        @test state.nchar == 5 && state.buffer == 0 && state.togo == 0
-        state.nchar, state.buffer, state.togo = 2, UInt64(0x55), 4
-        FITSFiles.skip_to_byte_boundary(state)
-        @test state.togo == 0 && state.buffer == 0
-
-        state.nchar = 0
-        FITSFiles.start_inputing_bits(state)
-        data = UInt8[0b10110010]
-        @test [FITSFiles.input_bit!(state, data) for _ in 1:4] == [1, 0, 1, 1]
-        state.nchar = 0
-        FITSFiles.start_inputing_bits(state)
-        data = UInt8[0b10110101]
-        @test FITSFiles.input_nbits!(state, data, 3) == 0b101 && FITSFiles.input_nbits!(state, data, 2) == 0b10
-        state.nchar = 0
-        FITSFiles.start_inputing_bits(state)
-        data = UInt8[0b11010011]
-        @test FITSFiles.input_nybble!(state, data) == 0b1101 && FITSFiles.input_nybble!(state, data) == 0b0011
-        state.nchar = 0
-        FITSFiles.start_inputing_bits(state)
-        @test FITSFiles.input_huffman!(state, UInt8[0b10000000]) == 3
-        state.nchar = 0
-        FITSFiles.start_inputing_bits(state)
-        @test FITSFiles.input_huffman!(state, UInt8[0b00000000]) == 1
-        state.nchar = 0
-        FITSFiles.start_inputing_bits(state)
-        data = UInt8[0x01, 0x02, 0x03, 0x04]
-        @test FITSFiles.qread!(state, data, 2) == UInt8[0x01, 0x02] && FITSFiles.readint!(state, data, nbytes = 2) == 0x0304
-
-        #  the smoothing of the detail coefficients
-        array = Int32[0 0 0 0 0; 0 0 0 0 0; 0 0 1 0 0; 0 0 -8 0 0; 0 0 4 0 0]
-        FITSFiles.hsmooth!(array, 8)
-        @test array[4, 3] == -4
-        flat = fill(Int32(1), 5, 5)
-        original = copy(flat)
-        FITSFiles.hsmooth!(flat, 1)
-        @test flat == original
+        #  writing: the bits are packed from the most significant, and the bits that are left are filled with zeros
+        w = FITSFiles.BitWriter()
+        FITSFiles.putbits!(w, 0b101, 3)
+        FITSFiles.putbits!(w, 0b10, 2)
+        FITSFiles.putbits!(w, 0b11111111, 8)
+        FITSFiles.flushbits!(w)
+        @test w.bytes == UInt8[0b10110111, 0b11111000]
+        FITSFiles.flushbits!(w)
+        @test length(w.bytes) == 2
+        w = FITSFiles.BitWriter()
+        FITSFiles.putint!(w, 0x01020304, 4)
+        FITSFiles.putint!(w, -2, 8)
+        @test w.bytes == UInt8[1, 2, 3, 4, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe]
+        #  reading: the bits, the integers, and the bytes, and the end of them
+        r = FITSFiles.BitReader(w.bytes)
+        @test FITSFiles.getint!(r, 4) == 0x01020304 && FITSFiles.getint!(r, 8) == -2
+        @test_throws HCompressError FITSFiles.getbits!(r, 1)
+        @test_throws HCompressError FITSFiles.takebytes!(r, 1)
+        r = FITSFiles.BitReader(UInt8[0b10110111, 0b11111000, 0xff])
+        @test FITSFiles.getbits!(r, 3) == 0b101 && FITSFiles.getbits!(r, 2) == 0b10 && FITSFiles.getbits!(r, 8) == 0b11111111
+        FITSFiles.startbits!(r)
+        @test FITSFiles.getbits!(r, 4) == 0xf
+        @test FITSFiles.getint!(FITSFiles.BitReader(UInt8[0xff, 0xff, 0xff, 0xfe]), 4) == -2
+        #  the Huffman codes of the 16 values are read as they are written
+        for v in 0:15
+            w = FITSFiles.BitWriter()
+            FITSFiles.putbits!(w, FITSFiles.HUFFMANCODE[v + 1], FITSFiles.HUFFMANBITS[v + 1])
+            FITSFiles.flushbits!(w)
+            @test FITSFiles.gethuffman!(FITSFiles.BitReader(w.bytes)) == v
+        end
+        #  the number of reductions of the transform is the log2 of the larger side, rounded up
+        @test [FITSFiles.hlog2(n) for n in (1, 2, 3, 4, 5, 8, 9, 100, 1024)] == [0, 1, 2, 2, 3, 3, 4, 7, 10]
+        #  the coefficients are divided by the scale, rounded away from zero by half of it
+        input = Int32[-7, -4, -3, -1, 0, 1, 3, 4, 7]
+        digitized = FITSFiles.digitize!(copy(input), 4)
+        @test digitized == Int32[-2, -1, -1, 0, 0, 0, 1, 1, 2]
+        @test FITSFiles.digitize!(copy(input), 1) == input
+        #  the shuffling of the elements is undone
+        for n in 1:9
+            v = Int32.(1:n)
+            shuffled = copy(v)
+            FITSFiles.shuffle!(shuffled, 0, n, 1, zeros(Int32, 5))
+            @test sort(shuffled) == v
+            FITSFiles.unshuffle!(shuffled, 0, n, 1, zeros(Int32, 5))
+            @test shuffled == v
+        end
     end
 end
