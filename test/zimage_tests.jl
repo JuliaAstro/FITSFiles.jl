@@ -230,6 +230,94 @@
             @test_throws ArgumentError write(IOBuffer(), hdu)
         end
 
+        @testset "the null pixel mask of a lossy compression (Sect. 10.2.2)" begin
+            lossy(scale) = FITSFiles.HCompress(; scale)
+            image = Union{Missing, Int16}[(i + 2j) % 11 == 0 ? missing : round(Int, 100 + 30sin(i / 4) * cos(j / 3)) for i in 1:20, j in 1:12]
+            blank = Card{<:Any}[Card("BLANK", -32768)]
+            rawtable(path) = open(io -> (read(io, FITSFiles.HDU); read(io, FITSFiles.HDU; type = FITSFiles.Bintable)), path)
+            #  the undefined pixels are where they were, and the others are within the loss of the compression
+            for mask in ("PLIO_1", "GZIP_1")
+                hdu = roundtrip(image, blank; compression = lossy(4), tile = (20, 4), mask)
+                @test isequal(ismissing.(hdu.data), ismissing.(image))
+                @test maximum(abs(Int(a) - Int(b)) for (a, b) in zip(hdu.data, image) if !ismissing(a)) <= 4
+                @test hdu.cards["ZMASKCMP"] == mask
+                raw = rawtable(path)
+                @test raw.cards["TTYPE2"] == "NULL_PIXEL_MASK" && raw.cards["TFORM2"][1:3] == (mask == "PLIO_1" ? "1PI" : "1PB")
+                @test all(!isempty, raw.data.NULL_PIXEL_MASK)
+            end
+            #  a tile that has no undefined pixels has an empty mask
+            part = Union{Missing, Int16}[i == 3 && j == 6 ? missing : 100 + 3i - j for i in 1:20, j in 1:12]
+            hdu = roundtrip(part, blank; compression = lossy(2), tile = (20, 4))
+            @test isequal(ismissing.(hdu.data), ismissing.(part))
+            @test map(isempty, rawtable(path).data.NULL_PIXEL_MASK) == [true, false, true]
+            #  without the masks the undefined pixels are changed by the compression, which they were before
+            hdu = roundtrip(image, blank; compression = lossy(4), tile = (20, 4), mask = nothing)
+            @test !haskey(hdu.cards, "ZMASKCMP") && count(ismissing, hdu.data) != count(ismissing, image)
+            #  there is no mask for an algorithm without loss, or for an image whose pixels are defined, and no keyword either
+            hdu = roundtrip(image, blank; compression = lossy(0), tile = (20, 4))
+            @test !haskey(hdu.cards, "ZMASKCMP") && isequal(hdu.data, image) && !haskey(rawtable(path).data, :NULL_PIXEL_MASK)
+            hdu = roundtrip(Int16[100i + j for i in 1:20, j in 1:12]; compression = lossy(4), tile = (20, 4))
+            @test !haskey(hdu.cards, "ZMASKCMP") && !haskey(rawtable(path).data, :NULL_PIXEL_MASK)
+            #  the pixels of a tile that are all undefined, of an unsigned type
+            all_missing = Union{Missing, UInt8}[j <= 2 ? missing : UInt8(10i + j) for i in 1:8, j in 1:4]
+            hdu = roundtrip(all_missing, Card{<:Any}[Card("BLANK", 255)]; compression = lossy(2), tile = (8, 2))
+            @test isequal(ismissing.(hdu.data), ismissing.(all_missing))
+            #  the floating-point values that are NaN, which the quantization has as ZBLANK that the compression would change
+            values = noise(Float32, 30, 12)
+            values[3, 3] = NaN
+            values[10, 7] = NaN
+            values[:, 12] .= NaN
+            hdu = roundtrip(values; compression = lossy(2), tile = (30, 4))
+            @test isequal(isnan.(hdu.data), isnan.(values)) && hdu.cards["ZMASKCMP"] == "PLIO_1"
+            @test maximum(abs(a - b) for (a, b) in zip(hdu.data, values) if !isnan(b)) < 30
+            #  the HDU that was read and whose pixels were read is written with the masks again
+            read_hdu = fits(path)[2]
+            hdu = roundtrip(read_hdu.data; compression = lossy(2), tile = (30, 4))
+            @test isequal(isnan.(hdu.data), isnan.(values))
+            #  the masks are of PLIO_1 or GZIP_1
+            @test_throws ArgumentError FITSFiles.HDU(Z, image; compression = lossy(4), mask = "RICE_1")
+            @test_throws ArgumentError FITSFiles.HDU(Z, Int16[1 2; 3 4]; compression = lossy(4), mask = "gzip_2")
+        end
+
+        @testset "the null pixel mask is read as the algorithm of ZMASKCMP says" begin
+            #  the tiles of the image are its columns, which are not compressed, and the masks of two of them are in the column NULL_PIXEL_MASK, in the pixels that are not BLANK as well
+            image = smooth(Int16, 6, 4)
+            tiles = [vec(image[:, j]) for j in 1:4]
+            masks = [[false, true, false, false, true, false], [false, false, false, false, false, true]]
+            want = Union{Missing, Int16}[image[i, j] for i in 1:6, j in 1:4]
+            want[masks[1], 2] .= missing
+            want[masks[2], 4] .= missing
+            cards(algorithm) = Card{<:Any}[Card("ZIMAGE", true), Card("ZBITPIX", 16), Card("ZNAXIS", 2), Card("ZNAXIS1", 6), Card("ZNAXIS2", 4), Card("ZTILE1", 6), Card("ZTILE2", 1),
+                Card("ZCMPTYPE", "NOCOMPRESS"), Card("BLANK", -32768), (isnothing(algorithm) ? () : (Card("ZMASKCMP", algorithm),))...]
+            function written(columns, cards)
+                open(path, "w") do io
+                    write(io, FITSFiles.HDU(Int16[], missing))
+                    write(io, FITSFiles.HDU(FITSFiles.Bintable, columns, cards; variable = (; (key => "P" for key in keys(columns))...)))
+                end
+                fits(path)[2]
+            end
+            encoders = Dict("PLIO_1" => m -> FITSFiles.encode(PLIO(; npix = 6), Int16.(m)), "GZIP_1" => m -> FITSFiles.encode(Gzip{UInt8}(), UInt8.(m)),
+                "GZIP_2" => m -> FITSFiles.encode(Gzip{Int16}(; shuffle = true), Int16.(m)), "RICE_1" => m -> FITSFiles.encode(Rice{Int8}(; npix = 6), Int8.(m)),
+                "NOCOMPRESS" => m -> FITSFiles.encode(NoCompression{Int16}(), Int16.(m)))
+            for (algorithm, encoder) in encoders
+                empty = algorithm == "PLIO_1" ? Int16[] : UInt8[]
+                column = [empty, encoder(masks[1]), empty, encoder(masks[2])]
+                hdu = written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{Int16}(), tile) for tile in tiles], NULL_PIXEL_MASK = column), cards(algorithm))
+                @test isequal(hdu.data, want)
+            end
+            #  the pixels are as they were read if the integers have no BLANK, and it is said
+            hdu = written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{Int16}(), tile) for tile in tiles], NULL_PIXEL_MASK = [UInt8[], FITSFiles.encode(Gzip{UInt8}(), UInt8.(masks[1])), UInt8[], UInt8[]]),
+                filter(card -> card.key != "BLANK", cards("GZIP_1")))
+            @test_logs (:warn, r"no BLANK") @test hdu.data == image
+            #  a mask of the wrong size, and masks with no algorithm are errors of the tile
+            hdu = written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{Int16}(), tile) for tile in tiles], NULL_PIXEL_MASK = [UInt8[], FITSFiles.encode(Gzip{UInt8}(), UInt8.(masks[1][1:5])), UInt8[], UInt8[]]), cards("GZIP_1"))
+            @test_throws inloop hdu.data
+            hdu = written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{Int16}(), tile) for tile in tiles], NULL_PIXEL_MASK = [UInt8[], FITSFiles.encode(Gzip{UInt8}(), UInt8.(masks[1])), UInt8[], UInt8[]]), cards(nothing))
+            @test_throws inloop hdu.data
+            #  a column of no tiles has no mask, and ZMASKCMP is one of the algorithms without loss
+            @test_throws ArgumentError written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{Int16}(), tile) for tile in tiles],), cards("HCOMPRESS_1"))
+        end
+
         @testset "a file that is read is written as it is" begin
             for name in ("rice_int16", "rice_float32_dither1", "gzip1_float32")
                 original = read(joinpath(dir, name * ".fits"))

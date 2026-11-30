@@ -62,6 +62,11 @@ dither of `ZQUANTIZ` is subtracted from them. The files that cfitsio wrote are r
 the same, except that a floating-point multiplication and addition of cfitsio may be one unit in the last place from that of Julia, which is for `Float64` and the second dither. The standard
 says the second dither marks a pixel of 0.0 by the integer -2147483647, and cfitsio by -2147483646, which is the integer that is written, and either is read. A file that is read is written as it was.
 
+The undefined pixels of a lossy compression (H-compress with a scale) are not kept by it, so Sect. 10.2.2 of the standard has them in a mask. When a tile has a mask, which is the compressed bytes of its
+`NULL_PIXEL_MASK` row (empty for a tile that has no undefined pixel), its pixels are `missing` for an integer image (they are `BLANK`, which the image must have) and `NaN` for a floating-point one, whatever
+the values that the compression gave them. The algorithm of the masks is `ZMASKCMP`: `PLIO_1`, `GZIP_1`, `GZIP_2`, `RICE_1` (of 8-bit integers), or `NOCOMPRESS`, whose integers are of any size. cfitsio does not
+read or write this column, so the masks that are written here are read by this package only (a file with masks has the values of the undefined pixels of its tiles that were changed to the mean of the others).
+
 An HDU is made from an array with the compression type and the size of the tiles as keywords:
 
 ```julia
@@ -89,6 +94,9 @@ The keywords of the HDU that is made are:
   value, or a range of more than 2^30 of the scale) is compressed without loss by gzip, as cfitsio does, in the column `GZIP_COMPRESSED_DATA`.
 - `dither = 1`: the dither of the quantization, 0 for none, 1 for the first subtractive dither (`SUBTRACTIVE_DITHER_1`), and 2 for the second, which keeps the pixels of 0.0.
 - `seed = 1`: the seed of the dither, from 1 to 10000, which is `ZDITHER0`.
+- `mask = "PLIO_1"`: the algorithm of the masks of the undefined pixels (`missing` or `NaN`) of a lossy `HCompress` (a scale that is not 0), `"PLIO_1"` or `"GZIP_1"`, which is `ZMASKCMP`; `nothing` writes no masks,
+  and then the compression changes the undefined pixels. A tile that has no undefined pixels has an empty mask, and an image that has none has no column `NULL_PIXEL_MASK` and no `ZMASKCMP`. The pixels of a mask
+  are replaced by the mean of the others in the tile that is compressed.
 
 A `NaN` of a quantized image is `ZBLANK = -2147483648`, and the undefined values of an integer image are `missing` with the `BLANK` of the header, as for an image. The keywords of the structure of the table
 (`NAXIS1`, `NAXIS2`, `PCOUNT`, `TFORMn`) are made when the HDU is written, from the tiles that are made then, and those of the HDU that is made are those of a table of no values.
