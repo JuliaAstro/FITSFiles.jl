@@ -49,7 +49,7 @@ transform changes, and the buffers of its quadtrees. The decoders allocate the a
 
 The bytes of `Rice` (825 tiles of 1 to 257 pixels, in blocks of 1 to 32, of 8-, 16- and 32-bit integers), the list of `PLIO` (196 tiles, of values as large as 30000) and the bytes of `HCompress` are those of `fits_rcomp`,
 `pl_p2li` and `fits_hcompress` of cfitsio for every tile that was compared, and for `HCompress` (575 images of 1 to 200 pixels per side, of 5 kinds of values, and 5 scales), and cfitsio decodes the
-images that are written here, smoothed or not. The values of `PLIO` are the integers from 0 to 32767 (the standard says up to 2^24, which a 16-bit pixel does not have).
+images that are written here, smoothed or not. The values of `PLIO` are the integers from 0 to 2^24, as the standard says (320 more tiles of up to 40000 pixels, of values as large as 2^24, are the lists of `pl_p2li` too), which `decode` gives as `Int32`; a value that is outside the range is an error.
 
 ## Tile-compressed images
 
@@ -66,6 +66,26 @@ The undefined pixels of a lossy compression (H-compress with a scale) are not ke
 `NULL_PIXEL_MASK` row (empty for a tile that has no undefined pixel), its pixels are `missing` for an integer image (they are `BLANK`, which the image must have) and `NaN` for a floating-point one, whatever
 the values that the compression gave them. The algorithm of the masks is `ZMASKCMP`: `PLIO_1`, `GZIP_1`, `GZIP_2`, `RICE_1` (of 8-bit integers), or `NOCOMPRESS`, whose integers are of any size. cfitsio does not
 read or write this column, so the masks that are written here are read by this package only (a file with masks has the values of the undefined pixels of its tiles that were changed to the mean of the others).
+
+The keywords of the structure of the original image are kept in the header (Sect. 10.1.1): `ZSIMPLE`, `ZEXTEND`, and `ZBLOCKED` for a primary array, `ZTENSION`, `ZPCOUNT`, and `ZGCOUNT` for an IMAGE extension, and
+`ZHECKSUM` and `ZDATASUM`, with the values and the comments of `SIMPLE`, `EXTEND`, `BLOCKED`, `XTENSION`, `PCOUNT`, `GCOUNT`, `CHECKSUM`, and `DATASUM`. `HDU(ZImage, hdu)` compresses the image of a primary or an
+image HDU and moves its keywords, and `HDU(hdu)` of a compressed image is the HDU that was compressed (a primary array if the header has `ZSIMPLE`, and an image extension if it does not, or the type that is given as
+`HDU(Primary, hdu)` and `HDU(Image, hdu)`), whose array is the data of the compressed image and whose cards are those of the original, without the keywords of the table and of the compression, as the standard says
+to reconstruct it. The checksums are those of the original image, so they are the last cards of its header, and may not be those of the data that are changed.
+
+```julia
+julia> using FITSFiles: HDU, ZImage, Primary
+
+julia> image = HDU(Primary, Int16[100i + j for i in 1:20, j in 1:6]);
+
+julia> compressed = HDU(ZImage, image; tile = (10, 2));
+
+julia> compressed.cards["ZSIMPLE"]
+true
+
+julia> HDU(compressed) isa HDU{Primary}
+true
+```
 
 An HDU is made from an array with the compression type and the size of the tiles as keywords:
 

@@ -3,10 +3,11 @@
 """
     PLIO(; npix)
 
-The IRAF pixel list compression of the `npix` 16-bit integers of a tile (`ZCMPTYPE = 'PLIO_1'`, Sect. 10.4.3 of the standard), which compresses the masks and the pixels whose values are
-mostly repeated, as the lists of the values and the numbers of repeats, and has no parameters, but the number of pixels of the tile, which the list does not say (`ZTILE`).
+The IRAF pixel list compression of the `npix` integers of a tile (`ZCMPTYPE = 'PLIO_1'`, Sect. 10.4.3 of the standard), which compresses the masks and the pixels whose values are
+mostly repeated, as the lists of the values and the numbers of repeats, and has no parameters, but the number of pixels of the tile, which the list does not say (`ZTILE`). The values are
+the integers from 0 to 2^24 (`PLIOMAX`), which are more than the 12 bits of the data of an instruction, so a value that is far from the one before is in two instructions.
 
-`encode(plio, data)` is the list of 16-bit integers of the `npix` pixels of `data`, and `decode(plio, list)` is the `npix` pixels.
+`encode(plio, data)` is the list of 16-bit integers of the `npix` pixels of `data`, and `decode(plio, list)` is the `npix` pixels as `Int32` integers.
 """
 struct PLIO <: CompressionType
     npix::Int
@@ -18,6 +19,8 @@ end
 PLIO(; npix::Integer) = PLIO(npix)
 
 const MAX_VAL = 4096
+#  The largest value of a pixel (Sect. 10.4.3 of the standard says the values are from 0 to 2^24, and the instruction that sets the high value has 15 + 12 bits)
+const PLIOMAX = 2^24
 
 #  The codes are put in the list that the encoder makes (`putcode!(sink, code)`), which has the largest number of them that the pixels can have
 mutable struct PLIOFill
@@ -62,6 +65,12 @@ function putrun!(sink, pixelval::Integer, n::Integer, nz::Integer, hi::Integer)
     hi
 end
 
+#  The integer of a pixel, which is from 0 to PLIOMAX
+@inline function plioinput(x::Integer)
+    0 <= x <= PLIOMAX || throw(ArgumentError("The PLIO compression is of the values from 0 to $PLIOMAX (2^24), but the tile has the value $x."))
+    Int(x)
+end
+
 #  The runs of the equal values of the pixels, each of the nonzero value with the number of the zeros before it (a run of the zeros at the end is a run of no pixels of the value 0), whose codes are put in the sink
 function plioencode!(sink, input::AbstractVector{<:Integer})
     npix = length(input)
@@ -69,9 +78,9 @@ function plioencode!(sink, input::AbstractVector{<:Integer})
     nz = 0
     i = 1
     while i <= npix
-        value = Int(Int16(input[i]))
+        value = plioinput(input[i])
         j = i
-        while j < npix && Int(Int16(input[j + 1])) == value
+        while j < npix && plioinput(input[j + 1]) == value
             j += 1
         end
         if value == 0
@@ -89,8 +98,7 @@ end
 """
     encode(plio::PLIO, input::AbstractVector{<:Integer}) -> Vector{Int16}
 
-Encodes the `plio.npix` pixels of the input vector using the PLIO algorithm, in one pass. The pixels are 16-bit integers (an integer of another type is converted to `Int16`, which is an error if it does
-not fit). The codes are put in a list of the largest size that they can have (3 for a pixel), from which the codes are copied to the list that is returned.
+Encodes the `plio.npix` pixels of the input vector using the PLIO algorithm, in one pass. The pixels are the integers from 0 to 2^24 (`PLIOMAX`), and any other value is an error. The codes are put in a list of the largest size that they can have (3 for a pixel), from which the codes are copied to the list that is returned.
 """
 function encode(plio::PLIO, input::AbstractVector{<:Integer})
     npix = plio.npix
@@ -108,7 +116,7 @@ function encode(plio::PLIO, input::AbstractVector{<:Integer})
 end
 
 """
-    decode(plio::PLIO, list::AbstractVector) -> Vector{Int16}
+    decode(plio::PLIO, list::AbstractVector) -> Vector{Int32}
 
 Decodes the PLIO encoded vector into the `plio.npix` pixels that it was encoded from. If `npix` is less than the number of encoded pixels, only that many are decoded, and if it is more,
 the remaining pixels are zeros.
@@ -116,11 +124,11 @@ the remaining pixels are zeros.
 function decode(plio::PLIO, list::AbstractVector)
     npix = plio.npix
     xstart = 1
-    output = zeros(Int16, npix)
+    output = zeros(Int32, npix)
     if list[3] > 0
         len, firstpix = list[3], 4
     else
-        len, firstpix = (list[5] << 15) + list[4], list[2] + 1
+        len, firstpix = (Int(list[5]) << 15) + Int(list[4]), Int(list[2]) + 1
     end
 
     if npix <= 0 || len <= 0
@@ -137,8 +145,8 @@ function decode(plio::PLIO, list::AbstractVector)
             continue
         end
 
-        opcode = div(list[i],MAX_VAL)
-        data = list[i] & (MAX_VAL-1)
+        opcode = div(Int(list[i]), MAX_VAL)
+        data = Int(list[i]) & (MAX_VAL-1)
         putpix = false
         if (opcode == 0 || opcode == 4 || opcode == 5)
             #Determine inbounds region of segment.
@@ -166,7 +174,7 @@ function decode(plio::PLIO, list::AbstractVector)
             end
             x1 = x2 + 1
         elseif opcode == 1
-            hi = (list[i + 1] << 12) + data
+            hi = (Int(list[i + 1]) << 12) + data
             skip = true
         elseif opcode == 2
             hi += data

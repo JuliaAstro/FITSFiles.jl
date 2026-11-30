@@ -72,7 +72,7 @@
             image = smooth(Int16, 20, 10)
             for compression in (Rice{Int32}(; npix = 1), Rice{Int16}(; blocksize = 16, npix = 1), Gzip{Int16}(), Gzip{Int16}(; shuffle = true), PLIO(; npix = 1))
                 for tile in (nothing, (10, 2), (7, 4), (20, 10))
-                    image2 = compression isa PLIO ? mod.(image, 4096) : image
+                    image2 = image
                     hdu = roundtrip(image2; compression, tile)
                     @test hdu.data == image2
                     @test size(hdu) == size(image2)
@@ -84,6 +84,61 @@
                 hdu = roundtrip(image; compression, tile = (6, 3, 2)[1:ndims(image)])
                 @test hdu.data == image
                 @test eltype(hdu.data) == eltype(image)
+            end
+        end
+
+        @testset "PLIO values of up to 2^24" begin
+            #  the values that are more than 4095 and 32767, which cfitsio reads as they are written
+            for T in (Int16, Int32, UInt8, Int64), n in (7, 50)
+                top = T == Int16 ? 32767 : T == UInt8 ? 255 : 2^24
+                image = T.(mod.([(i * 7919 + j * 104729) * (i + j) for i in 1:n, j in 1:n], top + 1) .* (mod.([i + 2j for i in 1:n, j in 1:n], 3) .== 0))
+                hdu = roundtrip(image; compression = PLIO(; npix = 1), tile = (n, 3))
+                @test hdu.data == image && eltype(hdu.data) == T
+            end
+        end
+
+        @testset "the keywords of the structure of the image are kept (Sect. 10.1.1)" begin
+            Primary, Image = FITSFiles.Primary, FITSFiles.Image
+            image = smooth(Int16, 20, 10)
+            #  the primary array: SIMPLE, EXTEND, and the checksums are ZSIMPLE, ZEXTEND, ZHECKSUM, and ZDATASUM with their comments, and are the same cards when the HDU is restored
+            original = FITSFiles.HDU(Primary, image, Card{<:Any}[Card("EXTEND", true, "may have extensions"), Card("OBJECT", "m31", "the target"), Card("CHECKSUM", "AAAAAAAAAAAAAAAA", "its checksum"),
+                Card("DATASUM", "123", "its datasum")])
+            hdu = roundtrip(FITSFiles.HDU(Z, original; tile = (20, 2)).data, FITSFiles.HDU(Z, original).cards; tile = (20, 2))
+            @test hdu.cards["ZSIMPLE"] === true && hdu.cards["ZEXTEND"] === true && hdu.cards["ZHECKSUM"] == "AAAAAAAAAAAAAAAA" && hdu.cards["ZDATASUM"] == "123"
+            @test only(card.comment for card in hdu.cards if card.key == "ZEXTEND") == "may have extensions"
+            @test hdu.cards["XTENSION"] == "BINTABLE" && !any(key -> haskey(hdu.cards, key), ("SIMPLE", "EXTEND", "CHECKSUM", "DATASUM", "BLOCKED", "ZTENSION"))
+            back = FITSFiles.HDU(hdu)
+            @test back isa FITSFiles.HDU{Primary} && back.data == image
+            @test length(back.cards) == length(original.cards) && all(a == b for (a, b) in zip(back.cards, original.cards))
+            #  the image extension: XTENSION, PCOUNT, and GCOUNT
+            original = FITSFiles.HDU(Image, image, Card{<:Any}[Card("OBJECT", "ngc1", "the target")])
+            hdu = roundtrip(original.data, FITSFiles.HDU(Z, original).cards)
+            @test hdu.cards["ZTENSION"] == "IMAGE" && hdu.cards["ZPCOUNT"] == 0 && hdu.cards["ZGCOUNT"] == 1 && !haskey(hdu.cards, "ZSIMPLE") && hdu.cards["XTENSION"] == "BINTABLE" && hdu.cards["PCOUNT"] > 0
+            back = FITSFiles.HDU(hdu)
+            @test back isa FITSFiles.HDU{Image} && back.data == image && all(a == b for (a, b) in zip(back.cards, original.cards)) && length(back.cards) == length(original.cards)
+            #  the type of the HDU is that of the keywords that it has, unless it is given
+            @test FITSFiles.HDU(Primary, hdu) isa FITSFiles.HDU{Primary} && !haskey(FITSFiles.HDU(Primary, hdu).cards, "XTENSION") && FITSFiles.HDU(Primary, hdu).cards["SIMPLE"] === true
+            @test FITSFiles.HDU(Image, roundtrip(image)).cards["PCOUNT"] == 0 && FITSFiles.HDU(roundtrip(image)) isa FITSFiles.HDU{Image}
+            #  the cards that are given with an array are those of the original image too, and the HDU of an image of no pixels, or with a scale
+            hdu = FITSFiles.HDU(Z, image, Card{<:Any}[Card("SIMPLE", true), Card("EXTEND", true), Card("BITPIX", 16)])
+            @test hdu.cards["ZSIMPLE"] === true && hdu.cards["ZEXTEND"] === true && !haskey(hdu.cards, "SIMPLE") && hdu.cards["XTENSION"] == "BINTABLE"
+            @test FITSFiles.HDU(roundtrip(zeros(Int16, 0, 3))).data == zeros(Int16, 0, 3)
+            unsigned = UInt16.(image .+ 40000)
+            back = FITSFiles.HDU(roundtrip(FITSFiles.HDU(Image, unsigned).data, FITSFiles.HDU(Z, FITSFiles.HDU(Image, unsigned)).cards))
+            @test back.data == unsigned && back.cards["BZERO"] == 32768
+            #  the cards of the compressed image that was read have them when it is compressed again
+            read_hdu = roundtrip(image, FITSFiles.HDU(Z, FITSFiles.HDU(Primary, image, Card{<:Any}[Card("EXTEND", true)])).cards)
+            again = FITSFiles.HDU{Z}(read_hdu.cards, read_hdu.data, nothing)
+            open(path, "w") do io
+                write(io, FITSFiles.HDU(Int16[], missing))
+                write(io, again)
+            end
+            @test fits(path)[2].cards["ZSIMPLE"] === true && fits(path)[2].cards["ZEXTEND"] === true && FITSFiles.HDU(fits(path)[2]).data == image
+            @test_throws ArgumentError FITSFiles.HDU(Z, FITSFiles.HDU(Primary))
+            #  the files of cfitsio (ZSIMPLE) are the primary array that was compressed
+            for name in ("rice_int16", "gzip1_int32", "hcompress_int32")
+                restored = FITSFiles.HDU(compressed(name))
+                @test restored isa FITSFiles.HDU{Primary} && restored.cards["SIMPLE"] === true && restored.data == expected(name) && !haskey(restored.cards, "ZIMAGE")
             end
         end
 
@@ -222,8 +277,9 @@
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); dither = 3)
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); seed = 10001)
             @test_throws ArgumentError FITSFiles.HDU(Z, fill(1, ()))
-            #  the PLIO compression is of the values from 0 to 4095
-            @test_throws inloop roundtrip(Int16[5000 1; 2 3]; compression = PLIO(; npix = 1))
+            #  the PLIO compression is of the values from 0 to 2^24
+            @test_throws inloop roundtrip(Int16[-5 1; 2 3]; compression = PLIO(; npix = 1))
+            @test_throws inloop roundtrip(Int32[2^24 + 1 1; 2 3]; compression = PLIO(; npix = 1))
             #  an image whose array has other axes than its header says
             hdu = FITSFiles.HDU(Z, image)
             hdu = FITSFiles.HDU{Z}(hdu.cards, image[1:10, :], nothing)

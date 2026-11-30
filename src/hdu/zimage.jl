@@ -305,6 +305,9 @@ createdata(::Type{ZImage}, format::DataFormat, fields::ZImageField; kwds...) = z
 #  The keywords of the header of the table that are made when the HDU is written (the structure of the table, which the tiles that are made then give), and the keywords of the compression
 #  that are made when the HDU is made (the keywords of the image and of the compression, and the keywords that the options of the compression make)
 const ZTABLEKEYS = r"^(XTENSION|BITPIX|NAXIS\d*|PCOUNT|GCOUNT|TFIELDS|THEAP|T(FORM|TYPE|DIM|UNIT|DISP|SCAL|ZERO|NULL)\d+)$"
+#  The keywords of the structure of an image that is compressed, and the Z keywords that keep their values and comments (Sect. 10.1.1)
+const ZORIGINAL = Dict("SIMPLE" => "ZSIMPLE", "EXTEND" => "ZEXTEND", "BLOCKED" => "ZBLOCKED", "XTENSION" => "ZTENSION", "PCOUNT" => "ZPCOUNT", "GCOUNT" => "ZGCOUNT",
+    "CHECKSUM" => "ZHECKSUM", "DATASUM" => "ZDATASUM")
 const ZCOMPRESSIONKEYS = r"^(ZIMAGE|ZBITPIX|ZNAXIS\d*|ZTILE\d+|ZCMPTYPE|ZNAME\d+|ZVAL\d+|ZQUANTIZ|ZDITHER0|ZMASKCMP|FZQVALUE)$"
 
 riceinteger(::Rice{T}) where T = T
@@ -383,8 +386,23 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     #  The undefined pixels of a lossy compression are in masks (Sect. 10.2.2), whose keyword is dropped when the HDU is written if the image has no undefined pixels
     isnothing(mask) || uppercase(mask) in ZMASKWRITTEN || throw(ArgumentError("The compression of the masks of the undefined pixels is $(join(ZMASKWRITTEN, ", ", " or ")), or nothing for no masks, but it is $(repr(mask))."))
     isnothing(mask) || !(compression isa HCompress && compression.scale != 0) || push!(required, "ZMASKCMP" => uppercase(mask))
+    #  The cards of an image that is not compressed (the header of a primary array or of an IMAGE extension) have the keywords of its structure, which are kept as the Z keywords (Sect. 10.1.1), with
+    #  their values and comments, and are not in the header of the table. The cards of a compressed image (ZIMAGE) have them as the Z keywords already.
+    moved = Card{<:Any}[]
+    if !haskey(cards, "ZIMAGE")
+        names = String[]
+        haskey(cards, "SIMPLE") && append!(names, ("SIMPLE", "EXTEND", "BLOCKED"))
+        haskey(cards, "XTENSION") && append!(names, ("XTENSION", "PCOUNT", "GCOUNT"))
+        append!(names, ("CHECKSUM", "DATASUM"))
+        moved = Card{<:Any}[Card(ZORIGINAL[card.key], card.value, card.comment) for card in cards if card.key in names]
+        cards = Card{<:Any}[card for card in cards if !(card.key in names)]
+    end
     kards = Card{<:Any}[card for card in cards if !occursin(ZTABLEKEYS, card.key) && !occursin(ZCOMPRESSIONKEYS, card.key)]
-    pushfirst!(kards, (Card(key, value) for (key, value) in required)...)
+    front = Card{<:Any}[Card(key, value) for (key, value) in required]
+    #  (the keywords of the original come after ZIMAGE, as cfitsio has them)
+    index = findfirst(card -> card.key == "ZIMAGE", front)
+    splice!(front, index + 1:index, moved)
+    pushfirst!(kards, front...)
     kards
 end
 
@@ -435,10 +453,6 @@ end
 compresstile(compression::Rice{T}, values::AbstractVector{<:Integer}, extents) where T = encode(compression, values)
 #  (the tile of H-compress is the matrix of the first axis of the tile and the others, which have one pixel)
 compresstile(compression::HCompress, values::AbstractVector{<:Integer}, extents) = encode(compression, reshape(values, extents[1], :))
-compresstile(compression::PLIO, values::AbstractVector{<:Integer}, extents) = begin
-    all(v -> 0 <= v <= 4095, values) || throw(ArgumentError("The PLIO compression is of the values from 0 to 4095, but the tile has values from $(minimum(values)) to $(maximum(values))."))
-    encode(compression, values)
-end
 compresstile(compression::CompressionType, values::AbstractVector{<:Number}, extents) = encode(compression, values)
 
 #  The undefined pixels of a tile that a lossy compression would change are put aside in a mask (Sect. 10.2.2), and are replaced by the mean of the other pixels, which costs few bits. The
@@ -536,3 +550,56 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, kwds...)
     end
     invoke(writehdu, Tuple{IO, HDU{<:AbstractHDU}}, io, hdu; checksum, kwds...)
 end
+
+####    The HDU of the image that is compressed, and the HDU that it is restored as
+
+"""
+    HDU(ZImage, hdu::HDU{<:Union{Primary, Image}}; kwds...)
+
+The compressed image of the primary array or of the IMAGE extension `hdu`, whose array is the image and whose cards are those of the header, except the keywords of its structure (`SIMPLE`, `EXTEND`, `BLOCKED`,
+`XTENSION`, `PCOUNT`, `GCOUNT`, `CHECKSUM`, and `DATASUM`), which are kept as `ZSIMPLE`, `ZEXTEND`, `ZBLOCKED`, `ZTENSION`, `ZPCOUNT`, `ZGCOUNT`, `ZHECKSUM`, and `ZDATASUM` with their values and
+comments (Sect. 10.1.1 of the standard). The keywords are those of `HDU(ZImage, array, cards; kwds...)`, whose cards may be those of an image too.
+"""
+function HDU(::Type{ZImage}, hdu::HDU{<:Union{Primary, Image}}; kwds...)
+    data = hdu.data
+    ismissing(data) && throw(ArgumentError("The HDU has no data, but a compressed image has an image."))
+    HDU(ZImage, data, getfield(hdu, :cards); kwds...)
+end
+
+#  The keywords of the structure of the original image, which the Z keywords have, of the primary array or of the IMAGE extension, and of both
+const ZRESTORED = Dict(value => key for (key, value) in ZORIGINAL)
+const ZPRIMARYKEYS = ("ZSIMPLE", "ZEXTEND", "ZBLOCKED")
+const ZEXTENSIONKEYS = ("ZTENSION", "ZPCOUNT", "ZGCOUNT")
+
+"""
+    HDU(hdu::HDU{ZImage}) -> HDU{Primary} or HDU{Image}
+    HDU(Primary, hdu::HDU{ZImage})
+    HDU(Image, hdu::HDU{ZImage})
+
+The HDU of the image that was compressed, which has its array (the data of the compressed image, which are decompressed if they are not yet) and the cards of its header: the keywords of the structure that were
+kept (`ZSIMPLE`, `ZEXTEND`, `ZBLOCKED` for the primary array, `ZTENSION`, `ZPCOUNT`, `ZGCOUNT` for an IMAGE extension, and `ZHECKSUM` and `ZDATASUM`) are `SIMPLE`, `EXTEND`, `BLOCKED`, `XTENSION`, `PCOUNT`, `GCOUNT`,
+`CHECKSUM`, and `DATASUM` again, with their values and comments, and the keywords of the table and of the compression are not there (Sect. 10.1.1 of the standard). It is the primary array if the header has
+`ZSIMPLE`, and an IMAGE extension if it does not, as the standard describes, unless the type is given.
+"""
+function HDU(type::Type{<:Union{Primary, Image}}, hdu::HDU{ZImage}; kwds...)
+    cards = getfield(hdu, :cards)
+    own = type === Primary ? ZPRIMARYKEYS : ZEXTENSIONKEYS
+    kards = Card{<:Any}[]
+    sums = Card{<:Any}[]
+    for card in cards
+        key = card.key
+        if key in own
+            push!(kards, Card(ZRESTORED[key], card.value, card.comment))
+        elseif key in ("ZHECKSUM", "ZDATASUM")
+            #  (the checksums are the last cards of a header)
+            push!(sums, Card(ZRESTORED[key], card.value, card.comment))
+        elseif !(occursin(ZTABLEKEYS, key) || occursin(ZCOMPRESSIONKEYS, key) || key in ZPRIMARYKEYS || key in ZEXTENSIONKEYS || key in ("ZBLANK", "CHECKSUM", "DATASUM"))
+            push!(kards, card)
+        end
+    end
+    data = hdu.data
+    #  (an image of no pixels has no data, and an array of its size is the data of the HDU that is made)
+    ismissing(data) && (data = zeros(BITS2TYPE[cards["ZBITPIX"]], size(hdu)...))
+    HDU(type, data, append!(kards, sums); kwds...)
+end
+HDU(hdu::HDU{ZImage}; kwds...) = HDU(haskey(getfield(hdu, :cards), "ZSIMPLE") ? Primary : Image, hdu; kwds...)
