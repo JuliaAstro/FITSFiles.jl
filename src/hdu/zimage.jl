@@ -197,7 +197,8 @@ function tilevalues(fields::ZImageField, table::NamedTuple, row::Integer, extent
     buffer = compressed[row]
     if !isempty(buffer)
         compression = tilecompression(fields, npix, quantized ? Int32 : type)
-        values = fields.algorithm == "HCOMPRESS_1" ? vec(hcompressimage(decode(compression, buffer), extents)) : decode(compression, buffer)
+        values = vec(decode(compression, buffer))
+        length(values) == npix || throw(ArgumentError("The tile $row of the compressed image has $(length(values)) values, but its size is $(join(extents, "×")) (Sect. 10.1)."))
         if quantized
             blank = tilecolumn(table, "ZBLANK")
             return dequantize(values, type, zscale[row], zzero[row], fields.quantization, row, fields.dither, isnothing(blank) ? fields.blank : blank[row])
@@ -210,9 +211,6 @@ function tilevalues(fields::ZImageField, table::NamedTuple, row::Integer, extent
     !isnothing(uncompressed) && !isempty(uncompressed[row]) && return Vector{type}(vec(uncompressed[row]))
     throw(ArgumentError("The tile $row of the compressed image has no values: its row of COMPRESSED_DATA, GZIP_COMPRESSED_DATA, and UNCOMPRESSED_DATA are empty (Sect. 10.1.3)."))
 end
-
-#  The pixels of a tile of the image that H-compress decodes as a matrix, whose axes are those of the tile (the first two)
-hcompressimage(image::AbstractMatrix, extents::Tuple) = size(image) == (extents[1], prod(extents[2:end])) ? image : permutedims(image)
 
 #  The tiles of the table, which are numbered as the rows, in the order of the axes of the image, the first fastest, are put in the array of the image
 function decompress(fields::ZImageField, table::NamedTuple)
@@ -301,7 +299,6 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     zcmptype, parameters = compressionkeys(compression)
     #  The algorithms that are not written
     compression isa NoCompression && throw(ArgumentError("The tiles that are not compressed are not written: NOCOMPRESS is the value of an HDU that remains uncompressed (Table 36 of the standard), and cfitsio cannot read tiles of it. Use an image HDU, or GZIP."))
-    compression isa HCompress && throw(ArgumentError("The H-compress compression is not written: its encoder does not give the files of cfitsio (see `HCompress`)."))
     #  The tiles are compressed as integers of the size of the type of the image, or of 32 bits if they are quantized
     if compression isa Rice
         size_ = sizeof(riceinteger(compression))
@@ -310,6 +307,11 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
         size_ >= need || throw(ArgumentError("The Rice compression is of $(8 * size_)-bit integers, but the $(quantized ? "quantized values" : "values of the type $type") need $(8 * need) bits."))
     elseif compression isa PLIO
         floating && throw(ArgumentError("The PLIO compression is of integer images, but the image has the type $type."))
+    elseif compression isa HCompress
+        #  the tiles are the images of two dimensions (Sect. 10.4.4): the first two axes of the tiles are the axes of the image, and the others have one pixel
+        all(==(1), tile[3:end]) || throw(ArgumentError("The H-compress compression is of images of two dimensions, but the tile has the size $tile, whose axes after the second have more than one pixel."))
+        !floating || quantized || throw(ArgumentError("The H-compress compression is of integers, but the floating-point values are not quantized."))
+        sizeof(type) <= 4 || quantized || throw(ArgumentError("The H-compress compression is of integers of 32 bits or less, but the image has the type $type."))
     end
     if floating && !quantized && !(compression isa Gzip)
         throw(ArgumentError("The floating-point values that are not quantized (quantize = nothing) are compressed without loss by GZIP, not by $zcmptype."))
@@ -376,12 +378,14 @@ function quantizetile(values::AbstractVector{<:AbstractFloat}, quantize::Real, d
 end
 
 #  The bytes of the tile of the integers or of the pixels `values` of the compression of a type
-compresstile(compression::Rice{T}, values::AbstractVector{<:Integer}) where T = encode(compression, values .% T)
-compresstile(compression::PLIO, values::AbstractVector{<:Integer}) = begin
+compresstile(compression::Rice{T}, values::AbstractVector{<:Integer}, extents) where T = encode(compression, values .% T)
+#  (the tile of H-compress is the matrix of the first axis of the tile and the others, which have one pixel)
+compresstile(compression::HCompress, values::AbstractVector{<:Integer}, extents) = encode(compression, reshape(values, extents[1], :))
+compresstile(compression::PLIO, values::AbstractVector{<:Integer}, extents) = begin
     all(v -> 0 <= v <= 4095, values) || throw(ArgumentError("The PLIO compression is of the values from 0 to 4095, but the tile has values from $(minimum(values)) to $(maximum(values))."))
     encode(compression, Int16.(values))
 end
-compresstile(compression::CompressionType, values::AbstractVector{<:Number}) = encode(compression, values)
+compresstile(compression::CompressionType, values::AbstractVector{<:Number}, extents) = encode(compression, values)
 
 #  The table of the tiles of an image, whose rows are the tiles in the order of the axes of the image, the first fastest, as the table of the compressed HDU has them, and the keyword ZBLANK
 #  if the values that are quantized have NaN, which is nothing if it has none
@@ -414,10 +418,10 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards)
                 zscale[row], zzero[row] = 1.0, 0.0
             else
                 ints, zscale[row], zzero[row] = quantization
-                compressed[row] = compresstile(tilecompression(fields, length(values), Int32), ints)
+                compressed[row] = compresstile(tilecompression(fields, length(values), Int32), ints, length.(ranges))
             end
         else
-            compressed[row] = compresstile(tilecompression(fields, length(values), type), values)
+            compressed[row] = compresstile(tilecompression(fields, length(values), type), values, length.(ranges))
         end
     end
     columns = Pair{Symbol, Any}[:COMPRESSED_DATA => compressed]

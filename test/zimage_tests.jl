@@ -39,9 +39,14 @@
     end
 
     @testset "H-compress" begin
-        for name in ("hcompress_int32", "hcompress_int16_lossy")
-            @test_broken compressed(name).data == expected(name)
+        #  the lossless and the lossy images, with the smoothing of the header, which are those that cfitsio gives back
+        for name in ("hcompress_int32", "hcompress_int16_lossy", "hcompress_odd_lossy", "hcompress_smooth", "hcompress_odd_smooth")
+            hdu = compressed(name)
+            @test hdu.data == expected(name)
+            @test eltype(hdu.data) == eltype(expected(name))
         end
+        @test compressed("hcompress_smooth").cards["ZVAL2"] == 1 && compressed("hcompress_int32").cards["ZVAL2"] == 0
+        @test isequal(compressed("hcompress_float32").data, expected("hcompress_float32"))
     end
 
     ####    The HDU that is made from an image, and its write
@@ -137,6 +142,24 @@
             @test hdu_maxdiff(roundtrip(noise(Float32, 30, 12); compression = Gzip{Int32}()).data, noise(Float32, 30, 12)) < 1
         end
 
+        @testset "H-compress" begin
+            #  the tiles are the images of two dimensions, which are written without loss with the scale 0, and with a loss of at most the scale of the coefficients otherwise
+            for image in (smooth(Int16, 20, 10), smooth(Int32, 17, 9), smooth(UInt8, 13, 7), smooth(Int32, 12, 8, 3), smooth(Int16, 33, 1))
+                tile = (7, 5, 1)[1:ndims(image)]
+                hdu = roundtrip(image; compression = FITSFiles.HCompress(), tile)
+                @test hdu.data == image && eltype(hdu.data) == eltype(image)
+                @test hdu.cards["ZCMPTYPE"] == "HCOMPRESS_1" && hdu.cards["ZNAME1"] == "SCALE" && hdu.cards["ZVAL1"] == 0.0 && hdu.cards["ZNAME2"] == "SMOOTH" && hdu.cards["ZVAL2"] == 0
+            end
+            image = smooth(Int32, 40, 30)
+            for scale in (2, 4, 8), smoothing in (false, true)
+                hdu = roundtrip(image; compression = FITSFiles.HCompress(; scale, smooth = smoothing), tile = (20, 15))
+                @test hdu.cards["ZVAL1"] == scale && hdu.cards["ZVAL2"] == Int(smoothing)
+                @test maximum(abs.(hdu.data .- image)) <= 2scale
+            end
+            #  the quantized values of a floating-point image are the integers
+            @test hdu_maxdiff(roundtrip(noise(Float32, 30, 10); compression = FITSFiles.HCompress(), tile = (30, 10)).data, noise(Float32, 30, 10)) < 1
+        end
+
         @testset "dither of a large tile, and a small one" begin
             #  the random numbers of the dither are 10000, and are started again after them, so a tile of more than that has them twice
             image = Float32[200 + 10sin(i / 50) + 3sin(7i) for i in 1:25000]
@@ -184,7 +207,10 @@
         @testset "what is not written" begin
             image = smooth(Int16, 20, 10)
             @test_throws ArgumentError("The tiles that are not compressed are not written: NOCOMPRESS is the value of an HDU that remains uncompressed (Table 36 of the standard), and cfitsio cannot read tiles of it. Use an image HDU, or GZIP.") FITSFiles.HDU(Z, image; compression = NoCompression{Int16}())
-            @test_throws ArgumentError FITSFiles.HDU(Z, image; compression = FITSFiles.HCompress())
+            #  the tiles of H-compress are of two dimensions, and of integers
+            @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int32, 8, 6, 4); compression = FITSFiles.HCompress(), tile = (8, 6, 2))
+            @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); compression = FITSFiles.HCompress(), quantize = nothing)
+            @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int64, 9, 5); compression = FITSFiles.HCompress())
             @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int64, 9, 5); compression = Rice{Int64}(; npix = 1))
             @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int32, 9, 5); compression = Rice{Int16}(; npix = 1))
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); compression = Rice{Int16}(; npix = 1))
