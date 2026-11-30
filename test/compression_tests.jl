@@ -2,8 +2,6 @@ using FITSFiles: CompressionType, Rice, PLIO, HCompress, HCompressError, Gzip, N
 const GzipDecompressor = FITSFiles.GzipDecompressor
 const transcode = FITSFiles.transcode
 
-#  A number of three bytes, which no compression can shuffle or read
-primitive type Int24 <: Signed 24 end
 
 #  A deterministic sequence of integers from low to high (a linear congruential generator), so the data of the tests are the same each time, without another package
 draws = Ref(UInt64(20261129))
@@ -138,7 +136,7 @@ end
         ramp = Int32.(100000 .+ (1:2000) .* 3)
         @test length(encode(Gzip{Int32}(; shuffle = true), ramp)) < length(encode(Gzip{Int32}(; shuffle = false), ramp))
         #  the bytes that are not whole numbers, and the stream that is not gzip, are errors
-        @test_throws ArgumentError("The 8 bytes that were compressed are not the bytes of a whole number of the 3-byte numbers of the type Int24.") decode(Gzip{Int24}(), encode(Gzip{Int64}(), Int64[1]))
+        @test_throws ArgumentError("The 5 bytes that were compressed are not the bytes of a whole number of the 4-byte numbers of the type Int32.") decode(Gzip{Int32}(), encode(Gzip{UInt8}(), UInt8[1, 2, 3, 4, 5]))
         @test_throws Exception decode(Gzip{Int32}(), UInt8[0x00, 0x01, 0x02])
     end
 
