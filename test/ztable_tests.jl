@@ -106,6 +106,51 @@
         @test again.cards["ZTHEAP"] == hdu.cards["ZNAXIS1"] * hdu.cards["ZNAXIS2"] && !haskey(again.cards, "THEAP")
     end
 
+    @testset "the table that was compressed is restored (Sect. 10.3.1 and 10.3.4)" begin
+        written(hdu) = [(card.key, card.value, card.comment) for card in hdu.cards]
+        cards = Card{<:Any}[Card("EXTNAME", "TAB", "the name"), Card("OBSERVER", "me", "who"), Card("CHECKSUM", "AAAAAAAAAAAAAAAA", "the checksum"), Card("DATASUM", "12345", "the datasum")]
+        for data in (table(), vtable())
+            original = HDU(FITSFiles.Bintable, data, cards)
+            hdu = roundtrip(data, cards; tilelen = 50, compression = "GZIP_2")
+            #  the checksums are kept as ZHECKSUM and ZDATASUM, with their comments, and the table that is compressed does not have them
+            @test hdu.cards["ZHECKSUM"] == "AAAAAAAAAAAAAAAA" && hdu.cards["ZDATASUM"] == "12345"
+            @test !haskey(hdu.cards, "CHECKSUM") && !haskey(hdu.cards, "DATASUM")
+            back = HDU(hdu)
+            @test back isa HDU{FITSFiles.Bintable}
+            @test written(back) == written(original)
+            @test sametable(back.data, data)
+            @test HDU(FITSFiles.Bintable, hdu).cards == back.cards
+            #  and it is written, read, and compressed again with the same keywords
+            again = roundtrip(back.data, back.cards; tilelen = 50, compression = "GZIP_2")
+            @test again.cards["ZHECKSUM"] == "AAAAAAAAAAAAAAAA" && again.cards["ZDATASUM"] == "12345"
+            @test written(HDU(again)) == written(original)
+            @test written(HDU(roundtrip(HDU(again).data, hdu.cards; tilelen = 50, compression = "GZIP_2"))) == written(original)
+            write(path, back)
+            @test written(fits(path)[1]) == written(original) && sametable(fits(path)[1].data, data)
+        end
+        #  the tables of cfitsio are the tables that were compressed (but for the keywords of cfitsio that steer the compression, FZTILELN, FZALGOR, and FZALGn, which are copied from the header as every keyword is,
+        #  and for the width NAXIS1 of the table that was compressed if it has strings, which are read without their fill)
+        kept(hdu) = [(card.key, card.value) for card in hdu.cards if card.key ∉ ("CHECKSUM", "DATASUM", "NAXIS1") && !startswith(card.key, "FZ") && !(startswith(card.key, "TFORM") && endswith(card.value, "A"))]
+        for name in ("default", "tiles", "gzip2", "mixed", "vla", "vla_tiles")
+            want = expected(name)
+            #  (the strings that are read have not their fill, so the table that is made warns of the TFORMn and NAXIS1 that it sets, and the TFORMn of the strings are not compared)
+            back = Base.CoreLogging.with_logger(() -> HDU(compressed(name)), Base.CoreLogging.NullLogger())
+            @test back isa HDU{FITSFiles.Bintable}
+            #  (cfitsio has TTYPEn before TFORMn, and the header of a table that is made has them the other way)
+            @test Dict(kept(back)) == Dict(kept(want))
+            @test sametable(back.data, want.data)
+            @test !any(card -> startswith(card.key, "Z"), back.cards)
+        end
+        #  THEAP, which is ZTHEAP of the compressed table
+        hdu = compressed("vla_tiles")
+        heap = hdu.cards["ZNAXIS1"] * hdu.cards["ZNAXIS2"]
+        back = HDU(roundtrip(hdu.data, Card{<:Any}[hdu.cards; Card("ZTHEAP", heap)]))
+        @test back.cards["THEAP"] == heap && !haskey(back.cards, "ZTHEAP")
+        #  a table of no rows
+        back = HDU(roundtrip((A = Int32[], B = Float64[])))
+        @test back isa HDU{FITSFiles.Bintable} && back.cards["NAXIS2"] == 0 && back.cards["NAXIS1"] == 12
+    end
+
     @testset "checksums" begin
         hdu = HDU(ZTable, table(); tilelen = 50)
         io = IOBuffer()

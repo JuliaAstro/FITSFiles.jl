@@ -567,7 +567,7 @@ function HDU(::Type{ZImage}, hdu::HDU{<:Union{Primary, Image}}; kwds...)
 end
 
 #  The keywords of the structure of the original image, which the Z keywords have, of the primary array or of the IMAGE extension, and of both
-const ZRESTORED = Dict(value => key for (key, value) in ZORIGINAL)
+const ZRESTORED = Dict(zip(values(ZORIGINAL), keys(ZORIGINAL)))
 const ZPRIMARYKEYS = ("ZSIMPLE", "ZEXTEND", "ZBLOCKED")
 const ZEXTENSIONKEYS = ("ZTENSION", "ZPCOUNT", "ZGCOUNT")
 
