@@ -10,6 +10,16 @@
     compressed(name) = fits(joinpath(dir, name * ".fits"))[2]
     expected(name) = fits(joinpath(dir, name * ".expected.fits"))[1].data
 
+    @testset "the random numbers of the dither (Appendix I)" begin
+        #  the generator of Park and Miller with the seed 1: the numbers are those of the table, which zrandom makes again, and the 10000th seed is the check value of the minimal standard, 1043618065
+        random = FITSFiles.zrandom()
+        @test random == FITSFiles.ZRANDOM
+        @test length(random) == 10000
+        @test random[1] == Float32(16807 / 2147483647)
+        @test random[end] == Float32(1043618065 / 2147483647)
+        @test all(0 .< random .< 1)
+    end
+
     @testset "lossless integers" begin
         for name in ("rice_int16", "rice_uint8", "rice_int32_3d", "gzip1_int32", "gzip2_int16", "plio_int16", "rice_int16_blank")
             hdu = compressed(name)
