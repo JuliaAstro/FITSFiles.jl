@@ -3,6 +3,8 @@
 
 @testset "ZImage" begin
     using FITSFiles: Card, Rice, Gzip, PLIO, NoCompression
+    #  a tile that fails raises its exception in the task of a thread, so with more than one thread it is the exception of the task, or of the tasks
+    inloop = Union{ArgumentError, TaskFailedException, CompositeException}
     hdu_maxdiff(a, b) = maximum(abs(x - y) for (x, y) in zip(a, b) if !isnan(x) && !isnan(y))
     dir = joinpath(@__DIR__, "data", "compressed")
     compressed(name) = fits(joinpath(dir, name * ".fits"))[2]
@@ -166,7 +168,7 @@
             hdu = written((COMPRESSED_DATA = [UInt8[] for _ in 1:4], GZIP_COMPRESSED_DATA = [FITSFiles.encode(Gzip{Int16}(), tile) for tile in tiles]), cards)
             @test hdu.data == image
             hdu = written((COMPRESSED_DATA = [UInt8[] for _ in 1:4], OTHER = tiles), cards)
-            @test_throws ArgumentError("The tile 1 of the compressed image has no values: its row of COMPRESSED_DATA, GZIP_COMPRESSED_DATA, and UNCOMPRESSED_DATA are empty (Sect. 10.1.3).") hdu.data
+            @test_throws inloop hdu.data
             #  an HDU that is made from its cards has an image of zeros
             hdu = FITSFiles.HDU(Z, image)
             made = FITSFiles.HDU(hdu.cards)
@@ -181,7 +183,7 @@
 
         @testset "what is not written" begin
             image = smooth(Int16, 20, 10)
-            @test_throws ArgumentError("The tiles that are not compressed are not written: NOCOMPRESS is not an algorithm of the standard (Table 36), and the files of cfitsio do not have the same bytes.") FITSFiles.HDU(Z, image; compression = NoCompression{Int16}())
+            @test_throws ArgumentError("The tiles that are not compressed are not written: NOCOMPRESS is the value of an HDU that remains uncompressed (Table 36 of the standard), and cfitsio cannot read tiles of it. Use an image HDU, or GZIP.") FITSFiles.HDU(Z, image; compression = NoCompression{Int16}())
             @test_throws ArgumentError FITSFiles.HDU(Z, image; compression = FITSFiles.HCompress())
             @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int64, 9, 5); compression = Rice{Int64}(; npix = 1))
             @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int32, 9, 5); compression = Rice{Int16}(; npix = 1))
@@ -195,7 +197,7 @@
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); seed = 10001)
             @test_throws ArgumentError FITSFiles.HDU(Z, fill(1, ()))
             #  the PLIO compression is of the values from 0 to 4095
-            @test_throws ArgumentError roundtrip(Int16[5000 1; 2 3]; compression = PLIO(; npix = 1))
+            @test_throws inloop roundtrip(Int16[5000 1; 2 3]; compression = PLIO(; npix = 1))
             #  an image whose array has other axes than its header says
             hdu = FITSFiles.HDU(Z, image)
             hdu = FITSFiles.HDU{Z}(hdu.cards, image[1:10, :], nothing)

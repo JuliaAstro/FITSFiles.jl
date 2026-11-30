@@ -1,5 +1,8 @@
-####    ZTable HDU functions
+####    ZTable HDU functions (Sect. 10.3 of the standard)
 
+#  A compressed table is a binary table whose rows are the tiles of rows of another table (ZTABLE = T). Each of its columns has the bytes of a column of the rows of a tile compressed by the
+#  algorithm of ZCTYPn, as a variable-length array of bytes (TFORMn = '1QB'). The header of the table that was compressed is the header of the compressed table, except for the keywords of its
+#  structure (NAXIS1, NAXIS2, PCOUNT, THEAP, and TFORMn), which are ZNAXIS1, ZNAXIS2, ZPCOUNT, ZTHEAP, and ZFORMn. The data of the HDU are the data of the table that was compressed.
 struct ZTable <: AbstractHDU end
 
 #  A compressed table is a binary table, so it is tried before the Bintable HDU
@@ -7,75 +10,413 @@ detectpriority(::Type{ZTable}) = 1
 frommandatory(::Type{ZTable}, mankeys) = isequal(xtensionvalue(mankeys), "BINTABLE") && get(mankeys, "ZTABLE", false) === true
 registerhdu!(ZTable)
 
-#  The mandatory and reserved keywords of the HDU (see `getreservedkeys`)
+#  The mandatory and reserved keywords of the HDU (see `getreservedkeys`): the keywords of the table that was compressed are reserved too, since the fields of the HDU have them
 union!(MANDATORYKEYS, ["ZTABLE", "ZNAXIS", "ZPCOUNT", "ZFORM", "ZCTYP", "ZTILELEN"])
-union!(RESERVEDKEYS, ["FZTILELN", "FZALGOR", "FZALG", "ZTHEAP", "ZHECKSUM", "ZDATASUM"])
+union!(RESERVEDKEYS, ["ZTABLE", "ZNAXIS", "ZPCOUNT", "ZFORM", "ZCTYP", "ZTILELEN", "FZTILELN", "FZALGOR", "FZALG", "ZTHEAP", "ZHECKSUM", "ZDATASUM"])
 
 #  The fill after the data is zeros, as for a binary table (see `verifyfill`)
 fillrule(::Type{ZTable}) = (0x00, "zeros", "Sect. 7.3.3")
 
-using CodecZlib
-#  add Rice, PLIO, Hcompress, and No compression algorithms
+#  The values of ZCTYPn (Sect. 10.3.5 and Table 36 of the standard)
+const ZTABLEALGORITHMS = ["RICE_1", "GZIP_1", "GZIP_2", "NOCOMPRESS"]
 
-struct ZTableField
-    name::String
-    type::Type
-    slice::UnitRange{Int}
-    leng::Int
-    shape::Tuple{Vararg{Int}}
-    comp::String
-    param::Int
+"""
+    ZTableField(table, fields, format, tilelen, algorithms)
+
+The descriptor of a compressed table: the fields of the table of tiles that is in the file (`table`), the fields (`fields`) and the format (`format`) of the table that was compressed, the number of
+rows of each tile (`tilelen`, ZTILELEN), and the algorithm of each column (`algorithms`, ZCTYPn).
+"""
+struct ZTableField <: AbstractField
+    table::Vector{BinaryField}
+    fields::Vector{BinaryField}
+    format::DataFormat
+    tilelen::Int
+    algorithms::Vector{String}
 end
 
-function Base.read(io::IO, ::Type{ZTable}, cards::Vector{Card}; kwds...)
+"""
+	Base.size(hdu::HDU{ZTable})
 
-end
+The dimensions of the table that a ZTABLE extension holds, which are its width in bytes and its number of rows, ZNAXIS1 and ZNAXIS2, not the NAXISn of the table of the compressed tiles that is in
+the file.
+"""
+Base.size(hdu::HDU{ZTable}) = (get(getfield(hdu, :cards), "ZNAXIS1", 0), get(getfield(hdu, :cards), "ZNAXIS2", 0))
 
-function Base.write(io::IO, ::Type{ZTable}, cards::Vector{Card}; kwds...)
-
-end
-
-#  The keywords that describe the compressed table are integers (Sect. 10.3)
+#  The keywords that describe the compressed table are integers (Sect. 10.3.1), and the header is that of a binary table
 function verify!(::Type{ZTable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, ZTable, cards,
-        mankeys, reskeys)
+    cards = verify!(Bintable, cards, mankeys, reskeys)
     verifyinteger(mankeys, r"^(ZNAXIS\d*|ZPCOUNT|ZTILELEN)$")
     verifyinteger(reskeys, r"^ZTHEAP$")
     cards
 end
 
-function verify!(::Type{ZTable}, type::Type, shape::Tuple, cards::Cards,
-    mankeys::D) where D<:Dict{AbstractString, ValueType}
+#  The format of the data on the disk is that of a binary table
+DataFormat(::Type{ZTable}, data::Union{Missing, AbstractArray, NamedTuple, Tuple}, mankeys::Dict{S, V}) where {S <: AbstractString, V <: ValueType} = DataFormat(Bintable, missing, mankeys)
+verify!(::Type{ZTable}, cards::Cards, format::DataFormat, mankeys::AbstractDict) = verify!(Bintable, cards, format, mankeys)
 
-    if haskey(mankeys, "BITPIX") && type != BITS2TYPE[mankeys["BITPIX"]]
-        setindex!(cards, "BITPIX", TYPE2BITS[type])
-        @warn "BITPIX set to $(TYPE2BITS[type]))."
+function FieldFormat(::Type{ZTable}, format::DataFormat, reskeys::Dict{S, V}, data::Union{Missing, AbstractArray, NamedTuple, Tuple}; kwds...) where {S <: AbstractString, V <: ValueType}
+    table = FieldFormat(Bintable, format, reskeys, missing; kwds...)
+    for key in ("ZNAXIS1", "ZNAXIS2", "ZTILELEN")
+        haskey(reskeys, key) || throw(ArgumentError("$key is missing, but it is a mandatory keyword of a compressed table (Sect. 10.3.1)."))
     end
-    if haskey(mankeys, "NAXIS1") && shape != datasize(cards, 1)
-        N = length(shape)
-        setindex!(cards, "NAXIS", N)
-        for j=1:N setindex!(cards, "NAXIS$j", shape[j]) end
-        @warn "NAXIS$(1:N) set to $shape"
+    width, nrows, tilelen = reskeys["ZNAXIS1"], reskeys["ZNAXIS2"], reskeys["ZTILELEN"]
+    (width >= 0 && nrows >= 0) || throw(ArgumentError("ZNAXIS1 and ZNAXIS2 are the width in bytes and the number of rows of the table, which are not negative, but they are $width and $nrows (Sect. 10.3.1)."))
+    tilelen >= 1 || throw(ArgumentError("ZTILELEN is the number of rows of a tile, which is 1 or more, but it is $tilelen (Sect. 10.3.1)."))
+    param = Int(get(reskeys, "ZPCOUNT", 0))
+    original = Dict{AbstractString, ValueType}(reskeys)
+    algorithms = String[]
+    for j in 1:length(table)
+        for key in ("ZFORM$j", "ZCTYP$j")
+            haskey(reskeys, key) || throw(ArgumentError("$key is missing, but TFIELDS is $(length(table)) (Sect. 10.3.1)."))
+        end
+        original["TFORM$j"] = reskeys["ZFORM$j"]
+        algorithm = uppercase(strip(String(reskeys["ZCTYP$j"])))
+        algorithm in ZTABLEALGORITHMS || throw(ArgumentError("ZCTYP$j is $(repr(algorithm)), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5)."))
+        push!(algorithms, algorithm)
     end
-    cards
+    shape = (Int(width), Int(nrows))
+    original_format = DataFormat(UInt8, prod(shape) + param, shape, param, 1, Int(get(reskeys, "ZTHEAP", prod(shape))))
+    fields = FieldFormat(Bintable, original_format, original, missing; kwds...)
+    sum(length(field.slice) for field in fields; init = 0) <= width || throw(ArgumentError("ZNAXIS1 is $width, but the fields ZFORMn of the table have more bytes (Sect. 10.3.1)."))
+    ZTableField(table, fields, original_format, Int(tilelen), algorithms)
 end
 
-function DataFormat(::Type{ZTable}, data::Nothing, mankeys::Dict{S, V}) where
-    {S<:AbstractString, V<:ValueType}
+#  The bytes of an element of the field of an algorithm, which is the size of the bytes that are shuffled by GZIP_2, and of the integers of RICE_1: the bytes of a number, and 1 for a complex number, which cfitsio does not shuffle
+shufflesize(field::BinaryField) = field.type <: Union{Bool, AbstractString, BitVector} ? 1 : field.type <: Complex ? 1 : sizeof(field.type)
 
+#  The bytes of an element of the field, which are those of a number, a character, a logical, or a byte of the bits
+elementbytes(field::BinaryField) = field.type <: Union{Bool, AbstractString, BitVector} ? 1 : sizeof(field.type)
+
+#  The big-endian integer of the bytes of a vector at the offset `offset` (the bytes before it are `offset`)
+function integerat(bytes::AbstractVector{UInt8}, ::Type{T}, offset::Integer) where T <: Integer
+    offset + sizeof(T) <= length(bytes) || throw(ArgumentError("The data of the compressed table end before the descriptor of an array at byte $(offset + 1)."))
+    ntoh(only(reinterpret(T, bytes[offset + 1:offset + sizeof(T)])))
 end
 
-function FieldFormat(::Type{ZTable}, mankeys::DataFormat, reskeys::Dict{S, V},
-    data::Nothing) where {S<:AbstractString, V<:ValueType}
-
+#  The bytes that a compressed array has, which are `count` bytes of the heap at the offset `offset` after the table
+function heapbytes(bytes::AbstractVector{UInt8}, heap::Integer, offset::Integer, count::Integer)
+    first = heap + offset
+    first >= 0 && count >= 0 && first + count <= length(bytes) || throw(ArgumentError("An array of the heap of the compressed table is $count bytes at the offset $offset, which are not in the data."))
+    bytes[first + 1:first + count]
 end
 
-function createcards!(::Type{ZTable}, format::DataFormat,
-    fields::Vector{ZTableField}, cards::Cards; kwds...)
-
+#  The bytes of `count` elements of `size` bytes of a column that were compressed by the algorithm, which `compressed` has
+function decompressbytes(algorithm::AbstractString, compressed::AbstractVector{UInt8}, size::Integer, count::Integer)
+    if algorithm == "RICE_1"
+        size in (1, 2, 4) || throw(ArgumentError("RICE_1 compresses the 1, 2, or 4-byte integers (Sect. 10.4.1), but the elements of the column have $size bytes."))
+        tobytes(decode(Rice{integertype(size)}(; npix = count), compressed))
+    elseif algorithm == "GZIP_1"
+        decode(Gzip{UInt8}(), compressed)
+    elseif algorithm == "GZIP_2"
+        unshufflebytes(decode(Gzip{UInt8}(), compressed), size)
+    else
+        Vector{UInt8}(compressed)
+    end
 end
 
-function createdata(::Type{ZTable}, format::DataFormat,
-    fields::Vector{ZTableField}; kwds...)
+#  The bytes of the column `j` of the tile `tile`, which are decompressed and put in the places of the rows of the table that was compressed, in the `buffer` of its rows and its heap
+function decompresscolumn!(buffer::AbstractVector{UInt8}, fields::ZTableField, bytes::AbstractVector{UInt8}, format::DataFormat, tile::Integer, j::Integer)
+    width, nrows = fields.format.shape
+    tilelen = fields.tilelen
+    rowbytes, heap = format.shape[1], format.heap
+    rows = (tile - 1) * tilelen + 1:min(tile * tilelen, nrows)
+    field = fields.fields[j]
+    #  the descriptor of the compressed array of the column in the row of the tile
+    pntr = fields.table[j].pntr
+    isnothing(pntr) && throw(ArgumentError("The column $j of the compressed table is not a variable-length array (TFORM$j), but each of its rows is the compressed bytes of a tile (Sect. 10.3.2)."))
+    at = (tile - 1) * rowbytes + first(fields.table[j].slice) - 1
+    count, offset = integerat(bytes, pntr, at), integerat(bytes, pntr, at + sizeof(pntr))
+    cell = heapbytes(bytes, heap, offset, count)
+    algorithm = fields.algorithms[j]
+    if isnothing(field.pntr)
+        nbytes = length(field.slice) * length(rows)
+        raw = decompressbytes(algorithm, cell, shufflesize(field), nbytes ÷ shufflesize(field))
+        length(raw) == nbytes || throw(ArgumentError("The column $j of the tile $tile has $(length(raw)) bytes, but its $(length(rows)) rows have $nbytes."))
+        for (i, row) in enumerate(rows)
+            buffer[(row - 1) * width + first(field.slice):(row - 1) * width + last(field.slice)] = raw[(i - 1) * length(field.slice) + 1:i * length(field.slice)]
+        end
+    else
+        #  the arrays of the rows are compressed each, and their descriptors, and those of the table that was compressed, are compressed by GZIP_1 (Sect. 10.3.6): the descriptors of the table
+        #  that was compressed, which are the number of elements and the offset of the array in its heap, then those of the compressed arrays, which are the bytes and the offset in the heap of the
+        #  compressed table (the standard says the others are after them, but the files of cfitsio have them first)
+        descriptors = decode(Gzip{UInt8}(), cell)
+        n, size = length(rows), 2 * sizeof(field.pntr)
+        length(descriptors) == n * (16 + size) || throw(ArgumentError("The descriptors of the column $j of the tile $tile are $(length(descriptors)) bytes, but its $n rows have $(n * (16 + size))."))
+        for (i, row) in enumerate(rows)
+            ocount, ooffset = integerat(descriptors, field.pntr, size * (i - 1)), integerat(descriptors, field.pntr, size * (i - 1) + sizeof(field.pntr))
+            ccount, coffset = integerat(descriptors, Int64, size * n + 16 * (i - 1)), integerat(descriptors, Int64, size * n + 16 * (i - 1) + 8)
+            element = shufflesize(field)
+            #  an array that is not smaller compressed is not compressed, as cfitsio writes it, which has as many bytes as the elements of the array
+            packed = ocount == 0 ? UInt8[] : heapbytes(bytes, heap, coffset, ccount)
+            array = ocount == 0 || length(packed) == ocount * elementbytes(field) ? packed : decompressbytes(algorithm, packed, element, ocount)
+            start = fields.format.heap + ooffset
+            isempty(array) || start >= 0 && start + length(array) <= length(buffer) || throw(ArgumentError("An array of the column $j of the tile $tile is $(length(array)) bytes at the offset $ooffset of the heap, which are not in the table."))
+            isempty(array) || (buffer[start + 1:start + length(array)] = array)
+            buffer[(row - 1) * width + first(field.slice):(row - 1) * width + last(field.slice)] = descriptors[size * (i - 1) + 1:size * i]
+        end
+    end
+    nothing
+end
 
+#  The bytes of the table that was compressed (its rows and its heap), from the bytes of the compressed table, which are the table of the tiles and its heap
+function decompress(fields::ZTableField, bytes::AbstractVector{UInt8}, format::DataFormat)
+    width, nrows = fields.format.shape
+    buffer = zeros(UInt8, width * nrows + fields.format.param)
+    tilelen = fields.tilelen
+    ntiles = cld(nrows, tilelen)
+    rowbytes, heap = format.shape[1], format.heap
+    length(bytes) >= rowbytes * format.shape[2] || throw(ArgumentError("The data of the compressed table have $(length(bytes)) bytes, but its table is $(rowbytes * format.shape[2])."))
+    format.shape[2] >= ntiles || throw(ArgumentError("The compressed table has $(format.shape[2]) rows, but the table has $ntiles tiles of $tilelen rows (Sect. 10.3.1)."))
+    #  the columns of the tiles are decompressed on the threads, and each puts its bytes in the places of its rows (the arrays of a column are in the places of the heap that the descriptors say)
+    ncols = length(fields.fields)
+    Threads.@threads for k in 1:ntiles * ncols
+        tile, j = divrem(k - 1, ncols) .+ 1
+        decompresscolumn!(buffer, fields, bytes, format, tile, j)
+    end
+    buffer
+end
+
+function Base.read(io::IO, ::Type{ZTable}, format::DataFormat, fields::ZTableField; kwds...)
+    nbytes = format.shape[1] * format.shape[2] + format.param
+    nbytes > unreadbytes(io) && throw(ArgumentError("The data of the HDU is $nbytes bytes, as its header says, but the file has only $(unreadbytes(io)) of them."))
+    bytes = read(io, nbytes)
+    read(IOBuffer(decompress(fields, bytes, format)), Bintable, fields.format, fields.fields; kwds...)
+end
+
+####    The HDU that is made from a table, and its write
+
+#  The data of an HDU that is made from its cards are the table of zeros that the cards say
+createdata(::Type{ZTable}, format::DataFormat, fields::ZTableField; kwds...) = fields.format.leng > 0 ? createdata(Bintable, fields.format, fields.fields; kwds...) : missing
+Base.write(io::IO, ::Type{ZTable}, data::Missing, format::DataFormat, fields::ZTableField; kwds...) = nothing
+namedata(::Type{ZTable}, data, fields::ZTableField, format::DataFormat) = namedata(Bintable, data, fields.fields, fields.format)
+createcards!(::Type{ZTable}, format::DataFormat, fields::ZTableField, cards::Cards; kwds...) = cards
+
+#  The cards of the table that was compressed from those of the compressed table: the keywords of its structure, which the compressed table has as ZNAXIS1, ZNAXIS2, ZPCOUNT, ZTHEAP, and ZFORMn, are in
+#  the place of the keywords of the structure of the compressed table, and the keywords of the compression are removed. The cards of a table that has not been compressed are as they are.
+function originalcards(cards::Cards)
+    any(card -> card.key == "ZTABLE", cards) || return Card{<:Any}[card for card in cards]
+    values = Dict{String, Any}(card.key => card.value for card in cards)
+    kards = Card{<:Any}[]
+    for card in cards
+        key = card.key
+        if key in ("NAXIS1", "NAXIS2", "PCOUNT")
+            haskey(values, "Z" * key) && push!(kards, Card(key, values["Z" * key]))
+        elseif (m = match(r"^TFORM(\d+)$", key); !isnothing(m))
+            push!(kards, Card(key, get(values, "ZFORM" * m[1], card.value)))
+        elseif key == "ZTHEAP"
+            push!(kards, Card("THEAP", card.value))
+        elseif key == "THEAP" || key in ("ZTABLE", "ZTILELEN", "ZNAXIS1", "ZNAXIS2", "ZPCOUNT", "ZHECKSUM", "ZDATASUM", "CHECKSUM", "DATASUM") || occursin(r"^(ZFORM|ZCTYP)\d+$", key)
+        else
+            push!(kards, card)
+        end
+    end
+    kards
+end
+
+#  The algorithm of a column of a field from the algorithm that is requested for the table (Sect. 10.3.3 and 10.3.5): the lossless algorithm that is requested, or the algorithm that cfitsio
+#  chooses, which is RICE_1 for the 32-bit integers, GZIP_2 for the other numbers, and GZIP_1 for the others. RICE_1 is for the integers of 1, 2, or 4 bytes, and GZIP_2 shuffles the bytes of the numbers
+#  of more than one byte, so the other columns, and the complex numbers, which cfitsio does not shuffle and cannot read as shuffled, are GZIP_1 instead
+function columnalgorithm(field::BinaryField, requested::Union{AbstractString, Nothing})
+    integer = field.type in (UInt8, Int16, Int32)
+    numeric = field.type <: Union{Int16, Int32, Int64, AbstractFloat}
+    if requested == "RICE_1"
+        integer ? "RICE_1" : numeric ? "GZIP_2" : "GZIP_1"
+    elseif requested == "GZIP_2" || isnothing(requested) && !(field.type == Int32)
+        numeric ? "GZIP_2" : "GZIP_1"
+    elseif !isnothing(requested)
+        requested
+    else
+        "RICE_1"
+    end
+end
+
+#  The algorithm of each column that is requested by the keyword `compression`: a string for all of them, or the algorithms of the columns that a named tuple, a dictionary, or a vector of pairs gives by the
+#  names or the numbers of the columns, or nothing for the algorithm of the table
+function requestedalgorithms(compression, names::AbstractVector{<:AbstractString}, default::Union{AbstractString, Nothing})
+    requested = Union{String, Nothing}[isnothing(default) ? nothing : String(default) for _ in names]
+    compression isa AbstractString && return fill(uppercase(String(compression)), length(names))
+    isnothing(compression) && return requested
+    for (key, algorithm) in pairs(compression)
+        j = key isa Integer ? Int(key) : findfirst(==(String(key)), names)
+        (isnothing(j) || !(1 <= j <= length(names))) && throw(ArgumentError("The keyword compression names the column $(repr(key)), but the table has the columns $(join(repr.(names), ", "))."))
+        requested[j] = uppercase(String(algorithm))
+    end
+    requested
+end
+
+#  The keywords of a table that is made into an HDU (see `HDU`): the cards of the table that is compressed, the structure of the compressed table that the tiles give when it is written, and
+#  the keywords of the compression. `compression` is the algorithm of the columns, `"RICE_1"`, `"GZIP_1"`, `"GZIP_2"`, or `"NOCOMPRESS"`, of all of them, or of the columns that it names (a named tuple of the
+#  names of the columns and the algorithms), and the others are those of the keywords FZALGOR and FZALGn of the header if it has them, or those that cfitsio chooses; `tilelen` is the number of rows
+#  of a tile, which is FZTILELN of the header, or all of the rows (up to 100 MB).
+function keywordcards!(::Type{ZTable}, cards::Cards, data::Union{AbstractArray, NamedTuple, Tuple}; compression = nothing, tilelen::Union{Integer, Nothing} = nothing, kwds...)
+    ucards = originalcards(cards)
+    table = HDU(Bintable, data, ucards; kwds...)
+    mankeys, reskeys = getreservedkeys(getfield(table, :cards))
+    format = DataFormat(Bintable, missing, mankeys)
+    fields = FieldFormat(Bintable, format, reskeys, missing)
+    #  the algorithms of the columns, by the keyword, the keywords ZCTYPn of the cards, and the keywords FZALGn and FZALGOR of the cards
+    given = Dict{String, Any}(card.key => card.value for card in cards)
+    names = [field.name for field in fields]
+    base = get(given, "FZALGOR", nothing)
+    requested = requestedalgorithms(compression, names, isnothing(base) ? nothing : uppercase(strip(String(base))))
+    algorithms = String[]
+    for (j, field) in enumerate(fields)
+        algorithm = if !isnothing(compression) && (compression isa AbstractString || any(key -> key isa Integer ? key == j : String(key) == field.name, keys(compression)))
+            requested[j]
+        elseif haskey(given, "ZCTYP$j")
+            uppercase(strip(String(given["ZCTYP$j"])))
+        elseif haskey(given, "FZALG$j")
+            uppercase(strip(String(given["FZALG$j"])))
+        else
+            requested[j]
+        end
+        algorithm = columnalgorithm(field, algorithm)
+        algorithm in ZTABLEALGORITHMS || throw(ArgumentError("The algorithm of the column $j is $(repr(algorithm)), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5)."))
+        push!(algorithms, algorithm)
+    end
+    nrows, width = format.shape[2], format.shape[1]
+    len = !isnothing(tilelen) ? tilelen : haskey(given, "ZTILELEN") ? given["ZTILELEN"] : haskey(given, "FZTILELN") ? given["FZTILELN"] : max(1, min(nrows, 100_000_000 ÷ max(width, 1)))
+    len isa Integer && len >= 1 || throw(ArgumentError("The number of rows of a tile is 1 or more, but it is $len."))
+    kards = Card{<:Any}[]
+    for card in getfield(table, :cards)
+        key = card.key
+        if key == "NAXIS1"
+            push!(kards, Card(key, 16 * length(fields)))
+        elseif key == "NAXIS2"
+            push!(kards, Card(key, cld(nrows, len)))
+        elseif key == "PCOUNT"
+            push!(kards, Card(key, 0))
+        elseif (m = match(r"^TFORM(\d+)$", key); !isnothing(m))
+            push!(kards, Card(key, "1QB(0)"))
+        elseif key == "THEAP" || key == "CHECKSUM" || key == "DATASUM"
+        else
+            push!(kards, card)
+        end
+    end
+    push!(kards, Card("ZTABLE", true), Card("ZTILELEN", Int(len)), Card("ZNAXIS1", width), Card("ZNAXIS2", nrows), Card("ZPCOUNT", format.param))
+    haskey(mankeys, "THEAP") && push!(kards, Card("ZTHEAP", mankeys["THEAP"]))
+    for (j, card) in enumerate(Card("ZFORM$j", reskeys["TFORM$j"]) for j in 1:length(fields)) push!(kards, card) end
+    for j in 1:length(fields) push!(kards, Card("ZCTYP$j", algorithms[j])) end
+    kards
+end
+
+#  The bytes of an integer in the big-endian order
+bigendian(value::Integer, ::Type{T}) where T <: Integer = collect(reinterpret(UInt8, [hton(T(value))]))
+
+#  The bytes of the elements of `size` bytes of a column compressed by the algorithm
+function compressbytes(algorithm::AbstractString, bytes::AbstractVector{UInt8}, size::Integer)
+    if algorithm == "RICE_1"
+        values = frombytes(bytes, integertype(size))
+        encode(Rice{integertype(size)}(; npix = length(values)), values)
+    elseif algorithm == "GZIP_1"
+        encode(Gzip{UInt8}(), bytes)
+    elseif algorithm == "GZIP_2"
+        encode(Gzip{UInt8}(), shufflebytes(bytes, size))
+    else
+        Vector{UInt8}(bytes)
+    end
+end
+
+#  The data of the compressed table from the bytes of the table to compress (its rows and its heap) and the descriptor of the compressed table: the header cards (with the structure of the table of tiles) and
+#  its bytes, which are the descriptors of the table and its heap
+function compresstable(fields::ZTableField, cards::Cards, table::AbstractVector{UInt8})
+    width, nrows = fields.format.shape
+    ncols, tilelen = length(fields.fields), fields.tilelen
+    ntiles = cld(nrows, tilelen)
+    #  the column of a tile is the compressed bytes of its rows, or the arrays of its rows that are compressed each and their descriptors, which are compressed too
+    cells = Vector{Vector{UInt8}}(undef, ntiles * ncols)
+    arrays = Vector{Vector{Vector{UInt8}}}(undef, ntiles * ncols)
+    originals = Vector{Vector{UInt8}}(undef, ntiles * ncols)
+    #  the columns of the tiles are compressed on the threads
+    Threads.@threads for k in 1:ntiles * ncols
+        tile, j = divrem(k - 1, ncols) .+ 1
+        range = (tile - 1) * tilelen + 1:min(tile * tilelen, nrows)
+        field = fields.fields[j]
+        algorithm = fields.algorithms[j]
+        if isnothing(field.pntr)
+            raw = reduce(vcat, (table[(row - 1) * width + first(field.slice):(row - 1) * width + last(field.slice)] for row in range); init = UInt8[])
+            cells[k] = compressbytes(algorithm, raw, shufflesize(field))
+            arrays[k], originals[k] = Vector{UInt8}[], UInt8[]
+        else
+            original, packed = IOBuffer(), Vector{UInt8}[]
+            for row in range
+                descriptor = table[(row - 1) * width + first(field.slice):(row - 1) * width + last(field.slice)]
+                count, offset = integerat(descriptor, field.pntr, 0), integerat(descriptor, field.pntr, sizeof(field.pntr))
+                nbytes = count * elementbytes(field)
+                start = fields.format.heap + offset
+                count == 0 || start >= 0 && start + nbytes <= length(table) || throw(ArgumentError("An array of the column $j of the row $row is $nbytes bytes at the offset $offset of the heap, which are not in the table."))
+                array = count == 0 ? UInt8[] : table[start + 1:start + nbytes]
+                #  an array that is not smaller compressed is not compressed
+                compressed = count == 0 ? UInt8[] : compressbytes(algorithm, array, shufflesize(field))
+                length(compressed) < nbytes || (compressed = array)
+                write(original, descriptor)
+                push!(packed, compressed)
+            end
+            arrays[k], originals[k] = packed, take!(original)
+        end
+    end
+    #  the heap has the compressed arrays of all the tiles, and then the cells of the columns, since the descriptors of the arrays, which are in the cells, say where they are
+    heap = IOBuffer()
+    for k in 1:ntiles * ncols
+        isempty(originals[k]) && continue
+        descriptors = IOBuffer()
+        for array in arrays[k]
+            write(descriptors, bigendian(length(array), Int64), bigendian(position(heap), Int64))
+            write(heap, array)
+        end
+        originals[k] = vcat(originals[k], take!(descriptors))
+    end
+    Threads.@threads for k in 1:ntiles * ncols
+        isempty(originals[k]) || (cells[k] = encode(Gzip{UInt8}(), originals[k]))
+    end
+    rows = zeros(UInt8, 16 * ncols * ntiles)
+    longest = zeros(Int, ncols)
+    for k in 1:ntiles * ncols
+        j = (k - 1) % ncols + 1
+        rows[(k - 1) * 16 + 1:k * 16] = vcat(bigendian(length(cells[k]), Int64), bigendian(position(heap), Int64))
+        write(heap, cells[k])
+        longest[j] = max(longest[j], length(cells[k]))
+    end
+    heapbytes = take!(heap)
+    kards = Card{<:Any}[card for card in cards]
+    kards["NAXIS1"] = 16 * ncols
+    kards["NAXIS2"] = ntiles
+    kards["PCOUNT"] = length(heapbytes)
+    for j in 1:ncols kards["TFORM$j"] = "1QB($(longest[j]))" end
+    kards, vcat(rows, heapbytes)
+end
+
+#  An HDU that is made from a table is written as the compressed table of the tiles of its rows, as an HDU of the data that are read from a file and are not read is written as it is
+function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, kwds...)
+    data = getfield(hdu, :data)
+    if isnothing(lazysource(data)) && !ismissing(data)
+        cards = writewcs(ZTable, getfield(hdu, :cards), getfield(hdu, :wcs))
+        mankeys, reskeys = getreservedkeys(cards)
+        cards = verify!(ZTable, cards, mankeys, reskeys)
+        format = DataFormat(ZTable, missing, mankeys)
+        cards = verify!(ZTable, cards, format, mankeys)
+        fields = FieldFormat(ZTable, format, reskeys, data)
+        #  the table that is compressed is written as the table of the data, whose header says the structure of the compressed table
+        buffer = IOBuffer()
+        write(buffer, HDU(Bintable, data, originalcards(cards)); kwds...)
+        seekstart(buffer)
+        ucards, umankeys, ureskeys = read(buffer, Card)
+        uformat = DataFormat(Bintable, missing, umankeys)
+        ufields = FieldFormat(Bintable, uformat, ureskeys, missing)
+        length(ufields) == length(fields.table) || throw(ArgumentError("The table has $(length(ufields)) columns, but the header of the compressed table has $(length(fields.table))."))
+        table = read(buffer, uformat.shape[1] * uformat.shape[2] + uformat.param)
+        ufields = ZTableField(fields.table, ufields, DataFormat(UInt8, length(table), uformat.shape, uformat.param, 1, uformat.heap), fields.tilelen, fields.algorithms)
+        #  the keywords of the table that was compressed are those that the table that was written has
+        cards = Card{<:Any}[card for card in cards]
+        cards["ZNAXIS1"], cards["ZNAXIS2"], cards["ZPCOUNT"] = uformat.shape[1], uformat.shape[2], uformat.param
+        for j in 1:length(ufields.fields) cards["ZFORM$j"] = ureskeys["TFORM$j"] end
+        haskey(umankeys, "THEAP") ? (cards["ZTHEAP"] = umankeys["THEAP"]) : haskey(cards, "ZTHEAP") && popat!(cards, "ZTHEAP")
+        kards, bytes = compresstable(ufields, cards, table)
+        length(bytes) % BLOCKLEN == 0 || (bytes = vcat(bytes, zeros(UInt8, BLOCKLEN - length(bytes) % BLOCKLEN)))
+        checksum && (kards = setchecksum!(copy(kards), bytes))
+        write(io, kards)
+        write(io, bytes)
+        return
+    end
+    invoke(writehdu, Tuple{IO, HDU{<:AbstractHDU}}, io, hdu; checksum, kwds...)
 end
