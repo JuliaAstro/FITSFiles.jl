@@ -176,7 +176,7 @@ end
 
 #  The values of a tile as the floating-point numbers of its pixels: the quantized integers I of the tile of the row `row` of the table are F = (I - R + 0.5) ZSCALE + ZZERO for the
 #  random number R of the subtractive dither of the tile (Eq. 14 and Sect. 10.2.1), F = I ZSCALE + ZZERO without the dither (Eq. 12), the pixels of ZBLANK are NaN, and
-#  with the second dither the integer ZEROVALUE is the pixel of 0.0 (the standard says -2147483647, which cfitsio does not write, and is read as 0.0 too)
+#  (the multiplication and the addition are fused, as cfitsio has them, which matters if the zero is near the integers: those near the undefined pixels), with the second dither the integer ZEROVALUE is the pixel of 0.0 (the standard says -2147483647, which cfitsio does not write, and is read as 0.0 too)
 function dequantize(ints::AbstractVector{<:Integer}, type::Type, zscale::Real, zzero::Real, quantization::AbstractString, row::Integer, seed::Integer, blank::Union{Integer, Nothing})
     values = Vector{type}(undef, length(ints))
     dither = quantization != "NO_DITHER"
@@ -187,9 +187,9 @@ function dequantize(ints::AbstractVector{<:Integer}, type::Type, zscale::Real, z
         elseif quantization == "SUBTRACTIVE_DITHER_2" && integer in (ZEROVALUE, -2147483647)
             values[k] = 0
         elseif dither
-            values[k] = (Float64(integer) - randoms[k] + 0.5) * zscale + zzero
+            values[k] = fma(Float64(integer) - randoms[k] + 0.5, Float64(zscale), Float64(zzero))
         else
-            values[k] = Float64(integer) * zscale + zzero
+            values[k] = fma(Float64(integer), Float64(zscale), Float64(zzero))
         end
     end
     values
@@ -369,6 +369,8 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
         all(==(1), tile[3:end]) || throw(ArgumentError("The H-compress compression is of images of two dimensions, but the tile has the size $tile, whose axes after the second have more than one pixel."))
         !floating || quantized || throw(ArgumentError("The H-compress compression is of integers, but the floating-point values are not quantized."))
         sizeof(type) <= 4 || quantized || throw(ArgumentError("The H-compress compression is of integers of 32 bits or less, but the image has the type $type."))
+        #  (cfitsio does not allow it, and uses the first dither instead: the integer of a pixel of 0.0 would be changed by a lossy compression)
+        quantized && dither == 2 && throw(ArgumentError("The H-compress compression does not keep the pixels of 0.0 of the second dither, which cfitsio does not allow either: use dither = 1, or 0."))
     end
     if floating && !quantized && !(compression isa Gzip)
         throw(ArgumentError("The floating-point values that are not quantized (quantize = nothing) are compressed without loss by GZIP, not by $zcmptype."))
@@ -466,9 +468,9 @@ end
 #  I = NINT((F - ZZERO) / ZSCALE + R - 0.5) for the random number R of the subtractive dither, and NINT((F - ZZERO) / ZSCALE) without the dither, a NaN is `NULLVALUE`, and a 0.0 of the second
 #  dither is `ZEROVALUE`. The scale is the least of the noises of the tile (`floatnoise`) over the quantization level `quantize`. The zero is the least value, which is moved to a multiple of the scale,
 #  if the integers are positive (they are all above `NULLVALUE`, if the tile has a NaN or the dither is the second), or the middle of the range if it is too wide. The rows of the tile have `nx`
-#  pixels. With `centered` (H-compress, whose transform has 32-bit coefficients) the zero is the middle of the range in these cases too, so that the integers are small. The result is nothing if the values cannot be quantized (a tile of one pixel, an infinite value, or a noise that is 0, or a range of more than 2^32 of the scale), which are compressed
+#  pixels. The result is nothing if the values cannot be quantized (a tile of one pixel, an infinite value, or a noise that is 0, or a range of more than 2^32 of the scale), which are compressed
 #  without loss.
-function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, dither::Integer, row::Integer, seed::Integer; centered::Bool = false) where T <: AbstractFloat
+function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, dither::Integer, row::Integer, seed::Integer) where T <: AbstractFloat
     npix = length(values)
     npix <= 1 && return nothing
     any(isinf, values) && return nothing
@@ -486,9 +488,7 @@ function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, di
     delta = stdev / Float64(Float32(quantize))
     delta == 0 && return nothing
     (maxval - minval) / delta > 2 * 2147483647.0 - RESERVEDVALUES && return nothing
-    if centered && (ngood != npix || dither == 2)
-        zero_ = Float64(minval + maxval) / 2
-    elseif ngood != npix || dither == 2
+    if ngood != npix || dither == 2
         zero_ = fma(-delta, Float64(NULLVALUE + RESERVEDVALUES), Float64(minval))
     elseif (maxval - minval) / delta < 2147483647.0 - RESERVEDVALUES
         zero_ = trunc(Int64, Float64(minval) / delta + 0.5) * delta
@@ -568,7 +568,7 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards)
         gzipped[row] = UInt8[]
         masks[row] = fields.maskcompression == "PLIO_1" ? Int16[] : UInt8[]
         if quantized
-            quantization = quantizetile(values, length(ranges[1]), quantize, dither, row, fields.dither; centered = fields.algorithm == "HCOMPRESS_1")
+            quantization = quantizetile(values, length(ranges[1]), quantize, dither, row, fields.dither)
             if isnothing(quantization)
                 #  (as cfitsio has them: gzip of level 1, and a scale and a zero of 0)
                 gzipped[row] = encode(Gzip{type}(; level = 1), values)

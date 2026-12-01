@@ -241,6 +241,14 @@ end
             end
         end
         #  the images of other types of integers
+        #  the integers of 32 bits are transformed with 64 bits, so those near the limits are not changed, and a lossy compression has the error of the divisor
+        for (n1, n2) in ((8, 8), (17, 13), (3, 4), (1, 5), (40, 40))
+            extreme = reshape(Int32.(draw(n1 * n2, -2^31 + 1, 2^31 - 1)), n1, n2)
+            @test decode(HCompress(), encode(HCompress(), extreme)) == extreme
+            lossy = decode(HCompress(), encode(HCompress(; divisor = 1000), extreme))
+            @test size(lossy) == size(extreme) && maximum(abs.(Int64.(lossy) .- Int64.(extreme))) <= 2000
+        end
+        @test decode(HCompress(), encode(HCompress(), Int32[typemax(Int32) typemin(Int32) + 1; typemin(Int32) + 1 typemax(Int32)])) == Int32[typemax(Int32) typemin(Int32) + 1; typemin(Int32) + 1 typemax(Int32)]
         @test decode(HCompress(), encode(HCompress(), UInt8[1 2 3; 4 5 250])) == Int32[1 2 3; 4 5 250]
         @test decode(HCompress(), encode(HCompress(), Int16[-5 2; 3 -32768])) == Int32[-5 2; 3 -32768]
         #  the scale divides the coefficients: the lossy image has the values to within the scale, and the smoothing, which has an effect on a lossy image only, changes it
@@ -333,17 +341,17 @@ end
         #  the number of reductions of the transform is the log2 of the larger side, rounded up
         @test [FITSFiles.hlog2(n) for n in (1, 2, 3, 4, 5, 8, 9, 100, 1024)] == [0, 1, 2, 2, 3, 3, 4, 7, 10]
         #  the coefficients are divided by the scale, rounded away from zero by half of it
-        input = Int32[-7, -4, -3, -1, 0, 1, 3, 4, 7]
+        input = Int64[-7, -4, -3, -1, 0, 1, 3, 4, 7]
         digitized = FITSFiles.digitize!(copy(input), 4)
-        @test digitized == Int32[-2, -1, -1, 0, 0, 0, 1, 1, 2]
+        @test digitized == Int64[-2, -1, -1, 0, 0, 0, 1, 1, 2]
         @test FITSFiles.digitize!(copy(input), 1) == input
         #  the shuffling of the elements is undone
         for n in 1:9
-            v = Int32.(1:n)
+            v = Int64.(1:n)
             shuffled = copy(v)
-            FITSFiles.shuffle!(shuffled, 0, n, 1, zeros(Int32, 5))
+            FITSFiles.shuffle!(shuffled, 0, n, 1, zeros(Int64, 5))
             @test sort(shuffled) == v
-            FITSFiles.unshuffle!(shuffled, 0, n, 1, zeros(Int32, 5))
+            FITSFiles.unshuffle!(shuffled, 0, n, 1, zeros(Int64, 5))
             @test shuffled == v
         end
     end

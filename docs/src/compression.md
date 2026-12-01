@@ -58,9 +58,8 @@ header with the keywords of the image (`ZBITPIX`, `ZNAXISn`, `ZTILEn`) and of th
 image, which is decompressed when the data are read, and is the array of the type of `ZBITPIX` (its `BSCALE`, `BZERO`, and `BLANK` are those of an image, so a `BLANK` pixel is `missing`).
 `size(hdu)` is the size of the image, which is that of `ZNAXISn`, without reading the data. The tiles are the rows of the table in the order of the axes of the image, the first fastest, and a tile
 at an edge of the image is smaller. The values of a floating-point image that was quantized (Sect. 10.2) are the integers of its tiles, with `ZSCALE` and `ZZERO` of each tile, and the subtractive
-dither of `ZQUANTIZ` is subtracted from them. The files that cfitsio wrote are read: the values of the integer algorithms are exactly those of cfitsio, and those of the floating-point images are
-the same, except that a floating-point multiplication and addition of cfitsio may be one unit in the last place from that of Julia, which is for `Float64` and the second dither. The standard
-says the second dither marks a pixel of 0.0 by the integer -2147483647, and cfitsio by -2147483646, which is the integer that is written, and either is read. A file that is read is written as it was.
+dither of `ZQUANTIZ` is subtracted from them. The files that cfitsio wrote are read: the values are exactly those of cfitsio, for the integer algorithms and for the floating-point images (the multiplication and the addition of the dequantization are fused, as cfitsio has them, which matters
+for the tiles whose zero is far from their values). The standard says the second dither marks a pixel of 0.0 by the integer -2147483647, and cfitsio by -2147483646, which is the integer that is written, and either is read. A file that is read is written as it was.
 
 The undefined pixels of a lossy compression (H-compress with a scale) are not kept by it, so Sect. 10.2.2 of the standard has them in a mask. When a tile has a mask, which is the compressed bytes of its
 `NULL_PIXEL_MASK` row (empty for a tile that has no undefined pixel), its pixels are `missing` for an integer image (they are `BLANK`, which the image must have) and `NaN` for a floating-point one, whatever
@@ -119,9 +118,10 @@ The keywords of the HDU that is made are:
   a noise of 0, or a range of more than 2^32 of the scale) is compressed without loss by gzip of level 1, as cfitsio does, in the column `GZIP_COMPRESSED_DATA`, with a `ZSCALE` and a `ZZERO` of 0.
   The integers, the scales, and the zeros of the tiles are exactly those of cfitsio, for 1440 images of `Float32` and `Float64` of 10 tile shapes, 8 kinds of values (with `NaN`, zeros, and a wide range),
   3 quantization levels, and 3 dithers, but for one thing: cfitsio fuses a multiplication and an addition in the 5th order noise and in the zero of the undefined pixels (on the processors of Apple and
-  of ARM that were tested, as the compilers do), and so does Julia here (`fma`), where the cfitsio of a processor that does not may differ in the last bits of `ZSCALE` and `ZZERO`. For `HCompress`, whose
-  transform has 32-bit integers, the zero of a tile that has a `NaN` or the second dither is the middle of its range, so that the integers are small.
-- `dither = 1`: the dither of the quantization, 0 for none, 1 for the first subtractive dither (`SUBTRACTIVE_DITHER_1`), and 2 for the second, which keeps the pixels of 0.0.
+  of ARM that were tested, as the compilers do), and so does Julia here (`fma`), where the cfitsio of a processor that does not may differ in the last bits of `ZSCALE` and `ZZERO`. The same holds for `HCompress`, whose
+  transform has 64-bit integers as that of cfitsio for 32-bit integers has, so the integers near those of the undefined pixels, and those near the limits of 32 bits, are not changed by the transform of a lossless
+  compression (the files are those of cfitsio, tile by tile, for the integers of 32 bits of large values, and for quantized values with undefined pixels).
+- `dither = 1`: the dither of the quantization, 0 for none, 1 for the first subtractive dither (`SUBTRACTIVE_DITHER_1`), and 2 for the second, which keeps the pixels of 0.0 (not for `HCompress`, which a lossy compression would change, and which cfitsio does not allow either).
 - `seed = 1`: the seed of the dither, from 1 to 10000, which is `ZDITHER0`.
 - `mask = "PLIO_1"`: the algorithm of the masks of the undefined pixels (`missing` or `NaN`) of a lossy `HCompress` (a `scale` or a `divisor` that is not 0), `"PLIO_1"` or `"GZIP_1"`, which is `ZMASKCMP`; `nothing` writes no masks,
   and then the compression changes the undefined pixels. A tile that has no undefined pixels has an empty mask, and an image that has none has no column `NULL_PIXEL_MASK` and no `ZMASKCMP`. The pixels of a mask
