@@ -651,8 +651,9 @@ end
 #  format or the number of the fields of the data is set to it, with a warning (as it is for a table, see `correctfieldcards!`), but a P or a Q that
 #  the card gives is the type of the array descriptor of the field, whose arrays may have the same length. The keyword `variable` gives the type of the
 #  array descriptor, `'P'` (32-bit) or `'Q'` (64-bit), of the fields that it names, which are the names of the data, or their numbers, in a named tuple
-#  or a dictionary, and has priority over the TFORMn card, which has priority over the lengths of the arrays (Sect. 7.3.5).
-function keywordcards!(::Type{Bintable}, cards::Cards, data; variable = nothing, kwds...)
+#  or a dictionary, and has priority over the TFORMn card, which has priority over the lengths of the arrays (Sect. 7.3.5). The keyword `heapoffset` is the offset of the heap, THEAP, which
+#  leaves a gap of zeros after the table if it is more than the bytes of the table.
+function keywordcards!(::Type{Bintable}, cards::Cards, data; variable = nothing, heapoffset = nothing, kwds...)
     data isa AbstractArray && isempty(data) && return cards
     columns = columnsof(data)
     names = datanames(data)
@@ -688,11 +689,16 @@ function keywordcards!(::Type{Bintable}, cards::Cards, data; variable = nothing,
         popat!(cards, key)
         push!(cards, Card(key, new))
     end
+    #  The keyword `heapoffset` is the offset of the heap from the start of the table, which is THEAP and has priority over the card (Sect. 7.3.5)
+    if !isnothing(heapoffset)
+        heapoffset isa Integer && heapoffset >= 0 || throw(ArgumentError("The keyword heapoffset is the offset of the heap in bytes, which is an integer of 0 or more, but it is $(repr(heapoffset))."))
+        putcard!(cards, "THEAP", Int(heapoffset))
+    end
     cards
 end
 
 #  The data format of data of `nrows` rows: the bytes of a row and the rows, which are followed by the heap of the variable-length
-#  arrays, whose bytes are PCOUNT, so that the heap begins after the table
+#  arrays, whose bytes are PCOUNT, so that the heap begins after the table, or after the gap that the keyword THEAP leaves
 function heapformat(data, nrows::Integer, keys::AbstractDict = Dict{String, Any}())
     cells = columnsof(data)
     length(cells) > MAXBINTABLEFIELDS && throw(ArgumentError("The data have $(length(cells)) fields, but a binary table has at most " *
@@ -700,7 +706,9 @@ function heapformat(data, nrows::Integer, keys::AbstractDict = Dict{String, Any}
     columns = [columndescriptor(values, forcedpointer(keys, j)) for (j, values) in enumerate(cells)]
     shape = (sum(column[3] for column in columns; init = 0), nrows)
     param = sum(column[6] for column in columns; init = 0)
-    DataFormat(BITS2TYPE[8], prod(shape) + param, shape, param, 1, prod(shape))
+    #  A THEAP that is past the table leaves a gap before the heap, whose bytes are in PCOUNT too (Sect. 7.3.5), if there is a heap
+    gap = param > 0 ? max(get(keys, "THEAP", 0) - prod(shape), 0) : 0
+    DataFormat(BITS2TYPE[8], prod(shape) + gap + param, shape, gap + param, 1, prod(shape) + gap)
 end
 
 sizeofbitvector(v::BitVector)::Integer = sizeofbitvector(length(v))
