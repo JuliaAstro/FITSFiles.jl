@@ -82,7 +82,9 @@
         nulls = wavy3(30, 20); nulls[3, 3] = NaN32; nulls[10, 7] = NaN32; nulls[1, 20] = NaN32; nulls[:, 16] .= NaN32
         wide = wavy3(30, 20); wide[5, 3] = 8f8; wide[7, 12] = 3f13
         rawtable(path) = open(io -> (read(io, FITSFiles.HDU); read(io, FITSFiles.HDU; type = FITSFiles.Bintable)), path).data
-        columns(table) = (table.COMPRESSED_DATA, hasproperty(table, :GZIP_COMPRESSED_DATA) ? table.GZIP_COMPRESSED_DATA : nothing, table.ZSCALE, table.ZZERO)
+        #  (the byte of a gzip stream that says the operating system of its maker is that of zlib, 3 on Linux and 19 on macOS, so it is not compared)
+        noos(tile) = length(tile) > 10 ? vcat(tile[1:9], 0x00, tile[11:end]) : tile
+        columns(table) = (table.COMPRESSED_DATA, hasproperty(table, :GZIP_COMPRESSED_DATA) ? noos.(table.GZIP_COMPRESSED_DATA) : nothing, table.ZSCALE, table.ZZERO)
         for (name, image, tile, quantize, dither) in (("rice_float32_dither1", wavy3(30, 20), (30, 5), 4, 1), ("rice_float32_nodither", wavy3(30, 20), (30, 5), 4, 0),
                 ("rice_float32_dither2", map(x -> x > 205 ? 0.0f0 : x, wavy3(30, 20)), (30, 5), 4, 2), ("rice_float64_dither1", Float64.(wavy3(16, 12)), (16, 4), 8, 1),
                 ("rice_float32_null", nulls, (30, 5), 4, 1), ("rice_float32_null_nodither", nulls, (30, 5), 2, 0),
