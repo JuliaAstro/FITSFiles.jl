@@ -63,6 +63,8 @@ cases = [
     "gzip1_float32" => (noise(14, 9), (comptype = GZIP_1, tile = (14, 3))),
     "gzip2_float64" => (Float64.(noise(13, 7)), (comptype = GZIP_2,)),
     "plio_int16" => (Int16[(i + 2j) % 7 == 0 ? 5 : (i > 12 ? 2 : 0) for i in 1:24, j in 1:10], (comptype = PLIO_1, tile = (24, 2))),
+    #  (the unsigned 16-bit integers that are all of the range, which cfitsio shifts by 32768 for PLIO)
+    "plio_uint16" => (UInt16[mod((i * 7919 + j * 104729) * (i + j), 65536) * (mod(i + 2j, 3) == 0) for i in 1:40, j in 1:12], (comptype = PLIO_1, tile = (40, 3))),
     "hcompress_int32" => (smooth(Int32, 32, 24), (comptype = HCOMPRESS_1, tile = (32, 24), scale = 0.0f0)),
     "hcompress_int16_lossy" => (smooth(Int16, 32, 32), (comptype = HCOMPRESS_1, tile = (16, 16), scale = 2.0f0)),
     "hcompress_odd_lossy" => (smooth(Int32, 33, 21), (comptype = HCOMPRESS_1, tile = (11, 7), scale = 3.0f0)),
@@ -107,6 +109,12 @@ push!(cases, "hcompress_int32_big_lossy" => (big(2^31 - 5000), (comptype = HCOMP
 let img = noise(30, 20); img[3, 3] = NaN32; img[10, 7] = NaN32; img[1, 20] = NaN32; img[:, 16] .= NaN32
     push!(cases, "hcompress_float32_null" => (img, (comptype = HCOMPRESS_1, tile = (30, 10), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_1, scale = 0.0f0)))
     push!(cases, "hcompress_float64_null_nodither" => (Float64.(img), (comptype = HCOMPRESS_1, tile = (30, 10), quantize = 8.0f0, method = NO_DITHER, scale = 0.0f0)))
+end
+#  A negative quantization level is an absolute scale: the step of the quantized values is its absolute value, whatever the noise. The images have a tile of undefined pixels, a tile with some, and a tile
+#  whose range is too wide for the step, which is not quantized
+let img = noise(30, 20); img[:, 1:5] .= NaN32; img[3, 8] = NaN32; img[7, 12] = 3f9
+    push!(cases, "rice_float32_absolute" => (img, (comptype = RICE_1, tile = (30, 5), quantize = -0.25f0, method = SUBTRACTIVE_DITHER_1)))
+    push!(cases, "hcompress_float64_absolute" => (Float64.(img), (comptype = HCOMPRESS_1, tile = (30, 5), quantize = -0.01f0, method = NO_DITHER, scale = 0.0f0)))
 end
 for (name, (image, options)) in cases
     path = joinpath(dir, name * ".fits")

@@ -146,6 +146,10 @@ function tilecompression(fields::ZImageField, npix::Integer, type::Type)
     end
 end
 
+#  The shift of the integers of a PLIO tile: PLIO has no negative integers, so cfitsio adds 32768 to the stored integers of the unsigned 16-bit images (BZERO = 32768) before it compresses them, and the
+#  reader subtracts it (the standard does not say it). It is 0 for other images and algorithms
+pliooffset(fields::ZImageField) = fields.algorithm == "PLIO_1" && fields.image.type == Int16 && fields.image.zero == 32768 ? 32768 : 0
+
 #  The column of the table of a name, whose case is not significant (Sect. 10.1.3), or nothing
 function tilecolumn(table::NamedTuple, name::AbstractString)
     for key in keys(table)
@@ -212,6 +216,8 @@ function tilepixels(fields::ZImageField, table::NamedTuple, row::Integer, extent
             blank = tilecolumn(table, "ZBLANK")
             return dequantize(values, type, zscale[row], zzero[row], fields.quantization, row, fields.dither, isnothing(blank) ? fields.blank : blank[row])
         end
+        offset = pliooffset(fields)
+        iszero(offset) || (values = values .- offset)
         return type <: Integer ? values .% type : type.(values)
     end
     gzipped = tilecolumn(table, "GZIP_COMPRESSED_DATA")
@@ -330,8 +336,8 @@ function tilecolumns(compressed, rows::Integer, quantized::Bool)
 end
 
 #  The cards of the HDU that is made from an image: the cards that are given, except the keywords that the image and its compression give, and the structure of the table of the tiles, then those of the
-#  image and the compression (`compression` is the type of compression of the tiles, `tile` their size, `quantize` the quantization of floating-point values in units of their noise, which is not
-#  done if nothing, `dither` is the dither of the quantization, 0 for none, 1 and 2 for the subtractive dithers, and `seed` is the seed of the dither, which is the keyword ZDITHER0, and `mask`
+#  image and the compression (`compression` is the type of compression of the tiles, `tile` their size, `quantize` the quantization of floating-point values in units of their noise, or a negative scale (the absolute value is the step), which is not
+#  done if nothing or 0, `dither` is the dither of the quantization, 0 for none, 1 and 2 for the subtractive dithers, and `seed` is the seed of the dither, which is the keyword ZDITHER0, and `mask`
 #  is the algorithm of the masks of the undefined pixels of a lossy compression (H-compress with a scale), which is ZMASKCMP, or nothing for no masks)
 function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compression::CompressionType = Rice{Int32}(; blocksize = 32, npix = 1), tile = nothing,
     quantize::Union{Real, Nothing} = 4, dither::Integer = 1, seed::Integer = 1, mask::Union{AbstractString, Nothing} = "PLIO_1", kwds...)
@@ -349,8 +355,10 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     all(>=(1), tile) || throw(ArgumentError("The tile has axes of 1 or more pixels, but its size is $tile."))
     tile = min.(tile, max.(shape, 1))
     floating = type <: AbstractFloat
+    isnothing(quantize) || isfinite(quantize) || throw(ArgumentError("The quantization is a number of the units of the noise, a negative number of the units of the values, or 0 or nothing for none, but it is $quantize."))
+    #  A level of 0 is no quantization, as `fits_set_quantize_level` of cfitsio has it
+    quantize = isnothing(quantize) || iszero(Float32(quantize)) ? nothing : quantize
     quantized = floating && !isnothing(quantize)
-    isnothing(quantize) || quantize > 0 || throw(ArgumentError("The quantization is a positive number of the units of the noise, or nothing, but it is $quantize."))
     dither in 0:2 || throw(ArgumentError("The dither is 0 for none, 1 for the first subtractive dither, or 2 for the second, but it is $dither (Sect. 10.2.1)."))
     seed in 1:ZRANDOMLENGTH || throw(ArgumentError("The seed of the dither is from 1 to $ZRANDOMLENGTH, but it is $seed (Sect. 10.2.1)."))
     zcmptype, parameters = compressionkeys(compression)
@@ -464,9 +472,18 @@ function floatnoise(values::AbstractVector{T}, nx::Integer) where T <: AbstractF
     1.0483579 * rowsmedian!(diffs2), 0.6052697 * rowsmedian!(diffs3), 0.1772048 * rowsmedian!(diffs5)
 end
 
+#  The scale of the quantization of a tile of values (`defined` if some are not NaN) for a level: the absolute value of a negative level, or the least noise of the tile over a positive level, as cfitsio has it
+#  (the 3rd order noise, unless the 2nd or the 5th order one is smaller and not 0, and 1 if no value is defined)
+function quantizescale(values::AbstractVector{<:AbstractFloat}, nx::Integer, level::Real, defined::Bool)
+    level < 0 && return -level
+    defined || return 1 / level
+    noise2, noise3, noise5 = floatnoise(values, nx)
+    minimum(noise -> iszero(noise) ? noise3 : noise, (noise2, noise3, noise5)) / level
+end
+
 #  The quantization of a tile of floating-point values, as `fits_quantize_float` and `fits_quantize_double` of cfitsio make it, which is its integers, the scale and the zero of its values (Eq. 14):
 #  I = NINT((F - ZZERO) / ZSCALE + R - 0.5) for the random number R of the subtractive dither, and NINT((F - ZZERO) / ZSCALE) without the dither, a NaN is `NULLVALUE`, and a 0.0 of the second
-#  dither is `ZEROVALUE`. The scale is the least of the noises of the tile (`floatnoise`) over the quantization level `quantize`. The zero is the least value, which is moved to a multiple of the scale,
+#  dither is `ZEROVALUE`. The scale is the least of the noises of the tile (`floatnoise`) over the quantization level `quantize`, or the level itself if it is negative (an absolute scale). The zero is the least value, which is moved to a multiple of the scale,
 #  if the integers are positive (they are all above `NULLVALUE`, if the tile has a NaN or the dither is the second), or the middle of the range if it is too wide. The rows of the tile have `nx`
 #  pixels. The result is nothing if the values cannot be quantized (a tile of one pixel, an infinite value, or a noise that is 0, or a range of more than 2^32 of the scale), which are compressed
 #  without loss.
@@ -474,21 +491,14 @@ function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, di
     npix = length(values)
     npix <= 1 && return nothing
     any(isinf, values) && return nothing
-    good = [value for value in values if !isnan(value)]
-    ngood = length(good)
-    if ngood == 0
-        minval, maxval, stdev = zero(T), one(T), 1.0
-    else
-        minval, maxval = extrema(good)
-        noise2, noise3, noise5 = floatnoise(values, nx)
-        stdev = noise3
-        noise2 != 0 && noise2 < stdev && (stdev = noise2)
-        noise5 != 0 && noise5 < stdev && (stdev = noise5)
-    end
-    delta = stdev / Float64(Float32(quantize))
+    good = filter(!isnan, values)
+    level = Float64(Float32(quantize))
+    #  (the range of a tile of NaN only is, for cfitsio, that of a noise of 1, or the least above the greatest if the scale is absolute)
+    minval, maxval = isempty(good) ? (level < 0 ? (floatmax(T), -floatmax(T)) : (zero(T), one(T))) : extrema(good)
+    delta = quantizescale(values, nx, level, !isempty(good))
     delta == 0 && return nothing
     (maxval - minval) / delta > 2 * 2147483647.0 - RESERVEDVALUES && return nothing
-    if ngood != npix || dither == 2
+    if length(good) != npix || dither == 2
         zero_ = fma(-delta, Float64(NULLVALUE + RESERVEDVALUES), Float64(minval))
     elseif (maxval - minval) / delta < 2147483647.0 - RESERVEDVALUES
         zero_ = trunc(Int64, Float64(minval) / delta + 0.5) * delta
@@ -552,6 +562,7 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards)
     ntiles = ntuple(d -> cld(shape[d], tile[d]), N)
     rows = prod(ntiles)
     plio = fields.algorithm == "PLIO_1"
+    offset = pliooffset(fields)
     compressed = Vector{plio ? Vector{Int16} : Vector{UInt8}}(undef, rows)
     gzipped = Vector{Vector{UInt8}}(undef, rows)
     zscale, zzero = zeros(rows), zeros(rows)
@@ -564,6 +575,7 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards)
         index = indices[row]
         ranges = ntuple(d -> (index[d] - 1) * tile[d] + 1:min(index[d] * tile[d], shape[d]), N)
         values = vec(view(image, ranges...))   # (the tile is a view of the image: the encoders do not copy it)
+        iszero(offset) || (values = Int32.(values) .+ Int32(offset))   # (the unsigned 16-bit integers of PLIO are shifted, and the tile is a copy)
         compressed[row] = plio ? Int16[] : UInt8[]
         gzipped[row] = UInt8[]
         masks[row] = fields.maskcompression == "PLIO_1" ? Int16[] : UInt8[]

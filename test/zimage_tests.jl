@@ -21,7 +21,7 @@
     end
 
     @testset "lossless integers" begin
-        for name in ("rice_int16", "rice_uint8", "rice_int32_3d", "gzip1_int32", "gzip2_int16", "plio_int16", "rice_int16_blank")
+        for name in ("rice_int16", "rice_uint8", "rice_int32_3d", "gzip1_int32", "gzip2_int16", "plio_int16", "plio_uint16", "rice_int16_blank")
             hdu = compressed(name)
             @test hdu isa FITSFiles.HDU{FITSFiles.ZImage}
             want = expected(name)
@@ -67,6 +67,16 @@
         @test FITSFiles.floatnoise(Float32[5], 1) == (0, 0, 0) && FITSFiles.floatnoise(Float32[1, 3, NaN], 3) == (0, 0, 0)
         @test isnothing(FITSFiles.quantizetile(Float32[5], 1, 4, 1, 1, 1)) && isnothing(FITSFiles.quantizetile(fill(2.5f0, 20), 5, 4, 1, 1, 1))
         @test isnothing(FITSFiles.quantizetile(Float32[1, 2, Inf, 4, 5, 6, 7, 8, 9, 10], 10, 4, 1, 1, 1))
+        #  a negative level is the scale itself, whatever the noise: the zero is the least value moved to a multiple of it, a range of more than 2^32 scales is not quantized, and a tile of NaN only has
+        #  the range that cfitsio gives it (the greatest value is the least, which has the integers of the undefined pixels)
+        for (values, nx) in ((wavy(40, 30), 40), (plateau(12, 4), 12), (fill(2.5f0, 20), 5), (Float32[1, 2, 3], 3))
+            ints, scale, zero = FITSFiles.quantizetile(vec(values), nx, -0.25, 0, 1, 1)
+            @test scale == 0.25 && zero == trunc(Int, Float64(minimum(values)) / 0.25 + 0.5) * 0.25
+            @test maximum(abs, ints .* scale .+ zero .- vec(values)) <= 0.125
+        end
+        @test isnothing(FITSFiles.quantizetile(Float32[1, 2, 3, 4e9], 4, -0.25, 0, 1, 1)) && isnothing(FITSFiles.quantizetile(Float32[5], 1, -0.25, 0, 1, 1))
+        ints, scale, zero = FITSFiles.quantizetile(fill(NaN32, 12), 4, -0.5, 1, 1, 1)
+        @test all(==(FITSFiles.NULLVALUE), ints) && scale == 0.5 && zero == fma(-0.5, Float64(FITSFiles.NULLVALUE + 10), Float64(floatmax(Float32)))
         #  a tile of NaN only has the scale of a noise of 1, and the zero that puts its range above the integer of the undefined pixels
         ints, scale, zero = FITSFiles.quantizetile(fill(NaN32, 12), 4, 4, 1, 1, 1)
         @test all(==(FITSFiles.NULLVALUE), ints) && scale == 0.25 && zero == fma(-0.25, Float64(FITSFiles.NULLVALUE + 10), 0.0)
@@ -75,6 +85,7 @@
         big(A) = Int32[round(Int, A * sin(i / 5) * cos(j / 4) + 40sin(7i + 5j + 3i * j)) for i in 1:48, j in 1:32]
         nulls = wavy3(30, 20); nulls[3, 3] = NaN32; nulls[10, 7] = NaN32; nulls[1, 20] = NaN32; nulls[:, 16] .= NaN32
         wide = wavy3(30, 20); wide[5, 3] = 8f8; wide[7, 12] = 3f13
+        absolute = wavy3(30, 20); absolute[:, 1:5] .= NaN32; absolute[3, 8] = NaN32; absolute[7, 12] = 3f9
         rawtable(path) = open(io -> (read(io, FITSFiles.HDU); read(io, FITSFiles.HDU; type = FITSFiles.Bintable)), path).data
         #  (the byte of a gzip stream that says the operating system of its maker is that of zlib, 3 on Linux and 19 on macOS, so it is not compared)
         noos(tile) = length(tile) > 10 ? vcat(tile[1:9], 0x00, tile[11:end]) : tile
@@ -85,7 +96,9 @@
                 ("rice_float32_null", nulls, (30, 5), 4, 1), ("rice_float32_null_nodither", nulls, (30, 5), 2, 0),
                 ("rice_float32_null_dither2", map(x -> x > 205 ? 0.0f0 : x, nulls), (15, 5), 4, 2), ("rice_float64_null", Float64.(nulls), (10, 4), 8, 1),
                 ("rice_float32_3d", wavy3(12, 10, 6), (12, 5, 2), 4, 1), ("rice_float32_short_rows", wavy3(20, 12), (4, 3), 4, 1),
-                ("rice_float32_tiny_tiles", wavy3(20, 12), (3, 2), 4, 1), ("rice_float32_range", wide, (30, 5), 4, 0))
+                ("rice_float32_tiny_tiles", wavy3(20, 12), (3, 2), 4, 1), ("rice_float32_range", wide, (30, 5), 4, 0),
+                #  (a negative level is the absolute scale: the tiles are undefined, have undefined pixels, or have a range that is too wide for the step, which is not quantized)
+                ("rice_float32_absolute", absolute, (30, 5), -0.25, 1))
             reference = compressed(name)
             path = joinpath(mktempdir(), "q.fits")
             open(path, "w") do io
@@ -99,6 +112,7 @@
         #  the H-compress of quantized values, whose integers are near those of the undefined pixels (the transform of cfitsio has 64 bits), and of the integers near the limits of 32 bits
         for (name, image, tile, compression, options) in (("hcompress_float32_null", nulls, (30, 10), FITSFiles.HCompress(), (; quantize = 4, dither = 1)),
                 ("hcompress_float64_null_nodither", Float64.(nulls), (30, 10), FITSFiles.HCompress(), (; quantize = 8, dither = 0)),
+                ("hcompress_float64_absolute", Float64.(absolute), (30, 5), FITSFiles.HCompress(), (; quantize = -0.01, dither = 0)),
                 ("hcompress_int32_big", big(2^31 - 5000), (48, 32), FITSFiles.HCompress(), (;)), ("hcompress_int32_big_lossy", big(2^31 - 5000), (24, 16), FITSFiles.HCompress(; divisor = 1000), (;)))
             reference = compressed(name)
             path = joinpath(mktempdir(), "q.fits")
@@ -182,12 +196,30 @@
 
         @testset "PLIO values of up to 2^24" begin
             #  the values that are more than 4095 and 32767, which cfitsio reads as they are written
-            for T in (Int16, Int32, UInt8, Int64), n in (7, 50)
-                top = T == Int16 ? 32767 : T == UInt8 ? 255 : 2^24
+            #  (the unsigned 16-bit integers are stored with an offset of 32768, which cfitsio makes positive for PLIO)
+            for T in (Int16, Int32, UInt8, Int64, UInt16), n in (7, 50)
+                top = T == Int16 ? 32767 : T == UInt8 ? 255 : T == UInt16 ? 65535 : 2^24
                 image = T.(mod.([(i * 7919 + j * 104729) * (i + j) for i in 1:n, j in 1:n], top + 1) .* (mod.([i + 2j for i in 1:n, j in 1:n], 3) .== 0))
                 hdu = roundtrip(image; compression = PLIO(; npix = 1), tile = (n, 3))
                 @test hdu.data == image && eltype(hdu.data) == T
             end
+        end
+
+        @testset "PLIO of unsigned 16-bit integers is that of cfitsio" begin
+            image = expected("plio_uint16")
+            @test eltype(image) == UInt16 && maximum(image) > 32767
+            path = joinpath(mktempdir(), "p.fits")
+            open(path, "w") do io
+                write(io, FITSFiles.HDU(Int16[], missing))
+                write(io, FITSFiles.HDU(FITSFiles.ZImage, image; compression = PLIO(; npix = 1), tile = (40, 3)))
+            end
+            raw(file) = open(io -> (read(io, FITSFiles.HDU); read(io, FITSFiles.HDU; type = FITSFiles.Bintable)), file).data.COMPRESSED_DATA
+            @test raw(path) == raw(joinpath(dir, "plio_uint16.fits"))
+            @test fits(path)[2].data == image
+            #  the undefined pixels are kept (cfitsio does not see them: it compares BLANK with the raised integers)
+            holes = convert(Matrix{Union{Missing, UInt16}}, max.(image, UInt16(1))); holes[3, 2] = missing; holes[40, 12] = missing
+            got = roundtrip(holes, Card{<:Any}[Card("BLANK", -32768)]; compression = PLIO(; npix = 1), tile = (40, 3)).data
+            @test isequal(got, holes) && count(ismissing, got) == 2
         end
 
         @testset "the keywords of the structure of the image are kept (Sect. 10.1.1)" begin
@@ -287,6 +319,14 @@
             got = roundtrip(image; tile = (30, 1)).data
             @test got[:, 7] == image[:, 7] && isinf(got[2, 2]) && got[:, 2] == image[:, 2]
             @test roundtrip(noise(Float64, 30, 12); compression = Gzip{Float64}(), quantize = nothing).data == noise(Float64, 30, 12)
+            #  a level of 0 is no quantization, as in cfitsio, and a negative level is a step of its absolute value
+            @test roundtrip(noise(Float64, 30, 12); compression = Gzip{Float64}(), quantize = 0).data == noise(Float64, 30, 12)
+            @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); compression = Rice{Int32}(; npix = 1), quantize = 0)
+            for (compression, tolerance) in ((Rice{Int32}(; npix = 1), 0.05), (FITSFiles.HCompress(), 0.05))
+                hdu = roundtrip(noise(Float64, 30, 12); compression, quantize = -0.1)
+                @test hdu.cards["FZQVALUE"] == -0.1
+                @test maximum(abs, hdu.data .- noise(Float64, 30, 12)) <= tolerance + 1e-12
+            end
             @test hdu_maxdiff(roundtrip(noise(Float32, 30, 12); compression = Gzip{Int32}()).data, noise(Float32, 30, 12)) < 1
         end
 
@@ -382,7 +422,8 @@
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); compression = PLIO(; npix = 1))
             @test_throws ArgumentError FITSFiles.HDU(Z, image; tile = (1, 2, 3))
             @test_throws ArgumentError FITSFiles.HDU(Z, image; tile = (0, 2))
-            @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); quantize = -1)
+            @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); quantize = NaN)
+            @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); quantize = Inf)
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); dither = 3)
             #  (cfitsio does not allow the second dither with H-compress either)
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); compression = FITSFiles.HCompress(), dither = 2)
