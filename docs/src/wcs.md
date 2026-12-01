@@ -46,7 +46,9 @@ is made, and they are not made again if the cards are changed afterward.
 A [`WCS`](@ref) is the transformation of the pixel coordinates of an array to its world coordinates,
 made with [WorldCoordinates](https://github.com/JuliaAstro/WorldCoordinates.jl),
 which has no knowledge of FITS, and the inverse transformation (`inverse`). The pixel coordinates are the
-FITS pixel coordinates, so the first pixel of an axis is 1.0, as the first index of an array is. The
+FITS pixel coordinates, so the first pixel of an axis is 1.0, as the first index of an array is. A position that the transformation does not define is `NaN`, and not an
+error, as it is in WCSLIB: a pixel outside of the projection (the boundary of the sphere, the empty corners of a cube, a polar facet), a position that the projection cannot see
+(the far side of the sphere for `TAN`), a latitude of more than 90°, a value that is not a number or is infinite, and a pixel outside of a `-TAB` table or of a lookup of a distortion. The
 transformation does not change the data array: it gives the world coordinates of a position, e.g.,
 of a pixel.
 
@@ -322,8 +324,8 @@ table and column:
 
 The index of the axis is `ψ = x + CRVAL`, where `x` is the intermediate world coordinate, which is the pixel for the default `CRPIX`, `CDELT`, and `PC` (Eq. 87); the
 position in the indexing vector is interpolated linearly (Eq. 88), and so is the coordinate in the coordinate array (Eq. 89), which is extrapolated to the edge of the first
-and last pixels, and not beyond: the coordinate of a pixel that is more than half a pixel outside of the table is an error. `inverse(wcs)` finds the index of a coordinate by
-scanning the coordinate array. No unit conversion is made: the coordinates are in the units of the table, which are `CUNIT`.
+and last pixels, and not beyond: the coordinate of a pixel that is more than half a pixel outside of the table is not defined, which is `NaN`, and so is the pixel of a coordinate
+that is not in the table. `inverse(wcs)` finds the index of a coordinate by scanning the coordinate array. No unit conversion is made: the coordinates are in the units of the table, which are `CUNIT`.
 
 The table is in another HDU, which may follow the image, so the HDUs of a file that are read by [`fits`](@ref) have their `-TAB` WCSs made when all of the HDUs are read. A WCS
 that is made apart from the file, or of an HDU that is made in memory, is given the HDUs that have the tables with the keyword `tables`, and its cards are
@@ -369,11 +371,11 @@ define, are a warning, and are not used. The WCS has them in `distortions` (see 
   `ρk = (AUX.k.COEFF.0 + Σ AUX.k.COEFF.n p̂ₙ^AUX.k.POWER.n)^AUX.k.POWER.0`; and `NTERMS` terms `TERM.m.COEFF Π p̂ₙ^TERM.m.VAR.n Π ρk^TERM.m.AUX.k`, which is zero if a factor is.
 - `Lookup` (Sect. 3.4) interpolates linearly in the array of the image extension that has the `EXTNAME` `WCSDVARR` and the `EXTVER` of `EXTVER` (default 1), whose axes `n` are the
   axes `AXIS.n` of the image, with its own `CRPIXn`, `CDELTn`, and `CRVALn`: the pixel `w` of the image of the array pixel `r̂` is `CRVALn`, and the step is `CDELTn`. The array must cover the
-  image, since the corrections are not extrapolated, so the pixel outside of it is an error. The WCSs that have a lookup are made like those of `-TAB`: when all of the HDUs of a
+  image, since the corrections are not extrapolated, so the pixel outside of it is not defined (`NaN`). The WCSs that have a lookup are made like those of `-TAB`: when all of the HDUs of a
   file are read by [`fits`](@ref), or with the keyword `tables` of [`WCS`](@ref).
 
 The inverse of a WCS that has a distortion is found by Newton's method from the pixel that the corrected one is, so a lookup that is inverted near the edge of the array can have an
-iterate outside of it, which is an error.
+iterate outside of it, which is `NaN`.
 
 **TNX** and **ZPX** (NOAO/IRAF) are the algorithm codes in place of `TAN` and `ZPN`, e.g., `RA---TNX`, which have the linear transformation `CDi_j` and a correction of the intermediate world
 coordinates in degrees, `ξ' = ξ + lngcor(ξ, η)` and `η' = η + latcor(ξ, η)`, before the projection. The surfaces are in the cards `WATi_nnn`, which are joined in the order of `nnn` without

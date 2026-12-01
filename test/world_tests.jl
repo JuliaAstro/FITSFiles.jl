@@ -395,8 +395,9 @@
         algorithm = FITSFiles.TableAlgorithm(FITSFiles.WC.TableLookup((Float64[],), reshape(wave, 1, :)))
         @test FITSFiles.WC.outputkeys(algorithm) == (:C1,) && FITSFiles.WC.outputkeys(FITSFiles.WC.inverse(algorithm)) == (:ψ1,) && FITSFiles.WC.inverse(FITSFiles.WC.inverse(algorithm)) === algorithm
         @test algorithm((ψ1 = 2.5,)) == (C1 = 4017.5,) && FITSFiles.WC.inverse(algorithm)((C1 = 4017.5,)) == (ψ1 = 2.5,)
-        #  the pixel that is not in the table is not defined
-        @test_throws ErrorException w([5.0])
+        #  the pixel that is not in the table is not defined: NaN, and so is a coordinate that is not in it
+        @test isnan(only(w([5.0]))) && isnan(only(w([0.0]))) && isnan(only(w([NaN])))
+        @test isnan(only(inverse(w)([4100.0]))) && isnan(only(inverse(w)([3000.0]))) && isnan(only(inverse(w)([NaN])))
 
         #  the HDUs of a file that have the table after them, or before them, have the WCS, and an HDU alone does not have it
         for hdus in ([HDU(Primary), image, table], [HDU(Primary), table, image])
@@ -626,10 +627,10 @@
             #  (the inverse is found from the corrected pixel, which must be in the array, since the corrections are not defined outside of it)
             @test inverse(w)(w([20.5, 41.2])) ≈ [20.5, 41.2] atol = 1e-6
         end
-        #  the corrections of a lookup are not defined outside of the array (Sect. 2.2)
-        @test_throws ErrorException WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [33.0, 33.0], crval = [45.0, 30.0], cdelt = [-0.01, 0.01],
+        #  the corrections of a lookup are not defined outside of the array (Sect. 2.2): the pixel is NaN
+        @test all(isnan, WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [33.0, 33.0], crval = [45.0, 30.0], cdelt = [-0.01, 0.01],
             distortions = [(:prior, 1) => (code = "Lookup", parameters = ["NAXES" => 2]), (:prior, 2) => (code = "Lookup", parameters = ["NAXES" => 2, "EXTVER" => 2])],
-            tables = [extension1, extension2])([100.0, 1.0])
+            tables = [extension1, extension2])([100.0, 1.0]))
 
         #  the keywords are read from the cards as they are: the codes, the largest corrections, and the record-valued keywords, and are written with them
         d = got[2].wcs.default.distortions
@@ -1431,12 +1432,25 @@
         #  (and the fiducial point of a zenithal projection is the pole, θ0 = 90°, so δ0 < θ0 and the default is φ0 + 180° = 180°)
         @test WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [1.0, 1.0], crval = [100.0, 40.0])([3.0, 2.0]) ≈
             WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [1.0, 1.0], crval = [100.0, 40.0], lonpole = 180.0)([3.0, 2.0]) atol = 1e-12
-        #  LATPOLEa has no default when δ0 = θ0 = 0 and φp - φ0 = ±90°, and any value of it in [-90°, 90°] is valid, and a value outside is ±90° (erratum 6)
+        #  LATPOLEa has no default in the standard when δ0 = θ0 = 0 and φp - φ0 = ±90° (WCSLIB, and so WorldCoordinates, has 90°), and any value of it in [-90°, 90°] is valid, and a value outside is ±90° (erratum 6)
         degenerate(latpole) = WCS(; ctype = ["RA---CAR", "DEC--CAR"], crpix = [1.0, 1.0], crval = [100.0, 0.0], lonpole = 90.0, latpole)
-        @test_throws ErrorException WCS(; ctype = ["RA---CAR", "DEC--CAR"], crpix = [1.0, 1.0], crval = [100.0, 0.0], lonpole = 90.0)
+        @test WCS(; ctype = ["RA---CAR", "DEC--CAR"], crpix = [1.0, 1.0], crval = [100.0, 0.0], lonpole = 90.0)([4.0, 5.0]) ≈ degenerate(90.0)([4.0, 5.0]) atol = 1e-12
         @test degenerate(120.0)([4.0, 5.0]) ≈ degenerate(90.0)([4.0, 5.0]) atol = 1e-12
         @test degenerate(-200.0)([4.0, 5.0]) ≈ degenerate(-90.0)([4.0, 5.0]) atol = 1e-12
         @test degenerate(30.0)([4.0, 5.0]) != degenerate(90.0)([4.0, 5.0])
+    end
+
+    @testset "points that are not valid are NaN" begin
+        #  a pixel that is outside of the projection, or a position that the projection does not map, or that is not a number, is NaN, as it is in WCSLIB, and not an error
+        sin = WCS(; ctype = ["RA---SIN", "DEC--SIN"], crpix = [1.0, 1.0], crval = [120.0, -35.0], cdelt = [-1.0, 1.0])
+        @test all(isfinite, sin([10.0, 10.0])) && all(isnan, sin([1000.0, 10.0])) && all(isnan, sin([NaN, 10.0])) && all(isnan, sin([Inf, 10.0]))
+        tan = WCS(; ctype = ["RA---TAN", "DEC--TAN"], crpix = [1.0, 1.0], crval = [120.0, -35.0], cdelt = [-0.1, 0.1])
+        back = inverse(tan)
+        @test all(isfinite, back([120.0, -35.0])) && all(isnan, back([300.0, 35.0])) && all(isnan, back([300.0, -55.0]))   # (the opposite point, and the horizon)
+        @test all(isnan, back([10.0, 95.0])) && all(isnan, back([10.0, -95.0])) && all(isnan, back([Inf, 10.0])) && all(isnan, back([NaN, 10.0]))
+        #  (a cylindrical projection has the longitudes of 180° or more from the reference invalid only if they are beyond 180° of the native longitude)
+        car = WCS(; ctype = ["RA---CAR", "DEC--CAR"], crpix = [1.0, 1.0], crval = [0.0, 0.0], cdelt = [-1.0, 1.0])
+        @test all(isfinite, car([100.0, 10.0])) && all(isnan, car([400.0, 10.0])) && all(isnan, car([10.0, 200.0]))
     end
 
     @testset "DSS plate solution" begin
