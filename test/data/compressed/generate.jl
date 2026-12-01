@@ -116,6 +116,10 @@ let img = noise(30, 20); img[:, 1:5] .= NaN32; img[3, 8] = NaN32; img[7, 12] = 3
     push!(cases, "rice_float32_absolute" => (img, (comptype = RICE_1, tile = (30, 5), quantize = -0.25f0, method = SUBTRACTIVE_DITHER_1)))
     push!(cases, "hcompress_float64_absolute" => (Float64.(img), (comptype = HCOMPRESS_1, tile = (30, 5), quantize = -0.01f0, method = NO_DITHER, scale = 0.0f0)))
 end
+#  A tile with an infinite pixel is not quantized, whatever its scale (an absolute one here): the tiles of all +Inf, of -Inf and +Inf, of one Inf, and of none, which cfitsio stores by gzip of level 1
+let img = noise(20, 20); img[:, 1:5] .= Inf32; img[1, 6] = -Inf32; img[2, 6] = Inf32; img[4, 12] = Inf32
+    push!(cases, "rice_float32_inf" => (img, (comptype = RICE_1, tile = (20, 5), quantize = -0.5f0, method = SUBTRACTIVE_DITHER_1)))
+end
 for (name, (image, options)) in cases
     path = joinpath(dir, name * ".fits")
     try

@@ -335,6 +335,30 @@ function tilecolumns(compressed, rows::Integer, quantized::Bool)
     (; columns...)
 end
 
+#  The tile of an image that H-compress has if it is not given, which is cfitsio's: the rows of the first axis, all of them if the image has 30 or fewer, and 16 (or another number of 14 to 30, if the last tile
+#  would have fewer than 4 rows) otherwise, and one pixel of the other axes. The two dimensions of H-compress are not row by row, which compresses poorly
+function hcompresstile(shape::Tuple)
+    length(shape) < 2 && return (max(shape[1], 1),)
+    rows = max(shape[2], 1)
+    heights = (16, 24, 20, 30, 28, 26, 22, 18, 14)
+    height = rows <= 30 ? rows : get(heights, something(findfirst(h -> rows % h == 0 || rows % h > 3, heights), 0), 17)
+    (max(shape[1], 1), height, ntuple(_ -> 1, length(shape) - 2)...)
+end
+
+#  The tile of H-compress is the two dimensions of the first two axes of the image, whose size is 4 or more, as cfitsio has it (it refuses a smaller tile, and cannot read the tile of one pixel that is
+#  the last of a row or a column, so the last tile of an axis has 4 pixels or more, or the size of the tiles is a little more, as cfitsio makes it, which the message of the error says)
+function checkhcompresstile(shape::Tuple, tile::Tuple)
+    length(shape) >= 2 || throw(ArgumentError("The H-compress compression is of images of two dimensions, but the image has the size $shape."))
+    all(>=(4), tile[1:2]) || throw(ArgumentError("The H-compress compression is of tiles of two dimensions of 4 pixels or more, as cfitsio has it, but the tile has the size $(tile[1:2]) for the image of size $shape."))
+    for d in 1:2
+        remainder = shape[d] % tile[d]
+        remainder in 1:3 || continue
+        grown = tile[d] + cld(remainder, shape[d] ÷ tile[d])
+        advice = shape[d] % grown in 1:3 ? "use another size" : "use the size $grown, as cfitsio does"
+        throw(ArgumentError("The last tile of the axis $d of the H-compress image has $remainder pixels, but a tile has 4 pixels or more at least (as cfitsio has it): the image has $(shape[d]) pixels and the tile $(tile[d]); $advice."))
+    end
+end
+
 #  The cards of the HDU that is made from an image: the cards that are given, except the keywords that the image and its compression give, and the structure of the table of the tiles, then those of the
 #  image and the compression (`compression` is the type of compression of the tiles, `tile` their size, `quantize` the quantization of floating-point values in units of their noise, or a negative scale (the absolute value is the step), which is not
 #  done if nothing or 0, `dither` is the dither of the quantization, 0 for none, 1 and 2 for the subtractive dithers, and `seed` is the seed of the dither, which is the keyword ZDITHER0, and `mask`
@@ -348,8 +372,8 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     N = length(shape)
     N >= 1 || throw(ArgumentError("The image of a compressed image has at least one axis, but the array has none (Sect. 10.1.1)."))
     haskey(TYPE2BITS, type) || throw(ArgumentError("The array has the type $(eltype(stored)), whose stored values are of the type $type, which is not one of the types of an image (Table 8)."))
-    #  The size of the tiles is the first axis whole, and one of the others if it is not given (Sect. 10.1.1)
-    tile = isnothing(tile) ? (max(shape[1], 1), ntuple(_ -> 1, N - 1)...) : tile
+    #  The size of the tiles is the first axis whole, and one of the others if it is not given (Sect. 10.1.1), but the tiles of H-compress are of rows, as cfitsio makes them
+    tile = isnothing(tile) ? (compression isa HCompress ? hcompresstile(shape) : (max(shape[1], 1), ntuple(_ -> 1, N - 1)...)) : tile
     length(tile) <= N || throw(ArgumentError("The tile has $(length(tile)) axes, but the image has $N."))
     tile = ntuple(d -> d <= length(tile) ? Int(tile[d]) : 1, N)
     all(>=(1), tile) || throw(ArgumentError("The tile has axes of 1 or more pixels, but its size is $tile."))
@@ -375,6 +399,7 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     elseif compression isa HCompress
         #  the tiles are the images of two dimensions (Sect. 10.4.4): the first two axes of the tiles are the axes of the image, and the others have one pixel
         all(==(1), tile[3:end]) || throw(ArgumentError("The H-compress compression is of images of two dimensions, but the tile has the size $tile, whose axes after the second have more than one pixel."))
+        checkhcompresstile(shape, tile)
         !floating || quantized || throw(ArgumentError("The H-compress compression is of integers, but the floating-point values are not quantized."))
         sizeof(type) <= 4 || quantized || throw(ArgumentError("The H-compress compression is of integers of 32 bits or less, but the image has the type $type."))
         #  (cfitsio does not allow it, and uses the first dither instead: the integer of a pixel of 0.0 would be changed by a lossy compression)

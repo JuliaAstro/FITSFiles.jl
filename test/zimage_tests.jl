@@ -85,6 +85,7 @@
         big(A) = Int32[round(Int, A * sin(i / 5) * cos(j / 4) + 40sin(7i + 5j + 3i * j)) for i in 1:48, j in 1:32]
         nulls = wavy3(30, 20); nulls[3, 3] = NaN32; nulls[10, 7] = NaN32; nulls[1, 20] = NaN32; nulls[:, 16] .= NaN32
         wide = wavy3(30, 20); wide[5, 3] = 8f8; wide[7, 12] = 3f13
+        infinite = wavy3(20, 20); infinite[:, 1:5] .= Inf32; infinite[1, 6] = -Inf32; infinite[2, 6] = Inf32; infinite[4, 12] = Inf32
         absolute = wavy3(30, 20); absolute[:, 1:5] .= NaN32; absolute[3, 8] = NaN32; absolute[7, 12] = 3f9
         rawtable(path) = open(io -> (read(io, FITSFiles.HDU); read(io, FITSFiles.HDU; type = FITSFiles.Bintable)), path).data
         #  (the byte of a gzip stream that says the operating system of its maker is that of zlib, 3 on Linux and 19 on macOS, so it is not compared)
@@ -98,7 +99,8 @@
                 ("rice_float32_3d", wavy3(12, 10, 6), (12, 5, 2), 4, 1), ("rice_float32_short_rows", wavy3(20, 12), (4, 3), 4, 1),
                 ("rice_float32_tiny_tiles", wavy3(20, 12), (3, 2), 4, 1), ("rice_float32_range", wide, (30, 5), 4, 0),
                 #  (a negative level is the absolute scale: the tiles are undefined, have undefined pixels, or have a range that is too wide for the step, which is not quantized)
-                ("rice_float32_absolute", absolute, (30, 5), -0.25, 1))
+                ("rice_float32_absolute", absolute, (30, 5), -0.25, 1),
+                ("rice_float32_inf", infinite, (20, 5), -0.5, 1))
             reference = compressed(name)
             path = joinpath(mktempdir(), "q.fits")
             open(path, "w") do io
@@ -331,9 +333,15 @@
         end
 
         @testset "H-compress" begin
+            #  the tile that cfitsio makes for an image whose tile is not given: its rows are 16 or so, or all of them if there are 30 or fewer (checked for 4 to 140 rows)
+            for (rows, height) in ((4, 4), (30, 30), (31, 16), (33, 24), (49, 20), (65, 24), (97, 20), (100, 16))
+                @test FITSFiles.hcompresstile((16, rows)) == (16, height)
+                @test FITSFiles.HDU(Z, smooth(Int16, 16, rows); compression = FITSFiles.HCompress()).cards["ZTILE2"] == height
+            end
+            @test FITSFiles.hcompresstile((16, 40, 3)) == (16, 16, 1)
             #  the tiles are the images of two dimensions, which are written without loss with the scale 0, and with a loss of at most the scale of the coefficients otherwise
-            for image in (smooth(Int16, 20, 10), smooth(Int32, 17, 9), smooth(UInt8, 13, 7), smooth(Int32, 12, 8, 3), smooth(Int16, 33, 1))
-                tile = (7, 5, 1)[1:ndims(image)]
+            #  (the last tile of an axis has 4 pixels or more, as cfitsio has it)
+            for (image, tile) in ((smooth(Int16, 20, 10), (8, 5)), (smooth(Int32, 17, 9), (9, 9)), (smooth(UInt8, 13, 7), (13, 7)), (smooth(Int32, 12, 8, 3), (6, 4, 1)), (smooth(Int16, 33, 5), (33, 5)))
                 hdu = roundtrip(image; compression = FITSFiles.HCompress(), tile)
                 @test hdu.data == image && eltype(hdu.data) == eltype(image)
                 @test hdu.cards["ZCMPTYPE"] == "HCOMPRESS_1" && hdu.cards["ZNAME1"] == "SCALE" && hdu.cards["ZVAL1"] == 0.0 && hdu.cards["ZNAME2"] == "SMOOTH" && hdu.cards["ZVAL2"] == 0
@@ -383,12 +391,24 @@
             function written(columns, cards)
                 open(path, "w") do io
                     write(io, FITSFiles.HDU(Int16[], missing))
-                    write(io, FITSFiles.HDU(FITSFiles.Bintable, columns, cards; variable = (; (key => "P" for key in keys(columns) if key != :ZSCALE)...)))
+                    write(io, FITSFiles.HDU(FITSFiles.Bintable, columns, cards; variable = (; (key => "P" for key in keys(columns) if key ∉ (:ZSCALE, :ZZERO))...)))
                 end
                 fits(path)[2]
             end
             hdu = written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{Int16}(), tile) for tile in tiles],), cards)
             @test hdu isa FITSFiles.HDU{Z} && hdu.data == image
+            #  (there is no file of cfitsio for them, which cannot write them: the tiles of every type, and the integers of quantized floating-point values)
+            for T in (UInt8, Int16, Int32, Int64, Float32, Float64)
+                values = T <: Integer ? smooth(T, 6, 4) : noise(T, 6, 4)
+                typed = Card{<:Any}[Card("ZIMAGE", true), Card("ZBITPIX", FITSFiles.TYPE2BITS[T]), Card("ZNAXIS", 2), Card("ZNAXIS1", 6), Card("ZNAXIS2", 4), Card("ZTILE1", 6), Card("ZTILE2", 1),
+                    Card("ZCMPTYPE", "NOCOMPRESS")]
+                hdu = written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{T}(), vec(values[:, j])) for j in 1:4],), typed)
+                @test hdu.data == values && eltype(hdu.data) == T
+            end
+            integers = Int32[10i + j for i in 1:6, j in 1:4]
+            hdu = written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{Int32}(), vec(integers[:, j])) for j in 1:4], ZSCALE = fill(0.5, 4), ZZERO = fill(100.0, 4)),
+                Card{<:Any}[cards[1], Card("ZBITPIX", -32), cards[3:7]..., Card("ZCMPTYPE", "NOCOMPRESS"), Card("ZQUANTIZ", "NO_DITHER")])
+            @test hdu.data == Float32.(0.5 .* integers .+ 100)
             cards[end] = Card("ZCMPTYPE", "RICE_1")
             hdu = written((COMPRESSED_DATA = [UInt8[] for _ in 1:4], UNCOMPRESSED_DATA = tiles), cards)
             @test hdu.data == image
@@ -415,6 +435,12 @@
             @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int32, 8, 6, 4); compression = FITSFiles.HCompress(), tile = (8, 6, 2))
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); compression = FITSFiles.HCompress(), quantize = nothing)
             @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int64, 9, 5); compression = FITSFiles.HCompress())
+            #  (the tiles of H-compress are of two dimensions of 4 pixels or more, and the last tile of an axis too, as cfitsio has it; it makes the tile of an image that it does not say)
+            for (shape, tile) in (((20,), (20,)), ((20, 3), (20, 3)), ((20, 10), (3, 10)), ((20, 10), (20, 2)), ((13, 13), (4, 4)), ((17, 9), (7, 9)))
+                @test_throws ArgumentError FITSFiles.HDU(Z, zeros(Int16, shape...); compression = FITSFiles.HCompress(), tile)
+            end
+            @test_throws r"use the size 9" FITSFiles.HDU(Z, zeros(Int16, 17, 9); compression = FITSFiles.HCompress(), tile = (7, 9))
+            @test_throws r"use another size" FITSFiles.HDU(Z, zeros(Int16, 13, 9); compression = FITSFiles.HCompress(), tile = (4, 9))
             @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int64, 9, 5); compression = Rice{Int64}(; npix = 1))
             @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int32, 9, 5); compression = Rice{Int16}(; npix = 1))
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); compression = Rice{Int16}(; npix = 1))
@@ -467,8 +493,8 @@
             hdu = roundtrip(Int16[100i + j for i in 1:20, j in 1:12]; compression = lossy(4), tile = (20, 4))
             @test !haskey(hdu.cards, "ZMASKCMP") && !haskey(rawtable(path).data, :NULL_PIXEL_MASK)
             #  the pixels of a tile that are all undefined, of an unsigned type
-            all_missing = Union{Missing, UInt8}[j <= 2 ? missing : UInt8(10i + j) for i in 1:8, j in 1:4]
-            hdu = roundtrip(all_missing, Card{<:Any}[Card("BLANK", 255)]; compression = lossy(2), tile = (8, 2))
+            all_missing = Union{Missing, UInt8}[j <= 4 ? missing : UInt8(10i + j) for i in 1:8, j in 1:8]
+            hdu = roundtrip(all_missing, Card{<:Any}[Card("BLANK", 255)]; compression = lossy(2), tile = (8, 4))
             @test isequal(ismissing.(hdu.data), ismissing.(all_missing))
             #  the floating-point values that are NaN, which the quantization has as ZBLANK that the compression would change
             values = noise(Float32, 30, 12)
