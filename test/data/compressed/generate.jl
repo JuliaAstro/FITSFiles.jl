@@ -24,14 +24,21 @@ function write_compressed(path, image; comptype, tile = nothing, quantize = noth
     for (key, value) in keywords
         CFITSIO.fits_write_key(f, key, value, "")
     end
-    CFITSIO.fits_write_pix(f, ones(Int, ndims(image)), length(image), vec(image))
+    if any(isnan, image)
+        #  (the NaN are the undefined pixels, which cfitsio quantizes as ZBLANK if it is told which value they have)
+        flagged = copy(image); flagged[isnan.(image)] .= NULLFLAG
+        CFITSIO.fits_write_pixnull(f, ones(Int, ndims(image)), length(image), vec(flagged), eltype(image)(NULLFLAG))
+    else
+        CFITSIO.fits_write_pix(f, ones(Int, ndims(image)), length(image), vec(image))
+    end
     CFITSIO.fits_close_file(f)
 end
+const NULLFLAG = -9999.5
 function read_expected(path, T, dims)
     f = CFITSIO.fits_open_file(path)
     CFITSIO.fits_movabs_hdu(f, 2)
     a = zeros(T, dims...)
-    CFITSIO.fits_read_pix(f, ones(Int, length(dims)), length(a), zero(T), a)
+    CFITSIO.fits_read_pix(f, ones(Int, length(dims)), length(a), T <: AbstractFloat ? T(NaN) : zero(T), a)
     CFITSIO.fits_close_file(f)
     a
 end
@@ -74,6 +81,23 @@ cases = [
 let nan = NaN32
     img = noise(30, 20); img[3, 3] = nan; img[10, 7] = nan; img[1, 20] = nan
     push!(cases, "rice_float32_nan" => (img, (comptype = RICE_1, tile = (30, 5), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_1)))
+end
+#  floating-point images that have undefined pixels (NaN), zeros, rows of fewer than 9 pixels, tiles of 3 dimensions, and a range that is too wide, whose quantization is the one of cfitsio
+let nan = NaN32
+    img = noise(30, 20); img[3, 3] = nan; img[10, 7] = nan; img[1, 20] = nan; img[:, 16] .= nan
+    push!(cases, "rice_float32_null" => (img, (comptype = RICE_1, tile = (30, 5), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_1)))
+    push!(cases, "rice_float32_null_nodither" => (img, (comptype = RICE_1, tile = (30, 5), quantize = 2.0f0, method = NO_DITHER)))
+    zeros_ = map(x -> x > 205 ? 0.0f0 : x, img)
+    push!(cases, "rice_float32_null_dither2" => (zeros_, (comptype = RICE_1, tile = (15, 5), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_2)))
+    push!(cases, "rice_float64_null" => (Float64.(img), (comptype = RICE_1, tile = (10, 4), quantize = 8.0f0, method = SUBTRACTIVE_DITHER_1)))
+end
+push!(cases, "rice_float32_3d" => (noise(12, 10, 6), (comptype = RICE_1, tile = (12, 5, 2), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_1)))
+push!(cases, "rice_float32_short_rows" => (noise(20, 12), (comptype = RICE_1, tile = (4, 3), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_1)))
+push!(cases, "rice_float32_tiny_tiles" => (noise(20, 12), (comptype = RICE_1, tile = (3, 2), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_1)))
+let img = noise(30, 20)
+    img[5, 3] = 8f8       #  a range of 3e9 scales, which is centered
+    img[7, 12] = 3f13     #  a range that is more than 2^32 scales, which is not quantized
+    push!(cases, "rice_float32_range" => (img, (comptype = RICE_1, tile = (30, 5), quantize = 4.0f0, method = NO_DITHER)))
 end
 for (name, (image, options)) in cases
     path = joinpath(dir, name * ".fits")
