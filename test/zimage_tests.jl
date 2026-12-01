@@ -56,6 +56,22 @@
             @test eltype(hdu.data) == eltype(expected(name))
         end
         @test compressed("hcompress_smooth").cards["ZVAL2"] == 1 && compressed("hcompress_int32").cards["ZVAL2"] == 0
+        #  the scale (a multiple of the noise of the tile) and the divisor (the factor itself, whose ZVAL1 is negative), whose bytes are those of cfitsio, tile by tile, and whose ZVAL1 is the scale
+        noisy(T, n1, n2) = T[round(Int, 100 + 30sin(i / 4) * cos(j / 3) + 6sin(7i + 5j + 3i * j) + 3cos(11i - 13j)) for i in 1:n1, j in 1:n2]
+        rawtiles(path) = open(io -> (read(io, FITSFiles.HDU); read(io, FITSFiles.HDU; type = FITSFiles.Bintable)), path).data.COMPRESSED_DATA
+        for (name, image, tile, scale) in (("hcompress_noise_rel", noisy(Int16, 40, 30), (20, 15), 1.5), ("hcompress_noise_odd", noisy(Int32, 33, 21), (11, 7), 0.5), ("hcompress_noise_abs", noisy(Int16, 40, 30), (20, 15), -6))
+            hdu = compressed(name)
+            @test hdu.data == expected(name) && hdu.cards["ZVAL1"] == scale
+            @test maximum(abs.(Int.(hdu.data) .- Int.(image))) > 0
+            path = joinpath(mktempdir(), "h.fits")
+            open(path, "w") do io
+                write(io, FITSFiles.HDU(Int16[], missing))
+                write(io, FITSFiles.HDU(FITSFiles.ZImage, image; compression = FITSFiles.HCompress(; (scale > 0 ? (; scale) : (; divisor = -scale))...), tile))
+            end
+            @test rawtiles(path) == rawtiles(joinpath(dir, name * ".fits"))
+            again = fits(path)[2]
+            @test again.data == hdu.data && again.cards["ZVAL1"] == scale
+        end
         @test isequal(compressed("hcompress_float32").data, expected("hcompress_float32"))
     end
 
@@ -216,13 +232,30 @@
                 @test hdu.cards["ZCMPTYPE"] == "HCOMPRESS_1" && hdu.cards["ZNAME1"] == "SCALE" && hdu.cards["ZVAL1"] == 0.0 && hdu.cards["ZNAME2"] == "SMOOTH" && hdu.cards["ZVAL2"] == 0
             end
             image = smooth(Int32, 40, 30)
+            #  (the divisor is the factor of the coefficients itself, and the scale is a multiple of the noise of each tile)
             for scale in (2, 4, 8), smoothing in (false, true)
-                hdu = roundtrip(image; compression = FITSFiles.HCompress(; scale, smooth = smoothing), tile = (20, 15))
-                @test hdu.cards["ZVAL1"] == scale && hdu.cards["ZVAL2"] == Int(smoothing)
+                hdu = roundtrip(image; compression = FITSFiles.HCompress(; divisor = scale, smooth = smoothing), tile = (20, 15))
+                @test hdu.cards["ZVAL1"] == -scale && hdu.cards["ZVAL2"] == Int(smoothing)
                 @test maximum(abs.(hdu.data .- image)) <= 2scale
             end
+            #  the scale of an HDU that is read is not rounded when its data are compressed again (ZVAL1 is 1.5), and the undefined pixels are not part of the noise of the scale of the noise, and the mask keeps them
+            noisy(T, n1, n2) = T[round(Int, 100 + 30sin(i / 4) * cos(j / 3) + 6sin(7i + 5j + 3i * j) + 3cos(11i - 13j)) for i in 1:n1, j in 1:n2]
+            read_hdu = compressed("hcompress_noise_rel")
+            buffer = IOBuffer(); write(buffer, FITSFiles.HDU(Int16[], missing)); write(buffer, FITSFiles.HDU{Z}(read_hdu.cards, read_hdu.data, nothing)); write(path, take!(buffer))
+            again = fits(path)[2]
+            @test again.cards["ZVAL1"] == 1.5 && again.cards["ZCMPTYPE"] == "HCOMPRESS_1" && maximum(abs.(Int.(again.data) .- Int.(read_hdu.data))) <= 20
+            holes = Union{Missing, Int16}[(i + 2j) % 11 == 0 ? missing : noisy(Int16, 40, 30)[i, j] for i in 1:40, j in 1:30]
+            got = roundtrip(holes, Card{<:Any}[Card("BLANK", -32768)]; compression = FITSFiles.HCompress(; scale = 1.5), tile = (20, 15))
+            @test isequal(ismissing.(got.data), ismissing.(holes)) && got.cards["ZVAL1"] == 1.5
+            @test maximum(abs(Int(a) - Int(b)) for (a, b) in zip(got.data, holes) if !ismissing(a)) <= 30
+            #  and without the mask the pixels of BLANK are not counted for the noise either (they are changed by the loss, as before)
+            got = roundtrip(holes, Card{<:Any}[Card("BLANK", -32768)]; compression = FITSFiles.HCompress(; scale = 1.5), tile = (20, 15), mask = nothing)
+            @test got.cards["ZVAL1"] == 1.5 && !haskey(got.cards, "ZMASKCMP")
             #  the quantized values of a floating-point image are the integers
             @test hdu_maxdiff(roundtrip(noise(Float32, 30, 10); compression = FITSFiles.HCompress(), tile = (30, 10)).data, noise(Float32, 30, 10)) < 1
+            #  and with a scale of the noise of the quantized values, whose noise is 4 times the quantum
+            quantized = roundtrip(noise(Float32, 30, 10); compression = FITSFiles.HCompress(; scale = 1), tile = (30, 10))
+            @test hdu_maxdiff(quantized.data, noise(Float32, 30, 10)) < 20 && quantized.cards["ZVAL1"] == 1.0
         end
 
         @testset "dither of a large tile, and a small one" begin
@@ -297,7 +330,7 @@
         end
 
         @testset "the null pixel mask of a lossy compression (Sect. 10.2.2)" begin
-            lossy(scale) = FITSFiles.HCompress(; scale)
+            lossy(scale) = FITSFiles.HCompress(; divisor = scale)
             image = Union{Missing, Int16}[(i + 2j) % 11 == 0 ? missing : round(Int, 100 + 30sin(i / 4) * cos(j / 3)) for i in 1:20, j in 1:12]
             blank = Card{<:Any}[Card("BLANK", -32768)]
             rawtable(path) = open(io -> (read(io, FITSFiles.HDU); read(io, FITSFiles.HDU; type = FITSFiles.Bintable)), path)

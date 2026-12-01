@@ -139,7 +139,8 @@ function tilecompression(fields::ZImageField, npix::Integer, type::Type)
     elseif algorithm == "PLIO_1"
         PLIO(; npix)
     elseif algorithm == "HCOMPRESS_1"
-        HCompress(; scale = round(Int, number("SCALE", 0)), smooth = number("SMOOTH", 0) != 0)
+        zval = number("SCALE", 0)
+        HCompress(; scale = max(zval, 0), divisor = trunc(Int, min(max(-zval, 0) + 0.5, typemax(Int32))), smooth = number("SMOOTH", 0) != 0)
     else
         NoCompression{type}()
     end
@@ -316,7 +317,9 @@ riceinteger(::Rice{T}) where T = T
 compressionkeys(rice::Rice{T}) where T = ("RICE_1", Pair{String, Any}["BLOCKSIZE" => rice.blocksize, "BYTEPIX" => sizeof(T)])
 compressionkeys(gzip::Gzip) = (gzip.shuffle ? "GZIP_2" : "GZIP_1", Pair{String, Any}[])
 compressionkeys(::PLIO) = ("PLIO_1", Pair{String, Any}[])
-compressionkeys(hcompress::HCompress) = ("HCOMPRESS_1", Pair{String, Any}["SCALE" => Float64(hcompress.scale), "SMOOTH" => Int(hcompress.smooth)])
+#  H-compress is lossy if it has a scale or a divisor
+lossy(hcompress::HCompress) = hcompress.scale > 0 || hcompress.divisor > 0
+compressionkeys(hcompress::HCompress) = ("HCOMPRESS_1", Pair{String, Any}["SCALE" => hcompress.divisor > 0 ? -Float64(hcompress.divisor) : parse(Float64, string(hcompress.scale)), "SMOOTH" => Int(hcompress.smooth)])
 compressionkeys(::NoCompression) = ("NOCOMPRESS", Pair{String, Any}[])
 
 #  The columns of the table of the tiles of an image of `shape` that has `rows` tiles, with no values, which have the structure of the table of the keywords of an HDU that is made
@@ -385,7 +388,7 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     end
     #  The undefined pixels of a lossy compression are in masks (Sect. 10.2.2), whose keyword is dropped when the HDU is written if the image has no undefined pixels
     isnothing(mask) || uppercase(mask) in ZMASKWRITTEN || throw(ArgumentError("The compression of the masks of the undefined pixels is $(join(ZMASKWRITTEN, ", ", " or ")), or nothing for no masks, but it is $(repr(mask))."))
-    isnothing(mask) || !(compression isa HCompress && compression.scale != 0) || push!(required, "ZMASKCMP" => uppercase(mask))
+    isnothing(mask) || !(compression isa HCompress && lossy(compression)) || push!(required, "ZMASKCMP" => uppercase(mask))
     #  The cards of an image that is not compressed (the header of a primary array or of an IMAGE extension) have the keywords of its structure, which are kept as the Z keywords (Sect. 10.1.1), with
     #  their values and comments, and are not in the header of the table. The cards of a compressed image (ZIMAGE) have them as the Z keywords already.
     moved = Card{<:Any}[]
@@ -450,10 +453,15 @@ function quantizetile(values::AbstractVector{<:AbstractFloat}, quantize::Real, d
 end
 
 #  The bytes of the tile of the integers or of the pixels `values` of the compression of a type
-compresstile(compression::Rice{T}, values::AbstractVector{<:Integer}, extents) where T = encode(compression, values)
-#  (the tile of H-compress is the matrix of the first axis of the tile and the others, which have one pixel)
-compresstile(compression::HCompress, values::AbstractVector{<:Integer}, extents) = encode(compression, reshape(values, extents[1], :))
-compresstile(compression::CompressionType, values::AbstractVector{<:Number}, extents) = encode(compression, values)
+compresstile(compression::Rice{T}, values::AbstractVector{<:Integer}, extents; undefined = nothing) where T = encode(compression, values)
+#  (the tile of H-compress is the matrix of the first axis of the tile and the others, which have one pixel; the divisor of its coefficients is the scale times the noise of the pixels that are not `undefined`,
+#  which are those of BLANK or ZBLANK, if the scale is positive, as cfitsio has it)
+function compresstile(compression::HCompress, values::AbstractVector{<:Integer}, extents; undefined = nothing)
+    image = reshape(values, extents[1], :)
+    (isnothing(undefined) || compression.scale <= 0) && return encode(compression, image)
+    encode(HCompress(; divisor = hscale(compression, values, extents[1], undefined), smooth = compression.smooth), image)
+end
+compresstile(compression::CompressionType, values::AbstractVector{<:Number}, extents; undefined = nothing) = encode(compression, values)
 
 #  The undefined pixels of a tile that a lossy compression would change are put aside in a mask (Sect. 10.2.2), and are replaced by the mean of the other pixels, which costs few bits. The
 #  tile is changed, and the mask is returned, which is nothing if no pixel is undefined
@@ -506,20 +514,22 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards)
                 zscale[row], zzero[row] = 1.0, 0.0
             else
                 ints, zscale[row], zzero[row] = quantization
+                masked = false
                 if masking
                     mask = maskpixels!(ints, something(blank, -2147483648))
-                    isnothing(mask) || (masks[row] = compressmask(fields.maskcompression, mask))
+                    isnothing(mask) || (masks[row] = compressmask(fields.maskcompression, mask); masked = true)
                 end
-                compressed[row] = compresstile(tilecompression(fields, length(values), Int32), ints, length.(ranges))
+                compressed[row] = compresstile(tilecompression(fields, length(values), Int32), ints, length.(ranges); undefined = masked ? nothing : blank)
             end
         else
+            masked = false
             if masking && !isnothing(fields.image.miss)
                 #  (the tile is a copy of the pixels, whose undefined ones are changed)
                 values = Vector(values)
                 mask = maskpixels!(values, fields.image.miss)
-                isnothing(mask) || (masks[row] = compressmask(fields.maskcompression, mask))
+                isnothing(mask) || (masks[row] = compressmask(fields.maskcompression, mask); masked = true)
             end
-            compressed[row] = compresstile(tilecompression(fields, length(values), type), values, length.(ranges))
+            compressed[row] = compresstile(tilecompression(fields, length(values), type), values, length.(ranges); undefined = masked ? nothing : fields.image.miss)
         end
     end
     columns = Pair{Symbol, Any}[:COMPRESSED_DATA => compressed]

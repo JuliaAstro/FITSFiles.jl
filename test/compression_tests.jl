@@ -34,9 +34,18 @@ end
         @test_throws ArgumentError("There is no integer type of 3 bytes.") FITSFiles.integertype(3)
         hcompress = HCompress(; scale = 2, smooth = true)
         @test hcompress.scale == 2 && hcompress.smooth && HCompress().scale == 0 && !HCompress().smooth
+        #  the scale is a 32-bit floating-point number, as ZVAL1 of cfitsio is, which is positive for a multiple of the noise and negative for the factor itself
+        @test HCompress(; scale = 2.5).scale === 2.5f0 && HCompress(0.4, 0, false).scale === 0.4f0 && HCompress(; scale = 2.5).divisor === Int32(0)
+        #  the divisor is an integer, and is exclusive of the scale
+        @test HCompress(; divisor = 3).divisor === Int32(3) && HCompress(; divisor = 3).scale === 0.0f0 && HCompress(; scale = 0, divisor = 3).divisor == 3 && HCompress().divisor == 0
         @test_throws ArgumentError("The level of the gzip compression is from 1 to 9, but it is 0.") Gzip{Int32}(false, 0)
         @test_throws ArgumentError("The level of the gzip compression is from 1 to 9, but it is 10.") Gzip{Int32}(; level = 10)
-        @test_throws ArgumentError("The scale of the H-compress compression is not negative, but it is -1.") HCompress(-1, false)
+        @test_throws ArgumentError("The scale of the H-compress compression is a finite number that is not negative, but it is Inf; use the divisor for an absolute factor.") HCompress(Inf, 0, false)
+        @test_throws ArgumentError HCompress(; scale = NaN)
+        @test_throws ArgumentError("The scale of the H-compress compression is a finite number that is not negative, but it is -3; use the divisor for an absolute factor.") HCompress(; scale = -3)
+        @test_throws ArgumentError("The divisor of the H-compress compression is an integer from 0 to 2147483647, but it is -1.") HCompress(; divisor = -1)
+        @test_throws ArgumentError HCompress(; divisor = 2^31)
+        @test_throws ArgumentError("The scale and the divisor of the H-compress compression are exclusive, but they are 1.5 and 4.") HCompress(; scale = 1.5, divisor = 4)
         #  every compression has the same two methods, encode(compression, data) and decode(compression, buffer), and the method of the type is the one that is called
         for compression in (Rice{Int32}(; npix = 3), PLIO(; npix = 3), Gzip{Int32}(), NoCompression{Int32}())
             @test applicable(encode, compression, Int16[1, 2, 3]) && applicable(decode, compression, UInt8[])
@@ -215,7 +224,8 @@ end
         ]
         for (image, scale, hex) in references
             bytes = hex2bytes(hex)
-            @test encode(HCompress(; scale), image) == bytes
+            #  (the scale of these goldens is the divisor)
+            @test encode(HCompress(; divisor = scale), image) == bytes
             decoded = decode(HCompress(), bytes)
             @test size(decoded) == size(image) && eltype(decoded) == Int32
             #  the lossless image is the same, and the lossy image has the values to the scale of the coefficients
@@ -236,12 +246,36 @@ end
         #  the scale divides the coefficients: the lossy image has the values to within the scale, and the smoothing, which has an effect on a lossy image only, changes it
         image = smoothimage(40, 30)
         for scale in (2, 4, 8)
-            bytes = encode(HCompress(; scale), image)
+            bytes = encode(HCompress(; divisor = scale), image)
             @test maximum(abs.(decode(HCompress(), bytes) .- image)) <= 2scale
             @test length(bytes) < length(encode(HCompress(), image))
             smoothed = decode(HCompress(; smooth = true), bytes)
             @test smoothed != decode(HCompress(), bytes) && maximum(abs.(smoothed .- image)) <= 2scale
         end
+        #  the noise of the pixels is that of cfitsio (fits_img_stats_int), the least of the estimates of the 2nd, 3rd, and 5th order, and a positive scale is a multiple of it
+        noisy(n1, n2) = Int32[round(Int, 100 + 30sin(i / 4) * cos(j / 3) + 6sin(7i + 5j + 3i * j) + 3cos(11i - 13j)) for i in 1:n1, j in 1:n2]
+        hnoise = FITSFiles.hnoise
+        @test hnoise(vec(noisy(20, 15)), 20, nothing) == 4.8421576 && hnoise(vec(noisy(40, 30)), 40, nothing) == 4.8421576
+        @test hnoise(vec(noisy(20, 15)), 20, 88) == 5.3161439999999995          # (the 6 pixels of 88 are not counted)
+        @test hnoise(vec(noisy(6, 40)), 6, nothing) == 7.7970112                 # (the rows of fewer than 9 pixels are one row)
+        @test hnoise(vec(Int32[(i ÷ 5) * 7 + (j % 2) for i in 1:16, j in 1:4]), 16, nothing) == 3.7213008
+        #  (the rows of 9 pixels have one difference each, and the rows of 10 pixels have two)
+        @test hnoise(vec(noisy(9, 12)), 9, nothing) == 5.144792450000001 && hnoise(vec(noisy(10, 5)), 10, nothing) == 1.2105394
+        @test hnoise(vec(Int32[(j % 3 == 0) ? 4 : (i == 5 ? 9 : 4) for i in 1:9, j in 1:6]), 9, nothing) == 5.2417895
+        @test hnoise(fill(Int32(5), 144), 12, nothing) == 0 && hnoise(Int32[1, 2, 3, 4, 5, 6], 3, nothing) == 0
+        hscale = FITSFiles.hscale
+        values = vec(noisy(20, 15))
+        @test hscale(HCompress(), values, 20, nothing) == 0
+        @test hscale(HCompress(; scale = 1.5), values, 20, nothing) == 7 && hscale(HCompress(; scale = 0.5), values, 20, nothing) == 2 && hscale(HCompress(; scale = 0.05), values, 20, nothing) == 0
+        @test hscale(HCompress(; divisor = 6), values, 20, nothing) == 6 && hscale(HCompress(; divisor = 1), values, 20, nothing) == 1 && hscale(HCompress(; scale = 1.5), values, 20, 88) == 8
+        @test hscale(HCompress(; scale = 1.5), fill(Int32(5), 144), 12, nothing) == 0
+        #  the bytes of a positive scale are those of the scale times the noise as a factor, and the tile of the scale is the same as the lossy image of the noise of its own
+        image = noisy(20, 15)
+        for scale in (0.25, 1.0, 1.5, 4.0)
+            @test encode(HCompress(; scale), image) == encode(HCompress(; divisor = hscale(HCompress(; scale), vec(image), 20, nothing)), image)
+            scale >= 1 && @test length(encode(HCompress(; scale), image)) < length(encode(HCompress(), image))
+        end
+        @test length(encode(HCompress(; scale = 4), image)) < length(encode(HCompress(; scale = 1), image))
         lossless = encode(HCompress(), image)
         @test decode(HCompress(; smooth = true), lossless) == image
         #  the compressions that are made together do not share anything

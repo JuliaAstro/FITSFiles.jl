@@ -6,20 +6,31 @@
 #  the Julia array.
 
 """
-    HCompress(; scale = 0, smooth = false)
+    HCompress(; scale = 0, divisor = 0, smooth = false)
 
-The H-compress compression of the 2-dimensional integer images of a tile (`ZCMPTYPE = 'HCOMPRESS_1'`, Sect. 10.4.4 of the standard), whose fields are the parameters `ZNAME = 'SCALE'`, the scale
-factor that the coefficients of the Haar-like transform are divided by, which is 0 (or 1) for a lossless compression, and `ZNAME = 'SMOOTH'`, whether the decompressed image is smoothed, which
-removes the blocks of a lossy compression, and is false by default. The dimensions of the image and the scale are in the compressed bytes, so the scale of the bytes is that of the decoding.
+The H-compress compression of the 2-dimensional integer images of a tile (`ZCMPTYPE = 'HCOMPRESS_1'`, Sect. 10.4.4 of the standard), whose fields are the parameter `ZNAME = 'SCALE'`, which is
+the `scale` or the `divisor`, and `ZNAME = 'SMOOTH'`, whether the decompressed image is smoothed, which removes the blocks of a lossy compression, and is false by default.
+
+The compression is lossless if the `scale` and the `divisor` are 0, which is the default. The `scale` is a floating-point number that is a multiple of the RMS noise of the tile (the least of the 2nd,
+3rd, and 5th order estimates of the background noise that cfitsio makes), so the coefficients of the transform of a tile are divided by the integer that is the scale times the noise of the tile,
+rounded. The `divisor` is the integer that divides the coefficients of every tile (`divisor = 4` divides them by 4 whatever the tile is). The `scale` and the `divisor` are exclusive, and a divisor of 0
+or 1 is lossless. The keyword `ZVAL1` is that of cfitsio: the `scale` if it is positive, and minus the `divisor` if it is negative. The divisor of the tile is in the compressed bytes, so the divisor
+of the decoding is that of the bytes.
 
 `encode(hcompress, image)` is the bytes of the image, a matrix of integers of 32 bits or less, and `decode(hcompress, bytes)` is the image, a matrix of `Int32`. A failure is an `HCompressError`.
 """
 struct HCompress <: CompressionType
-    scale::Int
+    scale::Float32
+    divisor::Int32
     smooth::Bool
-    HCompress(scale::Integer, smooth::Bool) = (scale >= 0 || throw(ArgumentError("The scale of the H-compress compression is not negative, but it is $scale.")); new(scale, smooth))
+    function HCompress(scale::Real, divisor::Integer, smooth::Bool)
+        isfinite(scale) && scale >= 0 || throw(ArgumentError("The scale of the H-compress compression is a finite number that is not negative, but it is $scale; use the divisor for an absolute factor."))
+        0 <= divisor <= typemax(Int32) || throw(ArgumentError("The divisor of the H-compress compression is an integer from 0 to $(typemax(Int32)), but it is $divisor."))
+        (scale > 0 && divisor > 0) && throw(ArgumentError("The scale and the divisor of the H-compress compression are exclusive, but they are $scale and $divisor."))
+        new(Float32(scale), divisor, smooth)
+    end
 end
-HCompress(; scale::Integer = 0, smooth::Bool = false) = HCompress(scale, smooth)
+HCompress(; scale::Real = 0, divisor::Integer = 0, smooth::Bool = false) = HCompress(scale, divisor, smooth)
 
 """
     HCompressError(msg)
@@ -408,10 +419,124 @@ function hwrite!(w, a::Vector{Int32}, first::Integer, nx::Integer, ny::Integer, 
     w
 end
 
+####    The scale of a tile: the noise of its pixels
+
+#  The median of the first `n` values of `arr`, as the C function quick_select_longlong of cfitsio gives it, which permutes the values (the median of 2 values is the first of them in order, and
+#  that of an even number is the lower middle one). The indices of the C code, which are from 0, are those of `arr` less 1
+function quickselect!(arr::AbstractVector{Int64}, n::Integer)
+    low, high = 0, n - 1
+    median = (low + high) ÷ 2
+    while true
+        high <= low && return arr[median + 1]
+        if high == low + 1
+            arr[low + 1] > arr[high + 1] && ((arr[low + 1], arr[high + 1]) = (arr[high + 1], arr[low + 1]))
+            return arr[median + 1]
+        end
+        #  the median of the low, the middle, and the high values is put at the low position
+        middle = (low + high) ÷ 2
+        arr[middle + 1] > arr[high + 1] && ((arr[middle + 1], arr[high + 1]) = (arr[high + 1], arr[middle + 1]))
+        arr[low + 1] > arr[high + 1] && ((arr[low + 1], arr[high + 1]) = (arr[high + 1], arr[low + 1]))
+        arr[middle + 1] > arr[low + 1] && ((arr[middle + 1], arr[low + 1]) = (arr[low + 1], arr[middle + 1]))
+        #  the low value, which is at the middle position now, is put at the position low + 1
+        arr[middle + 1], arr[low + 2] = arr[low + 2], arr[middle + 1]
+        ll, hh = low + 1, high
+        while true
+            ll += 1
+            while arr[low + 1] > arr[ll + 1] ll += 1 end
+            hh -= 1
+            while arr[hh + 1] > arr[low + 1] hh -= 1 end
+            hh < ll && break
+            arr[ll + 1], arr[hh + 1] = arr[hh + 1], arr[ll + 1]
+        end
+        arr[low + 1], arr[hh + 1] = arr[hh + 1], arr[low + 1]
+        hh <= median && (low = ll)
+        hh >= median && (high = hh - 1)
+    end
+end
+
+#  The median of the values of the rows, which is the mean of the 2 middle ones if there is an even number of them
+function rowsmedian!(values::AbstractVector{Float64})
+    n = length(values)
+    n == 0 && return 0.0
+    n == 1 && return values[1]
+    sort!(values)
+    (values[(n - 1) ÷ 2 + 1] + values[n ÷ 2 + 1]) / 2
+end
+
+"""
+    hnoise(values, nx, nullvalue) -> Float64
+
+The RMS noise of the background of the pixels `values` of an image whose rows have `nx` pixels, which is the least of the estimates of the 2nd, 3rd, and 5th order median absolute differences that
+`fits_img_stats_int` of cfitsio gives (R. White; Stoehr et al., 2007): for each row, the median of the absolute values of the differences `v5 - v7`, `2 v5 - v3 - v7`, and
+`6 v5 - 4 v3 - 4 v7 + v1 + v9` of the pixels that are defined, which are not those of a constant region, and then the median of the rows, times 1.0483579, 0.6052697, and 0.1772048. The pixels
+that are `nullvalue` are not counted (`nothing` has none), and an image of rows of fewer than 9 pixels is one row. The noise is 0 if there are too few pixels.
+The medians are those of the C code, which takes that of the 2nd order differences from as many differences as those of the other orders, so that its few unset values count.
+"""
+function hnoise(values::AbstractVector{<:Integer}, nx::Integer, nullvalue::Union{Integer, Nothing})
+    npix = length(values)
+    ny = npix ÷ nx
+    if nx < 9
+        nx, ny = npix, 1
+    end
+    nx < 9 && return 0.0
+    differences2, differences3, differences5 = zeros(Int64, nx), zeros(Int64, nx), zeros(Int64, nx)
+    diffs2, diffs3, diffs5 = Float64[], Float64[], Float64[]
+    row = Vector{Int64}(undef, nx)
+    for j in 1:ny
+        m = 0
+        for i in 1:nx
+            v = values[(j - 1) * nx + i]
+            (!isnothing(nullvalue) && v == nullvalue) && continue
+            row[m += 1] = v
+        end
+        m < 9 && continue
+        nvals = nvals2 = 0
+        for k in 9:m
+            v1, v3, v4, v5, v6, v7, v9 = row[k - 8], row[k - 6], row[k - 5], row[k - 4], row[k - 3], row[k - 2], row[k]
+            if !(v5 == v6 && v6 == v7)
+                differences2[nvals2 += 1] = abs(v5 - v7)
+            end
+            if !(v3 == v4 && v4 == v5 && v5 == v6 && v6 == v7)
+                nvals += 1
+                differences3[nvals] = abs(2v5 - v3 - v7)
+                differences5[nvals] = abs(6v5 - 4v3 - 4v7 + v1 + v9)
+            end
+        end
+        nvals == 0 && continue
+        if nvals == 1
+            nvals2 == 1 && push!(diffs2, differences2[1])
+            push!(diffs3, differences3[1])
+            push!(diffs5, differences5[1])
+        else
+            nvals2 > 1 && push!(diffs2, quickselect!(differences2, nvals))
+            push!(diffs3, quickselect!(differences3, nvals))
+            push!(diffs5, quickselect!(differences5, nvals))
+        end
+    end
+    noise2, noise3, noise5 = 1.0483579 * rowsmedian!(diffs2), 0.6052697 * rowsmedian!(diffs3), 0.1772048 * rowsmedian!(diffs5)
+    noise2 != 0 && noise2 < noise3 && (noise3 = noise2)
+    noise5 != 0 && noise5 < noise3 && (noise3 = noise5)
+    noise3
+end
+
+"""
+    hscale(hcompress, values, nx, nullvalue) -> Int
+
+The integer that the coefficients of the transform of the tile `values` (rows of `nx` pixels) are divided by, which is that of cfitsio: the divisor of `hcompress` if it has one, and otherwise its scale times the noise of the tile (`hnoise`)
+as a 32-bit floating-point number, rounded. It is 0 if the compression is lossless.
+"""
+function hscale(hcompress::HCompress, values::AbstractVector{<:Integer}, nx::Integer, nullvalue::Union{Integer, Nothing})
+    hcompress.divisor > 0 && return Int(hcompress.divisor)
+    hcompress.scale > 0 || return 0
+    scale = Float32(Float64(hcompress.scale) * hnoise(values, nx, nullvalue))
+    scale > 0 || return 0
+    trunc(Int, min(Float64(scale) + 0.5, Float64(typemax(Int32))))
+end
+
 """
     encode(hcompress::HCompress, image::AbstractMatrix{<:Integer}) -> Vector{UInt8}
 
-The bytes of the `image` that the H-compress algorithm gives with the scale of `hcompress`: the transform of the image, whose coefficients are divided by the scale, and the bit planes of their absolute
+The bytes of the `image` that the H-compress algorithm gives with the scale of `hcompress`: the transform of the image, whose coefficients are divided by the divisor that the scale says (`hscale`), and the bit planes of their absolute
 values that are coded by quadtrees, with the signs. The first axis of the matrix is the fast one. The values are of 32 bits or less, and are not more than the transform can hold. A failure is an `HCompressError`.
 
 The arrays that it makes are the bytes that it returns, the copy of the image that the transform changes (the transform is in place, and the image is not changed), and the buffers of the quadtrees,
@@ -426,8 +551,9 @@ function encode(hcompress::HCompress, image::AbstractMatrix{<:Integer})
         typemin(Int32) <= value <= typemax(Int32) || throw(HCompressError("The H-compress image has a value that is not a 32-bit integer."))
         a[k] = Int32(value)
     end
+    scale = hscale(hcompress, a, ny, nothing)
     htrans!(a, nx, ny)
-    digitize!(a, hcompress.scale)
+    digitize!(a, scale)
     #  the number of bit planes of each of the 3 quadrants (the first value is written apart, and is not a coefficient)
     first = a[1]
     a[1] = 0
@@ -449,7 +575,7 @@ function encode(hcompress::HCompress, image::AbstractMatrix{<:Integer})
     for (nbitplane, nqx, nqy) in ((nbitplanes[1], nx2, ny2), (nbitplanes[2], nx2, ny ÷ 2), (nbitplanes[2], nx ÷ 2, ny2), (nbitplanes[3], nx ÷ 2, ny ÷ 2))
         nbits += nbitplane * (4 * ((nqx + 1) >> 1) * ((nqy + 1) >> 1) + 20)
     end
-    w = hwrite!(BitFill(nbits), a, first, nx, ny, hcompress.scale, nbitplanes, scratch, code)
+    w = hwrite!(BitFill(nbits), a, first, nx, ny, scale, nbitplanes, scratch, code)
     finishbits!(w)
     w.bytes[1:w.pos]
 end

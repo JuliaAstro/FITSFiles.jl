@@ -44,6 +44,8 @@ end
 dir = isempty(ARGS) ? joinpath(@__DIR__, "fixtures") : ARGS[1]
 mkpath(dir)
 smooth(T, n1, n2) = T[round(Int, 100 + 30sin(i / 4) * cos(j / 3)) for i in 1:n1, j in 1:n2]
+#  an integer image with a noise of a few counts, whose scale of the noise (a positive SCALE) is not 0
+noisy(T, n1, n2) = T[round(Int, 100 + 30sin(i / 4) * cos(j / 3) + 6sin(7i + 5j + 3i * j) + 3cos(11i - 13j)) for i in 1:n1, j in 1:n2]
 noise(n1, n2, n3 = 1) = Float32[200 + 10sin(i / 5) * cos(j / 4) + 3sin(7i + 5j + 11k) for i in 1:n1, j in 1:n2, k in 1:n3]
 cases = [
     "rice_int16" => (smooth(Int16, 20, 10), (comptype = RICE_1, tile = (10, 2))),
@@ -59,6 +61,9 @@ cases = [
     "hcompress_odd_lossy" => (smooth(Int32, 33, 21), (comptype = HCOMPRESS_1, tile = (11, 7), scale = 3.0f0)),
     "hcompress_smooth" => (smooth(Int16, 32, 32), (comptype = HCOMPRESS_1, tile = (16, 16), scale = 4.0f0, smooth = 1)),
     "hcompress_odd_smooth" => (smooth(Int32, 37, 29), (comptype = HCOMPRESS_1, tile = (19, 15), scale = 6.0f0, smooth = 1)),
+    "hcompress_noise_rel" => (noisy(Int16, 40, 30), (comptype = HCOMPRESS_1, tile = (20, 15), scale = 1.5f0)),
+    "hcompress_noise_odd" => (noisy(Int32, 33, 21), (comptype = HCOMPRESS_1, tile = (11, 7), scale = 0.5f0)),
+    "hcompress_noise_abs" => (noisy(Int16, 40, 30), (comptype = HCOMPRESS_1, tile = (20, 15), scale = -6.0f0)),
     "hcompress_float32" => (noise(30, 20), (comptype = HCOMPRESS_1, tile = (30, 10), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_1)),
     "rice_float32_dither1" => (noise(30, 20), (comptype = RICE_1, tile = (30, 5), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_1)),
     "rice_float32_nodither" => (noise(30, 20), (comptype = RICE_1, tile = (30, 5), quantize = 4.0f0, method = NO_DITHER)),
