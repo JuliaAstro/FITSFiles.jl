@@ -48,6 +48,61 @@
         end
     end
 
+    #  the noise of a tile, which is the least of the three estimates that are not 0 (the noise is the scale of the quantization times the quantization level)
+    function stdev(values, nx)
+        noise2, noise3, noise5 = FITSFiles.floatnoise(values, nx)
+        noise2 != 0 && noise2 < noise3 && (noise3 = noise2)
+        noise5 != 0 && noise5 < noise3 && (noise3 = noise5)
+        noise3
+    end
+
+    @testset "the quantization of cfitsio" begin
+        #  the noises of fits_img_stats_float of cfitsio (2nd, 3rd, and 5th order) of images that have rows of 9 pixels or more, fewer, constant regions, and undefined pixels (NaN)
+        wavy(n1, n2) = Float32[200 + 10sin(i / 5) * cos(j / 4) + 3sin(7i + 5j + 3i * j) for i in 1:n1, j in 1:n2]
+        plateau(n1, n2) = Float32[round(Int, (100 + 30sin(i / 6) * cos(j / 5)) / 20) * 20 + (i % 7 == 0 ? 0.5 : 0) for i in 1:n1, j in 1:n2]
+        holes = wavy(40, 30); holes[[3, 50, 51, 400]] .= NaN32; holes[5, :] .= NaN32
+        for (image, nx, noises) in ((wavy(40, 30), 40, (2.669884558177948, 1.3053898611053467, 0.5019712081298828)),
+                                    (wavy(9, 9), 9, (2.014492905621338, 0.5703680551589966, 0.04332508103027344)),
+                                    (wavy(100, 3), 100, (2.523986910671997, 0.8300015666091919, 0.18004933505859375)),
+                                    (wavy(7, 5), 7, (3.3871833315994264, 4.1095740142807005, 3.379726758862305)),
+                                    (plateau(40, 30), 40, (20.705068525, 0.6052697, 3.5440959999999997)),
+                                    (plateau(12, 4), 12, (0.52417895, 0.0, 0.5316144)),
+                                    (holes, 40, (2.77161539413147, 1.327467760547638, 0.5323904281005859)))
+            @test FITSFiles.floatnoise(vec(image), nx) == noises
+        end
+        #  fewer than 9 pixels have no noise, and a tile of one pixel, or with an infinite pixel, or whose noise is 0, is not quantized
+        @test FITSFiles.floatnoise(Float32[5], 1) == (0, 0, 0) && FITSFiles.floatnoise(Float32[1, 3, NaN], 3) == (0, 0, 0)
+        @test isnothing(FITSFiles.quantizetile(Float32[5], 1, 4, 1, 1, 1)) && isnothing(FITSFiles.quantizetile(fill(2.5f0, 20), 5, 4, 1, 1, 1))
+        @test isnothing(FITSFiles.quantizetile(Float32[1, 2, Inf, 4, 5, 6, 7, 8, 9, 10], 10, 4, 1, 1, 1))
+        #  a tile of NaN only has the scale of a noise of 1, and the zero that puts its range above the integer of the undefined pixels
+        ints, scale, zero = FITSFiles.quantizetile(fill(NaN32, 12), 4, 4, 1, 1, 1)
+        @test all(==(FITSFiles.NULLVALUE), ints) && scale == 0.25 && zero == fma(-0.25, Float64(FITSFiles.NULLVALUE + 10), 0.0)
+        #  the tiles of cfitsio are those of ours, for the integers, the scale, and the zero of every tile, and the tiles that are not quantized (gzip of level 1, and a scale of 0), with the keyword ZBLANK
+        wavy3(n1, n2, n3 = 1) = Float32[200 + 10sin(i / 5) * cos(j / 4) + 3sin(7i + 5j + 11k) for i in 1:n1, j in 1:n2, k in 1:n3]
+        nulls = wavy3(30, 20); nulls[3, 3] = NaN32; nulls[10, 7] = NaN32; nulls[1, 20] = NaN32; nulls[:, 16] .= NaN32
+        wide = wavy3(30, 20); wide[5, 3] = 8f8; wide[7, 12] = 3f13
+        rawtable(path) = open(io -> (read(io, FITSFiles.HDU); read(io, FITSFiles.HDU; type = FITSFiles.Bintable)), path).data
+        columns(table) = (table.COMPRESSED_DATA, hasproperty(table, :GZIP_COMPRESSED_DATA) ? table.GZIP_COMPRESSED_DATA : nothing, table.ZSCALE, table.ZZERO)
+        for (name, image, tile, quantize, dither) in (("rice_float32_dither1", wavy3(30, 20), (30, 5), 4, 1), ("rice_float32_nodither", wavy3(30, 20), (30, 5), 4, 0),
+                ("rice_float32_dither2", map(x -> x > 205 ? 0.0f0 : x, wavy3(30, 20)), (30, 5), 4, 2), ("rice_float64_dither1", Float64.(wavy3(16, 12)), (16, 4), 8, 1),
+                ("rice_float32_null", nulls, (30, 5), 4, 1), ("rice_float32_null_nodither", nulls, (30, 5), 2, 0),
+                ("rice_float32_null_dither2", map(x -> x > 205 ? 0.0f0 : x, nulls), (15, 5), 4, 2), ("rice_float64_null", Float64.(nulls), (10, 4), 8, 1),
+                ("rice_float32_3d", wavy3(12, 10, 6), (12, 5, 2), 4, 1), ("rice_float32_short_rows", wavy3(20, 12), (4, 3), 4, 1),
+                ("rice_float32_tiny_tiles", wavy3(20, 12), (3, 2), 4, 1), ("rice_float32_range", wide, (30, 5), 4, 0))
+            reference = compressed(name)
+            path = joinpath(mktempdir(), "q.fits")
+            open(path, "w") do io
+                write(io, FITSFiles.HDU(Int16[], missing))
+                write(io, FITSFiles.HDU(FITSFiles.ZImage, image; tile, quantize, dither, seed = get(reference.cards, "ZDITHER0", 1)))
+            end
+            @test columns(rawtable(path)) == columns(rawtable(joinpath(dir, name * ".fits")))
+            @test get(fits(path)[2].cards, "ZBLANK", nothing) == get(reference.cards, "ZBLANK", nothing)
+            @test isequal(fits(path)[2].data, reference.data)
+        end
+        #  a tile that has a gzip of level 1 and a scale of 0 is read without loss
+        @test all(iszero, rawtable(joinpath(dir, "rice_float32_tiny_tiles.fits")).ZSCALE)
+    end
+
     @testset "H-compress" begin
         #  the lossless and the lossy images, with the smoothing of the header, which are those that cfitsio gives back
         for name in ("hcompress_int32", "hcompress_int16_lossy", "hcompress_odd_lossy", "hcompress_smooth", "hcompress_odd_smooth")
@@ -201,7 +256,7 @@
                 got = hdu.data
                 @test eltype(got) == T && size(got) == size(image)
                 #  the error is at most half the scale, which is the noise in units of 1/8
-                limit = maximum(FITSFiles.tilenoise(vec(image[:, j:j + 2])) for j in 1:3:12) / 8 / 2
+                limit = maximum(stdev(vec(image[:, j:j + 2]), 30) for j in 1:3:12) / 8 / 2
                 @test maximum(abs.(got .- image)) <= limit * (1 + 8eps(T)) + 4eps(T) * 213
                 @test hdu.cards["ZQUANTIZ"] == ("NO_DITHER", "SUBTRACTIVE_DITHER_1", "SUBTRACTIVE_DITHER_2")[dither + 1]
                 @test hdu.cards["FZQVALUE"] == 8
@@ -263,9 +318,8 @@
             image = Float32[200 + 10sin(i / 50) + 3sin(7i) for i in 1:25000]
             @test hdu_maxdiff(roundtrip(image; tile = (25000,)).data, image) < 1
             @test FITSFiles.ditherrandoms(25000, 1, 1)[1:3] == FITSFiles.ditherrandoms(25000, 1, 1)[1:3]
-            #  the noise of a few values is their deviation
-            @test hdu_maxdiff(roundtrip(Float32[1, 2, 4, 8, 16, 32]; tile = (3,)).data, Float32[1, 2, 4, 8, 16, 32]) < 2
-            @test FITSFiles.tilenoise(Float32[5]) == 0 && FITSFiles.tilenoise(Float32[1, 3, NaN]) ≈ sqrt(2)
+            #  the values of a tile of fewer than 9 pixels have no noise, and are not quantized
+            @test roundtrip(Float32[1, 2, 4, 8, 16, 32]; tile = (3,)).data == Float32[1, 2, 4, 8, 16, 32]
         end
 
         @testset "tiles that are not compressed, and an HDU of no tiles" begin

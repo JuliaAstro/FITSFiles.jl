@@ -421,9 +421,9 @@ end
 
 ####    The scale of a tile: the noise of its pixels
 
-#  The median of the first `n` values of `arr`, as the C function quick_select_longlong of cfitsio gives it, which permutes the values (the median of 2 values is the first of them in order, and
+#  The median of the first `n` values of `arr`, as the C functions quick_select_longlong and quick_select_float of cfitsio give it, which permutes the values (the median of 2 values is the first of them in order, and
 #  that of an even number is the lower middle one). The indices of the C code, which are from 0, are those of `arr` less 1
-function quickselect!(arr::AbstractVector{Int64}, n::Integer)
+function quickselect!(arr::AbstractVector{<:Real}, n::Integer)
     low, high = 0, n - 1
     median = (low + high) ÷ 2
     while true

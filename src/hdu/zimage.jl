@@ -409,47 +409,107 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     kards
 end
 
-#  The tile of the pixels of a quantized tile: the noise of the values, which is the median of the third differences of the values that are numbers (Stoehr et al., 2007, as cfitsio does it)
-function tilenoise(values::AbstractVector{<:AbstractFloat})
-    good = Float64[value for value in values if isfinite(value)]
-    n = length(good)
-    n < 2 && return 0.0
-    if n < 5
-        mean = sum(good) / n
-        return sqrt(sum(abs2, good .- mean) / (n - 1))
+#  The integer of an undefined pixel (NaN) of a quantized tile, which is that of cfitsio, and the number of the integers that cfitsio keeps from it for the reserved values
+const NULLVALUE = -2147483647
+const RESERVEDVALUES = 10
+
+#  The noise of the pixels `values` of a tile whose rows have `nx` pixels, as FnNoise5_float and FnNoise5_double of cfitsio (R. White; Stoehr et al., 2007) estimate it: for each row of the pixels that
+#  are not NaN, the median of the absolute values of the differences `v5 - v7` (2nd order), `2 v5 - v3 - v7` (3rd), and `6 v5 - 4 v3 - 4 v7 + v1 + v9` (5th) of the pixels, which are not those of a constant
+#  region, and then the median of the rows, times 1.0483579, 0.6052697, and 0.1772048. The arithmetic is that of the type of the pixels, and the medians are those of the C code, which takes that of
+#  the 2nd order differences from as many differences as those of the other orders, so that its unset values count (see `hnoise`). A tile of rows of fewer than 9 pixels is one row, and the noises
+#  are 0 if there are too few pixels. The result is the 2nd, 3rd, and 5th order noises.
+function floatnoise(values::AbstractVector{T}, nx::Integer) where T <: AbstractFloat
+    npix = length(values)
+    ny = npix ÷ nx
+    if nx < 9
+        nx, ny = npix, 1
     end
-    differences = [abs(2 * good[i] - good[i - 2] - good[i + 2]) for i in 3:n - 2]
-    sort!(differences)
-    0.6052697 * differences[(length(differences) + 1) ÷ 2]
+    nx < 9 && return (0.0, 0.0, 0.0)
+    differences2, differences3, differences5 = zeros(T, nx), zeros(T, nx), zeros(T, nx)
+    diffs2, diffs3, diffs5 = Float64[], Float64[], Float64[]
+    row = Vector{T}(undef, nx)
+    for j in 1:ny
+        m = 0
+        for i in 1:nx
+            v = values[(j - 1) * nx + i]
+            isnan(v) && continue
+            row[m += 1] = v
+        end
+        m < 9 && continue
+        nvals = nvals2 = 0
+        for k in 9:m
+            v1, v3, v4, v5, v6, v7, v9 = row[k - 8], row[k - 6], row[k - 5], row[k - 4], row[k - 3], row[k - 2], row[k]
+            if !(v5 == v6 && v6 == v7)
+                differences2[nvals2 += 1] = abs(v5 - v7)
+            end
+            if !(v3 == v4 && v4 == v5 && v5 == v6 && v6 == v7)
+                nvals += 1
+                differences3[nvals] = abs(2v5 - v3 - v7)
+                differences5[nvals] = abs(fma(T(6), v5, -4v3) - 4v7 + v1 + v9)
+            end
+        end
+        nvals == 0 && continue
+        if nvals == 1
+            nvals2 == 1 && push!(diffs2, differences2[1])
+            push!(diffs3, differences3[1])
+            push!(diffs5, differences5[1])
+        else
+            nvals2 > 1 && push!(diffs2, quickselect!(differences2, nvals))
+            push!(diffs3, quickselect!(differences3, nvals))
+            push!(diffs5, quickselect!(differences5, nvals))
+        end
+    end
+    1.0483579 * rowsmedian!(diffs2), 0.6052697 * rowsmedian!(diffs3), 0.1772048 * rowsmedian!(diffs5)
 end
 
-#  The quantization of a tile of floating-point values, which is its integers, the scale and the zero of its values (Eq. 14): I = round((F - ZZERO) / ZSCALE + R - 0.5) for the random
-#  number R of the subtractive dither (round(F - ZZERO) / ZSCALE) without the dither, a NaN is `blank`, and a 0.0 of the second dither is `ZEROVALUE`. It is nothing if the values cannot be quantized
-#  (an infinite value, or values that are all one value, or that have a range of more than 2^30 of the scale), which are compressed without loss.
-function quantizetile(values::AbstractVector{<:AbstractFloat}, quantize::Real, dither::Integer, row::Integer, seed::Integer, blank::Integer)
+#  The quantization of a tile of floating-point values, as `fits_quantize_float` and `fits_quantize_double` of cfitsio make it, which is its integers, the scale and the zero of its values (Eq. 14):
+#  I = NINT((F - ZZERO) / ZSCALE + R - 0.5) for the random number R of the subtractive dither, and NINT((F - ZZERO) / ZSCALE) without the dither, a NaN is `NULLVALUE`, and a 0.0 of the second
+#  dither is `ZEROVALUE`. The scale is the least of the noises of the tile (`floatnoise`) over the quantization level `quantize`. The zero is the least value, which is moved to a multiple of the scale,
+#  if the integers are positive (they are all above `NULLVALUE`, if the tile has a NaN or the dither is the second), or the middle of the range if it is too wide. The rows of the tile have `nx`
+#  pixels. With `centered` (H-compress, whose transform has 32-bit coefficients) the zero is the middle of the range in these cases too, so that the integers are small. The result is nothing if the values cannot be quantized (a tile of one pixel, an infinite value, or a noise that is 0, or a range of more than 2^32 of the scale), which are compressed
+#  without loss.
+function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, dither::Integer, row::Integer, seed::Integer; centered::Bool = false) where T <: AbstractFloat
+    npix = length(values)
+    npix <= 1 && return nothing
     any(isinf, values) && return nothing
-    good = Float64[value for value in values if !isnan(value)]
-    isempty(good) && return (fill(Int32(blank), length(values)), 1.0, 0.0)
-    low, high = extrema(good)
-    high > low || return nothing
-    noise = tilenoise(values)
-    scale = noise > 0 ? noise / quantize : (high - low) / 2^24
-    (high - low) / scale <= 2^30 || return nothing
-    zero = low + (high - low) / 2
-    randoms = dither > 0 ? ditherrandoms(length(values), row, seed) : nothing
-    ints = Vector{Int32}(undef, length(values))
+    good = [value for value in values if !isnan(value)]
+    ngood = length(good)
+    if ngood == 0
+        minval, maxval, stdev = zero(T), one(T), 1.0
+    else
+        minval, maxval = extrema(good)
+        noise2, noise3, noise5 = floatnoise(values, nx)
+        stdev = noise3
+        noise2 != 0 && noise2 < stdev && (stdev = noise2)
+        noise5 != 0 && noise5 < stdev && (stdev = noise5)
+    end
+    delta = stdev / Float64(Float32(quantize))
+    delta == 0 && return nothing
+    (maxval - minval) / delta > 2 * 2147483647.0 - RESERVEDVALUES && return nothing
+    if centered && (ngood != npix || dither == 2)
+        zero_ = Float64(minval + maxval) / 2
+    elseif ngood != npix || dither == 2
+        zero_ = fma(-delta, Float64(NULLVALUE + RESERVEDVALUES), Float64(minval))
+    elseif (maxval - minval) / delta < 2147483647.0 - RESERVEDVALUES
+        zero_ = trunc(Int64, Float64(minval) / delta + 0.5) * delta
+    else
+        zero_ = Float64(minval + maxval) / 2
+    end
+    nint(x) = x >= 0 ? trunc(Int32, x + 0.5) : trunc(Int32, x - 0.5)
+    randoms = dither > 0 ? ditherrandoms(npix, row, seed) : nothing
+    ints = Vector{Int32}(undef, npix)
     for (k, value) in enumerate(values)
         ints[k] = if isnan(value)
-            blank
+            NULLVALUE
         elseif dither == 2 && value == 0
             ZEROVALUE
         elseif dither > 0
-            round(Int32, (Float64(value) - zero) / scale + randoms[k] - 0.5)
+            nint((Float64(value) - zero_) / delta + randoms[k] - 0.5)
         else
-            round(Int32, (Float64(value) - zero) / scale)
+            nint((Float64(value) - zero_) / delta)
         end
     end
-    (ints, scale, zero)
+    (ints, delta, zero_)
 end
 
 #  The bytes of the tile of the integers or of the pixels `values` of the compression of a type
@@ -488,7 +548,7 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards)
     quantized = type <: AbstractFloat && !isnothing(fields.parameters) && fields.quantization != "" && any(card -> card.key == "FZQVALUE", cards)
     quantize = quantized ? Float64(cards["FZQVALUE"]) : nothing
     dither = quantized ? findfirst(==(fields.quantization), ZIMAGEQUANTIZATIONS) - 1 : 0
-    blank = quantized && any(isnan, image) ? -2147483648 : nothing
+    blank = quantized && any(isnan, image) ? NULLVALUE : nothing
     ntiles = ntuple(d -> cld(shape[d], tile[d]), N)
     rows = prod(ntiles)
     plio = fields.algorithm == "PLIO_1"
@@ -508,15 +568,16 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards)
         gzipped[row] = UInt8[]
         masks[row] = fields.maskcompression == "PLIO_1" ? Int16[] : UInt8[]
         if quantized
-            quantization = quantizetile(values, quantize, dither, row, fields.dither, something(blank, -2147483648))
+            quantization = quantizetile(values, length(ranges[1]), quantize, dither, row, fields.dither; centered = fields.algorithm == "HCOMPRESS_1")
             if isnothing(quantization)
-                gzipped[row] = encode(Gzip{type}(), values)
-                zscale[row], zzero[row] = 1.0, 0.0
+                #  (as cfitsio has them: gzip of level 1, and a scale and a zero of 0)
+                gzipped[row] = encode(Gzip{type}(; level = 1), values)
+                zscale[row], zzero[row] = 0.0, 0.0
             else
                 ints, zscale[row], zzero[row] = quantization
                 masked = false
                 if masking
-                    mask = maskpixels!(ints, something(blank, -2147483648))
+                    mask = maskpixels!(ints, NULLVALUE)
                     isnothing(mask) || (masks[row] = compressmask(fields.maskcompression, mask); masked = true)
                 end
                 compressed[row] = compresstile(tilecompression(fields, length(values), Int32), ints, length.(ranges); undefined = masked ? nothing : blank)
