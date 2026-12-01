@@ -110,13 +110,17 @@ The keywords of the HDU that is made are:
   its background noise that cfitsio makes, `FITSFiles.hnoise`; the pixels that are `BLANK` are not counted), so the coefficients are divided by the integer that is the scale times the noise of the tile, rounded
   (`scale = 1.5`); and a `divisor` is the integer factor itself (`divisor = 4` divides by 4 in every tile). The factor of each tile is in its bytes, and `ZVAL1` is the `scale`, or minus the `divisor`,
   which is kept when the data of an HDU that is read are compressed again. `smooth` is `ZVAL` of `SMOOTH`.
+  `PLIO` has no negative integers, so the unsigned 16-bit integers (`UInt16`, stored as `Int16` with `BZERO = 32768`) are stored 32768 higher in its tiles, which cfitsio does too (the standard does not say it),
+  and are lowered when the tiles are read: the tiles are those of cfitsio, and the files of each are read by the other. An undefined pixel (`BLANK`) of such an image is kept by this package, but
+  cfitsio compares `BLANK` with the raised integers, so it does not see it.
 - `tile`: the size of the tiles, the first axis whole and one of the others if it is `nothing`; a shorter tuple has 1 for the other axes.
 - `quantize = 4`: the floating-point values are quantized with a scale of the noise of the tile divided by this number, which is `FZQVALUE` of the header. The noise is the least of the 2nd, 3rd,
   and 5th order estimates of the background noise of the tile that cfitsio makes for the floating-point values (`FITSFiles.floatnoise`; the rows of the tile are those of its first axis, and a `NaN`
   is not counted), and the zero is the least value, moved to a multiple of the scale, or, if the tile has a `NaN` or the dither is the second, one that puts the integers just above that of the undefined
-  pixels, as cfitsio does it. If it is `nothing` the values are not quantized, which is only for `Gzip`, and they are compressed without loss. A tile that cannot be quantized (a single pixel, an infinite value,
+  pixels, as cfitsio does it. A negative `quantize` is an absolute scale: the scale of every tile is its absolute value (`quantize = -0.01` is a step of 0.01 whatever the noise, and then only the range
+  of the tile is used), which is `FZQVALUE` as well. If it is `nothing`, or 0 (as in `fits_set_quantize_level` of cfitsio), the values are not quantized, which is only for `Gzip`, and they are compressed without loss. A tile that cannot be quantized (a single pixel, an infinite value,
   a noise of 0, or a range of more than 2^32 of the scale) is compressed without loss by gzip of level 1, as cfitsio does, in the column `GZIP_COMPRESSED_DATA`, with a `ZSCALE` and a `ZZERO` of 0.
-  The integers, the scales, and the zeros of the tiles are exactly those of cfitsio, for 1440 images of `Float32` and `Float64` of 10 tile shapes, 8 kinds of values (with `NaN`, zeros, and a wide range),
+  The integers, the scales, and the zeros of the tiles are exactly those of cfitsio, for 2700 more images of 5 absolute scales, and for 1440 images of `Float32` and `Float64` of 10 tile shapes, 8 kinds of values (with `NaN`, zeros, and a wide range),
   3 quantization levels, and 3 dithers, but for one thing: cfitsio fuses a multiplication and an addition in the 5th order noise and in the zero of the undefined pixels (on the processors of Apple and
   of ARM that were tested, as the compilers do), and so does Julia here (`fma`), where the cfitsio of a processor that does not may differ in the last bits of `ZSCALE` and `ZZERO`. The same holds for `HCompress`, whose
   transform has 64-bit integers as that of cfitsio for 32-bit integers has, so the integers near those of the undefined pixels, and those near the limits of 32 bits, are not changed by the transform of a lossless
