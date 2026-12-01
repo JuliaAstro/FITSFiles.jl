@@ -114,6 +114,9 @@ The keywords of the HDU that is made are:
   and are lowered when the tiles are read: the tiles are those of cfitsio, and the files of each are read by the other. An undefined pixel (`BLANK`) of such an image is kept by this package, but
   cfitsio compares `BLANK` with the raised integers, so it does not see it.
 - `tile`: the size of the tiles, the first axis whole and one of the others if it is `nothing`; a shorter tuple has 1 for the other axes.
+  The tiles of `HCompress` are of two dimensions of 4 pixels or more, and so is the last tile of each axis, as cfitsio has it (it refuses a smaller tile, and cannot read a tile of one pixel); the error
+  of a tile that is too small says the size that cfitsio would use. The default tile of `HCompress` is cfitsio's: the whole first axis, and all of the rows if there are 30 or fewer, or 16 (14 to 30 if the
+  last tile would have fewer than 4 rows), which is the same for 4 to 140 rows.
 - `quantize = 4`: the floating-point values are quantized with a scale of the noise of the tile divided by this number, which is `FZQVALUE` of the header. The noise is the least of the 2nd, 3rd,
   and 5th order estimates of the background noise of the tile that cfitsio makes for the floating-point values (`FITSFiles.floatnoise`; the rows of the tile are those of its first axis, and a `NaN`
   is not counted), and the zero is the least value, moved to a multiple of the scale, or, if the tile has a `NaN` or the dither is the second, one that puts the integers just above that of the undefined
