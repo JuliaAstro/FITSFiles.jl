@@ -114,7 +114,7 @@ end
 
 #  Shuffle the `n` elements of a at the `stride`, so the elements of the even indices (from 0) are first, and then those of the odd indices, as the transform groups the coefficients by order
 #  (`first` is the index of the first element)
-function shuffle!(a::AbstractVector{Int32}, first::Integer, n::Integer, stride::Integer, tmp::Vector{Int32})
+function shuffle!(a::AbstractVector{Int64}, first::Integer, n::Integer, stride::Integer, tmp::Vector{Int64})
     #  copy the odd elements to tmp
     k = 0
     for i in 1:2:n - 1
@@ -136,10 +136,10 @@ function shuffle!(a::AbstractVector{Int32}, first::Integer, n::Integer, stride::
 end
 
 #  The H-transform of the image of `nx` rows of `ny` pixels (the pixel of the row `i` and column `j` is a[i * ny + j + 1])
-function htrans!(a::Vector{Int32}, nx::Integer, ny::Integer)
+function htrans!(a::Vector{Int64}, nx::Integer, ny::Integer)
     nmax = max(nx, ny)
     log2n = hlog2(nmax)
-    tmp = Vector{Int32}(undef, (nmax + 1) ÷ 2)
+    tmp = Vector{Int64}(undef, (nmax + 1) ÷ 2)
     shift = 0
     mask = -2
     mask2 = mask << 1
@@ -162,10 +162,10 @@ function htrans!(a::Vector{Int32}, nx::Integer, ny::Integer)
                 hy = (a11 - a10 + a01 - a00) >> shift
                 hc = (a11 - a10 - a01 + a00) >> shift
                 #  throw away the 2 bottom bits of h0, and the bottom bit of hx and hy, rounded the same for positive and negative numbers
-                a[s10 + 2] = hc % Int32
-                a[s10 + 1] = (((hx >= 0) ? (hx + prnd) : hx) & mask) % Int32
-                a[s00 + 2] = (((hy >= 0) ? (hy + prnd) : hy) & mask) % Int32
-                a[s00 + 1] = (((h0 >= 0) ? (h0 + prnd2) : (h0 + nrnd2)) & mask2) % Int32
+                a[s10 + 2] = hc % Int64
+                a[s10 + 1] = (((hx >= 0) ? (hx + prnd) : hx) & mask) % Int64
+                a[s00 + 2] = (((hy >= 0) ? (hy + prnd) : hy) & mask) % Int64
+                a[s00 + 1] = (((h0 >= 0) ? (h0 + prnd2) : (h0 + nrnd2)) & mask2) % Int64
                 s00 += 2
                 s10 += 2
                 j += 2
@@ -175,8 +175,8 @@ function htrans!(a::Vector{Int32}, nx::Integer, ny::Integer)
                 a00, a10 = Int(a[s00 + 1]), Int(a[s10 + 1])
                 h0 = (a10 + a00) << (1 - shift)
                 hx = (a10 - a00) << (1 - shift)
-                a[s10 + 1] = (((hx >= 0) ? (hx + prnd) : hx) & mask) % Int32
-                a[s00 + 1] = (((h0 >= 0) ? (h0 + prnd2) : (h0 + nrnd2)) & mask2) % Int32
+                a[s10 + 1] = (((hx >= 0) ? (hx + prnd) : hx) & mask) % Int64
+                a[s00 + 1] = (((h0 >= 0) ? (h0 + prnd2) : (h0 + nrnd2)) & mask2) % Int64
             end
             i += 2
         end
@@ -188,15 +188,15 @@ function htrans!(a::Vector{Int32}, nx::Integer, ny::Integer)
                 a00, a01 = Int(a[s00 + 1]), Int(a[s00 + 2])
                 h0 = (a01 + a00) << (1 - shift)
                 hy = (a01 - a00) << (1 - shift)
-                a[s00 + 2] = (((hy >= 0) ? (hy + prnd) : hy) & mask) % Int32
-                a[s00 + 1] = (((h0 >= 0) ? (h0 + prnd2) : (h0 + nrnd2)) & mask2) % Int32
+                a[s00 + 2] = (((hy >= 0) ? (hy + prnd) : hy) & mask) % Int64
+                a[s00 + 1] = (((h0 >= 0) ? (h0 + prnd2) : (h0 + nrnd2)) & mask2) % Int64
                 s00 += 2
                 j += 2
             end
             if oddy == 1
                 #  the corner element
                 h0 = Int(a[s00 + 1]) << (2 - shift)
-                a[s00 + 1] = (((h0 >= 0) ? (h0 + prnd2) : (h0 + nrnd2)) & mask2) % Int32
+                a[s00 + 1] = (((h0 >= 0) ? (h0 + prnd2) : (h0 + nrnd2)) & mask2) % Int64
             end
         end
         #  shuffle in each dimension to group the coefficients by order
@@ -220,19 +220,19 @@ function htrans!(a::Vector{Int32}, nx::Integer, ny::Integer)
 end
 
 #  Divide the coefficients by the scale, rounded away from zero by half of it
-function digitize!(a::Vector{Int32}, scale::Integer)
+function digitize!(a::Vector{Int64}, scale::Integer)
     scale <= 1 && return a
     d = (scale + 1) ÷ 2 - 1
     for k in eachindex(a)
         v = Int(a[k])
-        a[k] = (((v > 0) ? (v + d) : (v - d)) ÷ scale) % Int32
+        a[k] = (((v > 0) ? (v + d) : (v - d)) ÷ scale) % Int64
     end
     a
 end
 
 #  The 4-bit values of the bit `bit` of the 2x2 blocks of the quadrant of `nx` rows and `ny` columns that begins at `first` (the stride of a row is `n`), which are in `b`:
 #  the bit of the pixel of the row and column of the block, the next column, the next row, and the next row and column, are the bits 3, 2, 1, and 0
-function qtreeonebit!(b::Vector{UInt8}, a::Vector{Int32}, first::Integer, n::Integer, nx::Integer, ny::Integer, bit::Integer)
+function qtreeonebit!(b::Vector{UInt8}, a::Vector{Int64}, first::Integer, n::Integer, nx::Integer, ny::Integer, bit::Integer)
     bitof(index) = (abs(Int(a[first + index + 1])) >> bit) & 1
     k = 0
     i = 0
@@ -339,7 +339,7 @@ end
 
 #  The bit planes of a quadrant of `nqx` rows and `nqy` columns that begins at `first` (the stride of a row is `n`), from the highest, each as the quadtree of its 4-bit blocks, or as the
 #  blocks as they are if the quadtree is not smaller
-function qtreeencode!(w, a::Vector{Int32}, first::Integer, n::Integer, nqx::Integer, nqy::Integer, nbitplanes::Integer, scratch::Vector{UInt8}, code::CodeBuffer)
+function qtreeencode!(w, a::Vector{Int64}, first::Integer, n::Integer, nqx::Integer, nqy::Integer, nbitplanes::Integer, scratch::Vector{UInt8}, code::CodeBuffer)
     nbitplanes == 0 && return nothing
     nqmax = max(nqx, nqy)
     log2n = hlog2(nqmax)
@@ -391,7 +391,7 @@ end
 
 #  The bits of the transformed and digitized image `a` of `nx` columns and `ny` rows (`first`, which is the sum of all the pixels, is not compressed, and is 0 in `a`, and the signs are those of the values), which
 #  are put in the writer: the header, the bit planes of the 3 quadrants, and the signs. `a` is not changed. The buffers of the quadtrees are made once.
-function hwrite!(w, a::Vector{Int32}, first::Integer, nx::Integer, ny::Integer, scale::Integer, nbitplanes, scratch::Vector{UInt8}, code::CodeBuffer)
+function hwrite!(w, a::Vector{Int64}, first::Integer, nx::Integer, ny::Integer, scale::Integer, nbitplanes, scratch::Vector{UInt8}, code::CodeBuffer)
     for byte in HCOMPRESSMAGIC
         putbits!(w, byte, 8)
     end
@@ -546,10 +546,10 @@ function encode(hcompress::HCompress, image::AbstractMatrix{<:Integer})
     ny, nx = size(image)
     (ny >= 1 && nx >= 1) || throw(HCompressError("The H-compress image has $ny rows and $nx columns, but it has at least one of each."))
     nel = nx * ny
-    a = Vector{Int32}(undef, nel)
+    a = Vector{Int64}(undef, nel)
     for (k, value) in enumerate(image)
         typemin(Int32) <= value <= typemax(Int32) || throw(HCompressError("The H-compress image has a value that is not a 32-bit integer."))
-        a[k] = Int32(value)
+        a[k] = Int64(value)
     end
     scale = hscale(hcompress, a, ny, nothing)
     htrans!(a, nx, ny)
@@ -607,7 +607,7 @@ function gethuffman!(r::BitReader)
 end
 
 #  The inverse of `shuffle!`: the first half of the `n` elements of a at the `stride` goes to the elements of the even indices, and the second half to those of the odd indices
-function unshuffle!(a::AbstractVector{Int32}, first::Integer, n::Integer, stride::Integer, tmp::Vector{Int32})
+function unshuffle!(a::AbstractVector{Int64}, first::Integer, n::Integer, stride::Integer, tmp::Vector{Int64})
     nhalf = (n + 1) >> 1
     #  copy the second half to tmp
     k = 0
@@ -663,8 +663,8 @@ function qtreeexpand!(r::BitReader, a::Vector{UInt8}, nx::Integer, ny::Integer)
 end
 
 #  Insert the bit `bit` of the 4-bit values of the blocks of the quadrant of `nx` rows and `ny` columns that begins at `first` (the stride of a row is `n`)
-function qtreebitins!(b::Vector{Int32}, first::Integer, n::Integer, a::Vector{UInt8}, nx::Integer, ny::Integer, bit::Integer)
-    set!(index, v) = (b[first + index + 1] |= Int32(v & 1) << bit)
+function qtreebitins!(b::Vector{Int64}, first::Integer, n::Integer, a::Vector{UInt8}, nx::Integer, ny::Integer, bit::Integer)
+    set!(index, v) = (b[first + index + 1] |= Int64(v & 1) << bit)
     k = 0
     i = 0
     while i < nx - 1
@@ -707,7 +707,7 @@ function qtreebitins!(b::Vector{Int32}, first::Integer, n::Integer, a::Vector{UI
 end
 
 #  The bit planes of a quadrant of `nqx` rows and `nqy` columns that begins at `first` (the stride of a row is `n`) are read from the highest
-function qtreedecode!(r::BitReader, a::Vector{Int32}, first::Integer, n::Integer, nqx::Integer, nqy::Integer, nbitplanes::Integer)
+function qtreedecode!(r::BitReader, a::Vector{Int64}, first::Integer, n::Integer, nqx::Integer, nqy::Integer, nbitplanes::Integer)
     nbitplanes == 0 && return nothing
     nqmax = max(nqx, nqy)
     log2n = hlog2(nqmax)
@@ -753,7 +753,7 @@ end
 
 #  The smoothing of the coefficients of the transform of the part of `nxtop` rows and `nytop` columns of a (the stride of a row is `ny`), which are changed towards the values that match the
 #  neighbours, by at most half of the scale
-function hsmooth!(a::Vector{Int32}, nxtop::Integer, nytop::Integer, ny::Integer, scale::Integer)
+function hsmooth!(a::Vector{Int64}, nxtop::Integer, nytop::Integer, ny::Integer, scale::Integer)
     smax = scale >> 1
     smax <= 0 && return a
     ny2 = ny << 1
@@ -772,7 +772,7 @@ function hsmooth!(a::Vector{Int32}, nxtop::Integer, nytop::Integer, ny::Integer,
                 s = diff - (at(s10) << 3)
                 s = s >= 0 ? s >> 3 : (s + 7) >> 3
                 s = max(min(s, smax), -smax)
-                a[s10 + 1] = (at(s10) + s) % Int32
+                a[s10 + 1] = (at(s10) + s) % Int64
             end
             s00 += 2
             s10 += 2
@@ -792,7 +792,7 @@ function hsmooth!(a::Vector{Int32}, nxtop::Integer, nytop::Integer, ny::Integer,
                 s = diff - (at(s00 + 1) << 3)
                 s = s >= 0 ? s >> 3 : (s + 7) >> 3
                 s = max(min(s, smax), -smax)
-                a[s00 + 2] = (at(s00 + 1) + s) % Int32
+                a[s00 + 2] = (at(s00 + 1) + s) % Int64
             end
             s00 += 2
             s10 += 2
@@ -819,7 +819,7 @@ function hsmooth!(a::Vector{Int32}, nxtop::Integer, nytop::Integer, ny::Integer,
                 s = diff - (at(s10 + 1) << 6)
                 s = s >= 0 ? s >> 6 : (s + 63) >> 6
                 s = max(min(s, smax), -smax)
-                a[s10 + 2] = (at(s10 + 1) + s) % Int32
+                a[s10 + 2] = (at(s10 + 1) + s) % Int64
             end
             s00 += 2
             s10 += 2
@@ -829,12 +829,12 @@ function hsmooth!(a::Vector{Int32}, nxtop::Integer, nytop::Integer, ny::Integer,
 end
 
 #  The inverse of the H-transform of the image of `nx` rows of `ny` pixels, with the smoothing if `smooth` is true
-function hinv!(a::Vector{Int32}, nx::Integer, ny::Integer, smooth::Bool, scale::Integer)
+function hinv!(a::Vector{Int64}, nx::Integer, ny::Integer, smooth::Bool, scale::Integer)
     nmax = max(nx, ny)
     log2n = hlog2(nmax)
     #  (the image of one pixel is the sum of the pixels, which has not been transformed)
     log2n == 0 && return a
-    tmp = Vector{Int32}(undef, (nmax + 1) ÷ 2)
+    tmp = Vector{Int64}(undef, (nmax + 1) ÷ 2)
     shift = 1
     bit0 = 1 << (log2n - 1)
     bit1 = bit0 << 1
@@ -850,7 +850,7 @@ function hinv!(a::Vector{Int32}, nx::Integer, ny::Integer, smooth::Bool, scale::
     nrnd2 = prnd2 - 1
     #  round h0 to a multiple of bit2
     a0 = Int(a[1])
-    a[1] = ((a0 + ((a0 >= 0) ? prnd2 : nrnd2)) & mask2) % Int32
+    a[1] = ((a0 + ((a0 >= 0) ? prnd2 : nrnd2)) & mask2) % Int64
     nxtop, nytop, nxf, nyf = 1, 1, nx, ny
     c = 1 << log2n
     for k in log2n - 1:-1:0
@@ -901,10 +901,10 @@ function hinv!(a::Vector{Int32}, nx::Integer, ny::Integer, smooth::Bool, scale::
                 lowbit1 = (hc ⊻ hx ⊻ hy) & bit1
                 h0 = (h0 >= 0) ? (h0 + lowbit0 - lowbit1) : (h0 + ((lowbit0 == 0) ? lowbit1 : (lowbit0 - lowbit1)))
                 #  divide the sums by 2 (4 the last time)
-                a[s10 + 2] = ((h0 + hx + hy + hc) >> shift) % Int32
-                a[s10 + 1] = ((h0 + hx - hy - hc) >> shift) % Int32
-                a[s00 + 2] = ((h0 - hx + hy - hc) >> shift) % Int32
-                a[s00 + 1] = ((h0 - hx - hy + hc) >> shift) % Int32
+                a[s10 + 2] = ((h0 + hx + hy + hc) >> shift) % Int64
+                a[s10 + 1] = ((h0 + hx - hy - hc) >> shift) % Int64
+                a[s00 + 2] = ((h0 - hx + hy - hc) >> shift) % Int64
+                a[s00 + 1] = ((h0 - hx - hy + hc) >> shift) % Int64
                 s00 += 2
                 s10 += 2
                 j += 2
@@ -915,8 +915,8 @@ function hinv!(a::Vector{Int32}, nx::Integer, ny::Integer, smooth::Bool, scale::
                 hx = ((hx >= 0) ? (hx + prnd1) : (hx + nrnd1)) & mask1
                 lowbit1 = hx & bit1
                 h0 = (h0 >= 0) ? (h0 - lowbit1) : (h0 + lowbit1)
-                a[s10 + 1] = ((h0 + hx) >> shift) % Int32
-                a[s00 + 1] = ((h0 - hx) >> shift) % Int32
+                a[s10 + 1] = ((h0 + hx) >> shift) % Int64
+                a[s00 + 1] = ((h0 - hx) >> shift) % Int64
             end
             i += 2
         end
@@ -929,14 +929,14 @@ function hinv!(a::Vector{Int32}, nx::Integer, ny::Integer, smooth::Bool, scale::
                 hy = ((hy >= 0) ? (hy + prnd1) : (hy + nrnd1)) & mask1
                 lowbit1 = hy & bit1
                 h0 = (h0 >= 0) ? (h0 - lowbit1) : (h0 + lowbit1)
-                a[s00 + 2] = ((h0 + hy) >> shift) % Int32
-                a[s00 + 1] = ((h0 - hy) >> shift) % Int32
+                a[s00 + 2] = ((h0 + hy) >> shift) % Int64
+                a[s00 + 1] = ((h0 - hy) >> shift) % Int64
                 s00 += 2
                 j += 2
             end
             if oddy == 1
                 #  the corner element
-                a[s00 + 1] = (Int(a[s00 + 1]) >> shift) % Int32
+                a[s00 + 1] = (Int(a[s00 + 1]) >> shift) % Int64
             end
         end
         #  divide all the masks and the rounding values by 2
@@ -967,7 +967,7 @@ function decode(hcompress::HCompress, bytes::AbstractVector{UInt8})
     sumall = getint!(r, 8)
     nbitplanes = [Int(b) for b in takebytes!(r, 3)]
     nel = nx * ny
-    a = zeros(Int32, nel)
+    a = zeros(Int64, nel)
     nx2, ny2 = (nx + 1) >> 1, (ny + 1) >> 1
     startbits!(r)
     qtreedecode!(r, a, 0, ny, nx2, ny2, nbitplanes[1])
@@ -981,12 +981,12 @@ function decode(hcompress::HCompress, bytes::AbstractVector{UInt8})
     for k in 1:nel
         a[k] != 0 && getbits!(r, 1) != 0 && (a[k] = -a[k])
     end
-    a[1] = sumall % Int32
+    a[1] = sumall % Int64
     if scale > 1
         for k in 1:nel
-            a[k] = (Int(a[k]) * scale) % Int32
+            a[k] = (Int(a[k]) * scale) % Int64
         end
     end
     hinv!(a, nx, ny, hcompress.smooth, scale)
-    reshape(a, ny, nx)
+    reshape(a .% Int32, ny, nx)
 end

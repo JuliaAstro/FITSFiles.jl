@@ -35,16 +35,9 @@
     end
 
     @testset "floating point, quantized" begin
-        # cfitsio gives the same values, bit for bit, for these.
-        for name in ("rice_float32_dither1", "rice_float32_nodither", "gzip1_float32", "rice_float32_nan")
+        # cfitsio gives the same values, bit for bit (it fuses a multiplication and an addition, which the read does too).
+        for name in ("rice_float32_dither1", "rice_float32_nodither", "rice_float32_dither2", "rice_float64_dither1", "gzip1_float32", "gzip2_float64", "rice_float32_nan")
             @test isequal(compressed(name).data, expected(name))
-        end
-        # cfitsio fuses a multiply and an add, which Julia does not, so these may differ by an ulp.
-        for name in ("rice_float32_dither2", "rice_float64_dither1", "gzip2_float64")
-            got, want = compressed(name).data, expected(name)
-            @test size(got) == size(want)
-            @test isequal(isnan.(got), isnan.(want))
-            @test all(isapprox.(got, want; rtol = 4 * eps(eltype(want)), nans = true))
         end
     end
 
@@ -79,12 +72,14 @@
         @test all(==(FITSFiles.NULLVALUE), ints) && scale == 0.25 && zero == fma(-0.25, Float64(FITSFiles.NULLVALUE + 10), 0.0)
         #  the tiles of cfitsio are those of ours, for the integers, the scale, and the zero of every tile, and the tiles that are not quantized (gzip of level 1, and a scale of 0), with the keyword ZBLANK
         wavy3(n1, n2, n3 = 1) = Float32[200 + 10sin(i / 5) * cos(j / 4) + 3sin(7i + 5j + 11k) for i in 1:n1, j in 1:n2, k in 1:n3]
+        big(A) = Int32[round(Int, A * sin(i / 5) * cos(j / 4) + 40sin(7i + 5j + 3i * j)) for i in 1:48, j in 1:32]
         nulls = wavy3(30, 20); nulls[3, 3] = NaN32; nulls[10, 7] = NaN32; nulls[1, 20] = NaN32; nulls[:, 16] .= NaN32
         wide = wavy3(30, 20); wide[5, 3] = 8f8; wide[7, 12] = 3f13
         rawtable(path) = open(io -> (read(io, FITSFiles.HDU); read(io, FITSFiles.HDU; type = FITSFiles.Bintable)), path).data
         #  (the byte of a gzip stream that says the operating system of its maker is that of zlib, 3 on Linux and 19 on macOS, so it is not compared)
         noos(tile) = length(tile) > 10 ? vcat(tile[1:9], 0x00, tile[11:end]) : tile
-        columns(table) = (table.COMPRESSED_DATA, hasproperty(table, :GZIP_COMPRESSED_DATA) ? noos.(table.GZIP_COMPRESSED_DATA) : nothing, table.ZSCALE, table.ZZERO)
+        columns(table) = (table.COMPRESSED_DATA, hasproperty(table, :GZIP_COMPRESSED_DATA) ? noos.(table.GZIP_COMPRESSED_DATA) : nothing,
+            hasproperty(table, :ZSCALE) ? table.ZSCALE : nothing, hasproperty(table, :ZZERO) ? table.ZZERO : nothing)
         for (name, image, tile, quantize, dither) in (("rice_float32_dither1", wavy3(30, 20), (30, 5), 4, 1), ("rice_float32_nodither", wavy3(30, 20), (30, 5), 4, 0),
                 ("rice_float32_dither2", map(x -> x > 205 ? 0.0f0 : x, wavy3(30, 20)), (30, 5), 4, 2), ("rice_float64_dither1", Float64.(wavy3(16, 12)), (16, 4), 8, 1),
                 ("rice_float32_null", nulls, (30, 5), 4, 1), ("rice_float32_null_nodither", nulls, (30, 5), 2, 0),
@@ -101,13 +96,28 @@
             @test get(fits(path)[2].cards, "ZBLANK", nothing) == get(reference.cards, "ZBLANK", nothing)
             @test isequal(fits(path)[2].data, reference.data)
         end
+        #  the H-compress of quantized values, whose integers are near those of the undefined pixels (the transform of cfitsio has 64 bits), and of the integers near the limits of 32 bits
+        for (name, image, tile, compression, options) in (("hcompress_float32_null", nulls, (30, 10), FITSFiles.HCompress(), (; quantize = 4, dither = 1)),
+                ("hcompress_float64_null_nodither", Float64.(nulls), (30, 10), FITSFiles.HCompress(), (; quantize = 8, dither = 0)),
+                ("hcompress_int32_big", big(2^31 - 5000), (48, 32), FITSFiles.HCompress(), (;)), ("hcompress_int32_big_lossy", big(2^31 - 5000), (24, 16), FITSFiles.HCompress(; divisor = 1000), (;)))
+            reference = compressed(name)
+            path = joinpath(mktempdir(), "q.fits")
+            open(path, "w") do io
+                write(io, FITSFiles.HDU(Int16[], missing))
+                write(io, FITSFiles.HDU(FITSFiles.ZImage, image; compression, tile, seed = get(reference.cards, "ZDITHER0", 1), options...))
+            end
+            @test columns(rawtable(path)) == columns(rawtable(joinpath(dir, name * ".fits")))
+            @test isequal(fits(path)[2].data, reference.data)
+            want = expected(name)
+            @test isequal(reference.data, want)
+        end
         #  a tile that has a gzip of level 1 and a scale of 0 is read without loss
         @test all(iszero, rawtable(joinpath(dir, "rice_float32_tiny_tiles.fits")).ZSCALE)
     end
 
     @testset "H-compress" begin
         #  the lossless and the lossy images, with the smoothing of the header, which are those that cfitsio gives back
-        for name in ("hcompress_int32", "hcompress_int16_lossy", "hcompress_odd_lossy", "hcompress_smooth", "hcompress_odd_smooth")
+        for name in ("hcompress_int32", "hcompress_int16_lossy", "hcompress_odd_lossy", "hcompress_smooth", "hcompress_odd_smooth", "hcompress_int32_big", "hcompress_int32_big_lossy")
             hdu = compressed(name)
             @test hdu.data == expected(name)
             @test eltype(hdu.data) == eltype(expected(name))
@@ -374,6 +384,8 @@
             @test_throws ArgumentError FITSFiles.HDU(Z, image; tile = (0, 2))
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); quantize = -1)
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); dither = 3)
+            #  (cfitsio does not allow the second dither with H-compress either)
+            @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); compression = FITSFiles.HCompress(), dither = 2)
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); seed = 10001)
             @test_throws ArgumentError FITSFiles.HDU(Z, fill(1, ()))
             #  the PLIO compression is of the values from 0 to 2^24

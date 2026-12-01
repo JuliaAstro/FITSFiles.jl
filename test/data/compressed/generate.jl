@@ -99,6 +99,15 @@ let img = noise(30, 20)
     img[7, 12] = 3f13     #  a range that is more than 2^32 scales, which is not quantized
     push!(cases, "rice_float32_range" => (img, (comptype = RICE_1, tile = (30, 5), quantize = 4.0f0, method = NO_DITHER)))
 end
+#  H-compress of integers that are near the limits of 32 bits (cfitsio has a transform of 64 bits for 32-bit integers, and for the quantized values of floating-point images), and of quantized values with
+#  undefined pixels, whose integers are near the integer of the undefined pixels
+big(A) = Int32[round(Int, A * sin(i / 5) * cos(j / 4) + 40sin(7i + 5j + 3i * j)) for i in 1:48, j in 1:32]
+push!(cases, "hcompress_int32_big" => (big(2^31 - 5000), (comptype = HCOMPRESS_1, tile = (48, 32), scale = 0.0f0)))
+push!(cases, "hcompress_int32_big_lossy" => (big(2^31 - 5000), (comptype = HCOMPRESS_1, tile = (24, 16), scale = -1000.0f0)))
+let img = noise(30, 20); img[3, 3] = NaN32; img[10, 7] = NaN32; img[1, 20] = NaN32; img[:, 16] .= NaN32
+    push!(cases, "hcompress_float32_null" => (img, (comptype = HCOMPRESS_1, tile = (30, 10), quantize = 4.0f0, method = SUBTRACTIVE_DITHER_1, scale = 0.0f0)))
+    push!(cases, "hcompress_float64_null_nodither" => (Float64.(img), (comptype = HCOMPRESS_1, tile = (30, 10), quantize = 8.0f0, method = NO_DITHER, scale = 0.0f0)))
+end
 for (name, (image, options)) in cases
     path = joinpath(dir, name * ".fits")
     try
