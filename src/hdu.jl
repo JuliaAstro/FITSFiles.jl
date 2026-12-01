@@ -51,7 +51,11 @@ HDU types are: Primary, Random, Image, Table, Bintable, and Conform.
   arrays are variable-length if their lengths differ, so that arrays of the same length are variable-length with the keyword or a TFORMn that
   has a `P` or a `Q` (Sect. 7.3.5). The arrays of the field are arrays, strings, or bit arrays, a number is an array of one element, and
   the rows of a matrix are its arrays. The data are the fields of the table, so a TFORMn or a TFIELDS card that is not the format or the number of the
-  fields of the data is set to it, with a warning, as it is for a table.
+  fields of the data is set to it, with a warning, as it is for a table. A `THEAP` card that is past the table leaves a gap of zeros before the heap, whose bytes
+  are in `PCOUNT` with those of the arrays (Sect. 7.3.5), which is set when the table is written.
+- `heapoffset=nothing`: the offset of the heap of a binary table from the start of the table, in bytes (the card `THEAP`, Sect. 7.3.5), which has priority over the card.
+  A `heapoffset` that is more than the bytes of the table leaves a gap of zeros before the heap, as `HDU(Bintable, data; heapoffset = 4096)` and `HDU(ZTable, data; heapoffset = 4096)`
+  do (a compressed table keeps it as `ZTHEAP`).
 
 The following keywords format the cards that are created, and are those of [`Card`](@ref), which
 describes them.
@@ -134,13 +138,13 @@ scalecards!(::Type, cards::Cards, data) = cards
 
 function HDU(data::D = missing, cards::C = missing; record::B = false,
 	scale::B = true, append::B = false, fixed::B = true, slash::I = 32, lpad::I = 1,
-	rpad::I = 1, upad::I = 1, truncate::B = true, variable = nothing, wcs = nothing) where
+	rpad::I = 1, upad::I = 1, truncate::B = true, variable = nothing, heapoffset = nothing, wcs = nothing) where
 	{C <: Union{Missing, Card, Cards, Vector{Card{T}}} where T <: AbstractCardType,
 	D <: Union{Missing, AbstractArray, Tuple, NamedTuple}, B <: Bool, I <: Integer}
 
 	kwds = (;
 		#  data formatting options
-		record, scale, variable,
+		record, scale, variable, heapoffset,
 		#  card formatting options
 		append, fixed, slash, lpad, rpad, upad, truncate)
 

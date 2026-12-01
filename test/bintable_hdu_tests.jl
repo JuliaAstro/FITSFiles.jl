@@ -1169,6 +1169,23 @@
         hdu = read(IOBuffer(bytes), HDU)
         @test hdu.data.column1 == [Int16[1, 2, 3], Int16[4, 5]]
         @test written(hdu) == bytes
+        #  a gap that the keyword THEAP asks for is made when the table is written: PCOUNT has the bytes of the gap and the arrays, and the offsets of the arrays begin at the heap
+        arrays = [Int16[1, 2, 3], Int16[4, 5]]
+        made = HDU(Bintable, (column1 = arrays,), Card{<:Any}[Card("THEAP", 20)]; variable = (; column1 = 'P'))
+        @test made.cards["THEAP"] == 20 && made.cards["PCOUNT"] == 4 + 10
+        again = reread(made)
+        @test again.data.column1 == arrays && again.cards["THEAP"] == 20 && again.cards["PCOUNT"] == 14 && written(again) == written(made)
+        at = findfirst(be(Int16, [1, 2, 3, 4, 5]), written(made))
+        @test !isnothing(at) && written(made)[first(at)-4:first(at)-1] == zeros(UInt8, 4)   # (the 4 bytes of the gap are before the heap)
+        #  the keyword heapoffset is the same as the THEAP card, and has priority over it, and it is an integer of 0 or more
+        keyed = HDU(Bintable, (column1 = arrays,); variable = (; column1 = 'P'), heapoffset = 20)
+        @test keyed.cards["THEAP"] == 20 && keyed.cards["PCOUNT"] == 14 && written(keyed) == written(made)
+        @test HDU(Bintable, (column1 = arrays,), Card{<:Any}[Card("THEAP", 30)]; variable = (; column1 = 'P'), heapoffset = 20).cards["THEAP"] == 20
+        for bad in (-1, 2.5, "20")
+            @test_throws ArgumentError HDU(Bintable, (column1 = arrays,); variable = (; column1 = 'P'), heapoffset = bad)
+        end
+        #  (a THEAP that is not past the table leaves no gap, and one with no arrays has no heap)
+        @test HDU(Bintable, (column1 = arrays,), Card{<:Any}[Card("THEAP", 10)]; variable = (; column1 = 'P')).cards["PCOUNT"] == 10
         #  a heap that has more bytes than the arrays have is kept, and the bytes that no array uses are written as zeros
         bytes = tablebytes(["TFORM1  = '1PI(3)  '"], 8, 2, vcat(be(Int32, [3, 0, 2, 6]), be(Int16, [1, 2, 3, 4, 5, 6, 7])); pcount = 14)
         again = reread(read(IOBuffer(bytes), HDU))

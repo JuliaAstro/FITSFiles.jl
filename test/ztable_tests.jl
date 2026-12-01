@@ -2,7 +2,7 @@
 # NAME.expected.fits.
 
 @testset "ZTable" begin
-    using FITSFiles: Card, ZTable, HDU
+    using FITSFiles: Card, ZTable, HDU, Bintable
     dir = joinpath(@__DIR__, "data", "ztable")
     compressed(name) = fits(joinpath(dir, name * ".fits"))[2]
     expected(name) = fits(joinpath(dir, name * ".expected.fits"))[2]
@@ -98,6 +98,22 @@
     end
 
     @testset "the heap of the table that was compressed" begin
+        #  a gap that THEAP leaves before the heap is in ZPCOUNT and ZTHEAP, and the table that is restored is the original
+        arrays = [Int16.(1:mod1(i, 5)) for i in 1:60]
+        original = HDU(Bintable, (id = collect(1:60), v = arrays), Card{<:Any}[Card("THEAP", 16 * 60 + 100)]; variable = (; v = 'P'))
+        @test original.cards["PCOUNT"] == 100 + sum(sizeof, arrays)
+        for compression in ("GZIP_1", "GZIP_2")
+            gap = roundtrip(original.data, original.cards; compression, tilelen = 20)
+            @test sametable(gap.data, original.data) && gap.cards["ZTHEAP"] == 16 * 60 + 100 && gap.cards["ZPCOUNT"] == original.cards["PCOUNT"]
+            restored = HDU(Bintable, gap)
+            @test restored.cards["THEAP"] == original.cards["THEAP"] && restored.cards["PCOUNT"] == original.cards["PCOUNT"] && sametable(restored.data, original.data)
+        end
+        #  the keyword heapoffset gives the gap to the data of a table that has no cards: it is ZTHEAP of the compressed table
+        for compression in ("GZIP_1", "GZIP_2")
+            keyed = roundtrip(original.data; compression, tilelen = 20, variable = (; v = 'P'), heapoffset = 16 * 60 + 100)
+            @test sametable(keyed.data, original.data) && keyed.cards["ZTHEAP"] == 16 * 60 + 100 && keyed.cards["ZPCOUNT"] == original.cards["PCOUNT"]
+            @test HDU(Bintable, keyed).cards["THEAP"] == 16 * 60 + 100
+        end
         #  THEAP of the table that was compressed is ZTHEAP of the compressed table, and the cards of a compressed table that has it give it to the table that is compressed again
         hdu = compressed("vla_tiles")
         cards = Card{<:Any}[hdu.cards; Card("ZTHEAP", hdu.cards["ZNAXIS1"] * hdu.cards["ZNAXIS2"])]
