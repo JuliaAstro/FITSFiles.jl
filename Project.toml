@@ -1,6 +1,6 @@
 name = "FITSFiles"
 uuid = "358a0a88-3548-4ad6-b652-8bdbf64af8e5"
-version = "0.3.2"
+version = "0.4.0"
 authors = ["Paul Barrett <pebarrett@gmail.com> and contributors"]
 repo = "https://github.com/JuliaAstro/FITSFiles.jl"
 
