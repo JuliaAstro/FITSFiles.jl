@@ -126,17 +126,20 @@ zerosarray(format::DataFormat) = length(format.shape) > 0 ? zeros(format.type, f
 
 #  The physical values of the stored values `data` of the type `type`, which are the values of the offset convention of Table 11 of the
 #  standard, or the stored values if the scale is 1 and the zero is 0 (Eq. 3 of the standard), so the integers are exact, or the scaled
-#  values. The scaled values of integers of 4 or more bytes have at least the precision of a Float64, since a Float32 holds the integers
-#  exactly up to 2^24 only.
+#  values. The scaled values of integers of 4 or more bytes, and of integers that have a large zero, have at least the precision of a Float64
+#  (see `iswide`), since a Float32 holds the integers exactly up to 2^24 only.
 function physical(data, type::Type, scale::Real, zero::Real)
     T = offsettype(type, scale, zero)
     isnothing(T) || return offsetvalue.(data, T)
     scale == 1 && zero == 0 && return data
-    if type <: Integer && sizeof(type) >= 4
-        scale, zero = convert(promote_type(typeof(scale), Float64), scale), convert(promote_type(typeof(zero), Float64), zero)
-    end
+    iswide(type, zero) && ((scale, zero) = widen64.((scale, zero)))
     scaled(data, scale, zero)
 end
+
+#  Do the physical values of integers of the type `type` that have the zero `zero` need the precision of a Float64? Those of 4 or more bytes do, and so
+#  do those whose zero is so large that a Float32 does not hold the sum with a 16-bit integer exactly. `widen64` is the value in at least that precision
+iswide(type::Type, zero::Real) = type <: Integer && (sizeof(type) >= 4 || abs(zero) > 2^23)
+widen64(value::Real) = convert(promote_type(typeof(value), Float64), value)
 
 #  The function of one stored value of the type `type` to its physical value, which is the value that `physical` gives for each value of an array of the
 #  type, with the same type: the value of the offset convention of Table 11, the stored value if the scale is 1 and the zero is 0, or the scaled
@@ -145,9 +148,7 @@ function physicalfunction(::Type{T}, scale::Real, zero::Real) where T
     O = offsettype(T, scale, zero)
     isnothing(O) || return offsetfunction(O)
     scale == 1 && zero == 0 && return identity
-    if T <: Integer && sizeof(T) >= 4
-        scale, zero = convert(promote_type(typeof(scale), Float64), scale), convert(promote_type(typeof(zero), Float64), zero)
-    end
+    iswide(T, zero) && ((scale, zero) = widen64.((scale, zero)))
     S = promote_type(typeof(scale), typeof(zero), T)
     scalefunction(S, promote_type(S, Float64), scale, zero)
 end
@@ -279,19 +280,15 @@ end
 """
 	leastfloat(real::Union{Real, Nothing})
 
-Convert an integer to the smallest float type of Float32, Float64, and BigFloat that holds the
-integer, i.e., a Float32 for a 32-bit integer, a Float64 for a 64-bit integer, and otherwise a
-BigFloat. A value that is not an integer is returned as it is.
+Convert an integer to a float type that holds it exactly: a Float32 or a Float64 for a 32-bit integer, a
+Float64 or a BigFloat for a 64-bit integer, and otherwise a BigFloat. A Float32 holds every integer up to
+2^24 only, so that a BZERO or a TZEROn of 100000001 is a Float64. A value that is not an integer is returned
+as it is.
 """
-function leastfloat(value::Union{Real, Nothing})
-	if typeof(value) <: Integer
-		if typemin(Int32) <= value <= typemax(Int32)
-			return convert(Float32, value)
-		elseif typemin(Int64) <= value <= typemax(Int64)
-			return convert(Float64, value)
-		else
-			return convert(BigFloat, value)
-		end
-	end
-	value
+function leastfloat(value::Integer)
+	types = typemin(Int32) <= value <= typemax(Int32) ? (Float32, Float64) :
+		typemin(Int64) <= value <= typemax(Int64) ? (Float64,) : ()
+	i = findfirst(T -> T(value) == value, types)
+	isnothing(i) ? BigFloat(value) : types[i](value)
 end
+leastfloat(value) = value
