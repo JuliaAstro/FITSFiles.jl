@@ -270,6 +270,46 @@
     @test FITSFiles.scaled(Int32[2147483647], 1.0f0, 2147483648.0) == [4294967295.0]
     @test FITSFiles.scaled(Int32[-2147483602], 1.0f0, 2147483648.0f0) == Float32[46]
 
+    @testset "large integer zeros (issue #47)" begin
+        #  an integer is a float that holds it exactly: a Float32 holds every integer up to 2^24 only
+        for (value, type) in ((32768, Float32), (2^24, Float32), (2^24 + 1, Float64), (2147483520, Float32), (2147483600, Float64), (2^31, Float64),
+                              (2^53, Float64), (2^53 + 1, BigFloat), (big(2)^63, BigFloat))
+            @test FITSFiles.leastfloat(value) isa type && FITSFiles.leastfloat(value) == value
+        end
+        @test FITSFiles.leastfloat(1.5f0) === 1.5f0 && isnothing(FITSFiles.leastfloat(nothing))
+
+        path = joinpath(mktempdir(), "zeros.fits")
+        #  the file of the HDUs, which is the same file when it is read and written
+        function rewritten(hdus...)
+            open(io -> foreach(hdu -> write(io, hdu), hdus), path, "w")
+            again = IOBuffer()
+            write(again, fits(path))
+            take!(again) == read(path)
+        end
+        #  the physical values of images whose zero is not the offset of a physical type of Table 11, and not a Float32, or too large for a Float32
+        #  to hold its sum with the stored value
+        for (stored, zero, physical) in ((Int32(-2147483554), 2147483600, 46), (Int32(-99999955), 100000001, 46), (Int16(1), 100000001, 100000002),
+                                          (Int16(1), 1.0f9, 1000000001), (UInt8(1), 100000001, 100000002), (46 - 2^53 - 1, 2^53 + 1, 46))
+            @test rewritten(HDU(Primary, [stored], Card{<:Any}[Card("BZERO", zero)]))
+            for access in (:memory, :lazy, :mapped)
+                @test only(fits(path; access)[1].data) == physical
+            end
+        end
+        #  and the columns of a binary table, which are not unsigned integers if TZEROn is only near the offset of Table 19
+        data = (a = Int32[-2147483554], b = Int16[1])
+        @test rewritten(HDU(Primary), HDU(Bintable, data, Card{<:Any}[Card("TZERO1", 2147483600), Card("TZERO2", 100000001)]))
+        for access in (:memory, :lazy, :mapped)
+            columns = fits(path; access)[2].data
+            @test eltype(columns.a) === Float64 && only(columns.a) == 46 && only(columns.b) == 100000002
+        end
+        record = only(fits(path; record = true)[2].data)
+        @test record.a == 46 && record.b == 100000002
+        #  and the parameters and the array of random groups
+        @test rewritten(HDU(FITSFiles.Random, [(p = Int16(1), data = Int16[1, 2])], Card{<:Any}[Card("PZERO1", 100000001), Card("BZERO", 100000001)]))
+        groups = fits(path)[1].data
+        @test only(groups.p) == 100000002 && vec(groups.data) == [100000002, 100000003]
+    end
+
     ####    Test the header of an IMAGE extension (Sects. 4.4 and 7.1.1)    ####
 
     @testset "Image header" begin
