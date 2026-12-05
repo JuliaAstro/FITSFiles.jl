@@ -1363,8 +1363,7 @@ padelements(values::AbstractArray, leng::Integer, pad) = length(values) < leng ?
 padelements(value, leng::Integer, pad) = value
 
 #  A complex value that has a NaN as its real part or as its imaginary part is undefined, as a whole, and is missing (Sect. 7.3.3.1)
-nullcomplex(values::AbstractArray{<:Complex}) = any(value -> isnan(real(value)) || isnan(imag(value)), values) ?
-    map(value -> isnan(real(value)) || isnan(imag(value)) ? missing : value, values) : values
+nullcomplex(values::AbstractArray{<:Complex}) = any(undefinedcomplex, values) ? nullcomplexes(values) : values
 nullcomplex(values) = values
 
 #  The string of the bytes of a field of characters, which ends at the first ASCII NULL, since the characters after it are not defined, and
@@ -1396,8 +1395,8 @@ end
 function decodelogical(bytes::AbstractArray{UInt8})
     invalid = count(b -> !(b in (UInt8('T'), UInt8('F'), 0x00)), bytes)
     invalid > 0 && @warn "$invalid bytes of a logical field are not T, F, or 0; read as false."
-    values = map(b -> b == 0x00 ? missing : b == UInt8('T'), bytes)
-    any(ismissing, values) ? values : Array{Bool}(values)
+    #  The element type has `missing` if a value is undefined, and keeps `Bool` even if all of the values are
+    0x00 in bytes ? logicalvalues(bytes) : map(==(UInt8('T')), bytes)
 end
 
 encodelogical(value::Bool) = value ? UInt8('T') : UInt8('F')

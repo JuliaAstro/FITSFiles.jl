@@ -1045,6 +1045,26 @@
         bytes = bintablebytes(cardsp, 8, 2, [descriptors; UInt8[T, F, N, F, T]]; pcount = 5)
         flags = reread(bytes).data.flags
         @test isequal(flags[1], [true, false, missing]) && flags[2] == [false, true]
+
+        #  the values of a column, or of an array, that are all undefined keep their type (issue #28), so that they can be set, and written again, and so
+        #  do those of the complex fields, whose undefined values are NaN
+        data = (flag = Union{Bool, Missing}[missing, missing], flags = Union{Bool, Missing}[missing missing; missing missing],
+            var = [Union{Bool, Missing}[missing], Union{Bool, Missing}[true, false]], z = Union{ComplexF32, Missing}[missing, missing])
+        original = IOBuffer()
+        write(original, HDU(Bintable, data))
+        #  (the HDU that is read from the bytes, which has no primary HDU before it)
+        readhdu() = read(seekstart(original), HDU)
+        got = readhdu().data
+        @test eltype(got.flag) === eltype(got.flags) === Union{Missing, Bool} && eltype(got.var[1]) === Union{Missing, Bool}
+        @test eltype(got.z) === Union{Missing, ComplexF32} && isequal(got.flag, data.flag) && isequal(got.z, data.z)
+        for cards in (missing, readhdu().cards)
+            again = IOBuffer()
+            write(again, HDU(Bintable, readhdu().data, cards))
+            @test take!(again) == take!(copy(original))
+        end
+        got.flag[1] = true
+        got.z[2] = 1 + 2im
+        @test isequal(got.flag, [true, missing]) && isequal(got.z, [missing, 1 + 2im])
     end
 
     ####    Test the TDIMn keyword (Sect. 7.3.2)    ####
