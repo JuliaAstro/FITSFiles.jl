@@ -277,7 +277,16 @@ Warn if the value of a card of the keywords `required` is not in fixed format, a
 (see [`verifyprimary`](@ref)).
 """
 function verifyfixed(cards::Cards, required::AbstractVector{<:AbstractString})
-	free = unique([uppercase(card.key) for card in cards if uppercase(card.key) in required && !card.format.fixd])
+	#  The cards that are in fixed format, which are almost all of them, are left out first, and the keywords are compared without making a string of each (see `samekey`)
+	free = String[]
+	for card in cards
+		card.format.fixd && continue
+		for key in required
+			samekey(card, key) || continue
+			key in free || push!(free, key)
+			break
+		end
+	end
 	isempty(free) || @problem "The value of $(join(free, ", ")) is not in fixed format (Sect. 4.4.1): " *
 		"a fixed-format value is right-justified in bytes 11 to 30, and a string begins in byte 11. " *
 		"The cards are not changed."

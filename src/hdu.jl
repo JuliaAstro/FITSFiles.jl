@@ -689,14 +689,22 @@ end
 #  An indexed keyword is a root and a positive integer index without leading zeros, which is from 1 to 999 (Sect. 4.1.2.1), e.g., NAXIS1, and the keywords of the
 #  coordinates of a WCS that have an alternate version letter are a root and the letter, e.g., WCSAXESA (Sect. 8.1). An index of 0 is also matched, for the verification
 #  of the keyword of its type of HDU that says that it is not the keyword of a parameter or of a field (e.g., PTYPE0), and an index with leading zeros is not (see `verifyindexes`).
-const KEYINDEX = r"^(.*?)(0|[1-9][0-9]{0,2})$"
 const KEYVERSION = r"^(WCSAXES|EQUINOX)[A-Z]$"
 
-#  Whether the keyword is one of the roots, or is a root with an index or a version letter
+#  Whether the keyword is one of the roots, or is a root with an index or a version letter. The index is the digits at the end of the keyword, which are 1 to 3, with no leading zero
+#  unless it is the one digit 0. The keyword is looked at as bytes, since a keyword is of ASCII characters, and a regular expression makes a match for each card.
 function isrootkey(roots::AbstractVector{<:AbstractString}, key::AbstractString)
 	key in roots && return true
-	m = match(KEYINDEX, key)
-	isnothing(m) ? occursin(KEYVERSION, key) : m[1] in roots
+	n = ncodeunits(key)
+	i = n
+	while i > 0 && UInt8('0') <= codeunit(key, i) <= UInt8('9')
+		i -= 1
+	end
+	digits = n - i
+	if 1 <= digits <= 3 && (digits == 1 || codeunit(key, i + 1) != UInt8('0'))
+		return SubString(key, 1, thisind(key, i)) in roots
+	end
+	occursin(KEYVERSION, key)
 end
 
 function getreservedkeys(cards::Cards)
@@ -831,14 +839,19 @@ end
 
 ####    Dictionary key behaviour functions for Cards
 
-function Base.haskey(cards::Cards, key::AbstractString)
-	for card in cards
-		if uppercase(card.key) == uppercase(key)
-			return true
-		end
+#  Whether the keyword of the card is `upkey`, which is in upper case, without regard to the case of the keyword of the card, and without making a string of it, which is
+#  what a search of a long list of cards does for each card
+function samekey(card::Card, upkey::AbstractString)
+	key = card.key
+	key == upkey && return true
+	ncodeunits(key) == ncodeunits(upkey) || return false
+	for (a, b) in zip(key, upkey)
+		uppercase(a) == b || return false
 	end
-	false
+	true
 end
+
+Base.haskey(cards::Cards, key::AbstractString) = !ismissing(Base.findfirst(key, cards))
 
 """
     joinvalue(cards, j)
@@ -860,32 +873,20 @@ Return the units of a card, or of the first card of a list of cards with the key
 units(card::Card) = card.units
 
 function units(cards::Cards, key::AbstractString)
-	for card in cards
-		if uppercase(card.key) == uppercase(key)
-			return card.units
-		end
-	end
-	throw(KeyError(key))
+	j = Base.findfirst(key, cards)
+	ismissing(j) && throw(KeyError(key))
+	cards[j].units
 end
 
 function Base.getindex(cards::Cards, key::AbstractString)
-	for (j, card) in enumerate(cards)
-		if uppercase(card.key) == uppercase(key)
-			return joinvalue(cards, j)
-		end
-	end
-	throw(KeyError(key))
+	j = Base.findfirst(key, cards)
+	ismissing(j) && throw(KeyError(key))
+	joinvalue(cards, j)
 end
 
 function Base.get(cards::Cards, key::AbstractString, default = nothing)
-	value = default
-	for (j, card) in enumerate(cards)
-		if uppercase(card.key) == uppercase(key)
-			value = joinvalue(cards, j)
-			break
-		end
-	end
-	value
+	j = Base.findfirst(key, cards)
+	ismissing(j) ? default : joinvalue(cards, j)
 end
 
 """
@@ -914,10 +915,9 @@ function Base.get(cards::Cards, keys::Union{Vector{<:AbstractString}, Tuple{Abst
 end
 
 function Base.findfirst(key::AbstractString, cards::Cards)
+	upkey = uppercase(key)
 	for (j, card) in enumerate(cards)
-		if uppercase(card.key) == uppercase(key)
-			return j
-		end
+		samekey(card, upkey) && return j
 	end
 	missing
 end
@@ -930,7 +930,11 @@ are empty if there is no such card.
 """
 function Base.findall(key::AbstractString, cards::Cards)
 	upkey = uppercase(key)
-	[j for (j, card) in enumerate(cards) if uppercase(card.key) == upkey]
+	found = Int[]
+	for (j, card) in enumerate(cards)
+		samekey(card, upkey) && push!(found, j)
+	end
+	found
 end
 
 """

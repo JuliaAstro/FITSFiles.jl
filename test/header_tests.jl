@@ -161,6 +161,32 @@
     cards["object"] = "short"
     @test cards["OBJECT"] == "short" && length(cards) == 3
 
+    @testset "lookups by key" begin
+        #  a keyword is the same without regard to the case of either, also if the keyword of the card is not in upper case, which the constructors of a card make, but not the one of its fields
+        card = Card("OBJECT", "x")
+        lower = Card(FITSFiles.typename(card), "object", card.value, card.units, card.comment, card.format)
+        @test lower.key == "object"
+        for c in (card, lower)
+            @test FITSFiles.samekey(c, "OBJECT") && !FITSFiles.samekey(c, "OBJECTS") && !FITSFiles.samekey(c, "OBJEC") && !FITSFiles.samekey(c, "OBJECX")
+        end
+        #  the cards of a long list are found, the first of a repeated keyword, and not the others
+        long = Card{<:Any}[Card("K$j", j) for j in 1:1000]
+        insert!(long, 500, Card("KEY", "first"))
+        push!(long, Card("KEY", "second"))
+        push!(long, lower)
+        @test findfirst("KEY", long) == 500 && findfirst("key", long) == 500 && findfirst("K1000", long) == 1001 && findfirst("k1", long) == 1 && ismissing(findfirst("K1001", long))
+        @test findall("KEY", long) == [500, 1002] && findall("object", long) == [1003] && isempty(findall("NOPE", long))
+        @test long["key"] == "first" && long["K1000"] == 1000 && long["OBJECT"] == "x" && get(long, "key") == "first" && get(long, "NOPE", 0) == 0
+        @test haskey(long, "Key") && haskey(long, "K1000") && !haskey(long, "K1001") && !haskey(long, "") && FITSFiles.units(long, "K3") === nothing
+        @test_throws KeyError long["NOPE"]
+        @test_throws KeyError FITSFiles.units(long, "NOPE")
+        @test FITSFiles.getall(long, "key") == ["first", "second"]
+        #  a lookup in a long list does not make a string for each card, which took 480 kB for the 1000 cards of this list, and is 300 bytes
+        long["K1000"]; haskey(long, "K1000"); findfirst("K1000", long); get(long, "K1000"); findall("K1000", long)
+        @test (@allocated long["K1000"]) < 10_000 && (@allocated haskey(long, "K1000")) < 10_000 && (@allocated findfirst("K1000", long)) < 10_000
+        @test (@allocated get(long, "k1000", 0)) < 10_000 && (@allocated findall("K1000", long)) < 10_000
+    end
+
     #  The values of the cards with a list of keywords are the values of the first cards, and have the types of the cards.
     @testset "get with a list of keys" begin
         cards = Card{<:Any}[Card("BITPIX", 16), Card("BZERO", 1.5), Card("OBJECT", "NGC"), Card("HISTORY", "a"),

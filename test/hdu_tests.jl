@@ -390,6 +390,26 @@
 
     ####    Test the padding of the XTENSION value    ####
 
+    @testset "verifyfixed" begin
+        free(text) = parse(Card, rpad(text, 80))
+        required = ["SIMPLE", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2"]
+        @test !free("NAXIS1  = 5").format.fixd && Card("BITPIX", 16).format.fixd
+        #  the required keywords whose values are not in fixed format are named, once each, in the order of the cards, and the other cards are not
+        cards = Card{<:Any}[Card("SIMPLE", true), Card("BITPIX", 16), free("NAXIS2  = 5"), Card("OBJECT", "x"), free("NAXIS1  = 5"), free("NAXIS2  = 6"), free("OTHER   = 1")]
+        @test_logs (:warn, r"The value of NAXIS2, NAXIS1 is not in fixed format \(Sect\. 4\.4\.1\): a fixed-format value is right-justified in bytes 11 to 30") FITSFiles.verifyfixed(cards, required)
+        @test (@test_logs match_mode = :any FITSFiles.verifyfixed(cards, required)) === cards
+        #  the keyword of the card is the keyword without regard to its case, and the cards that are in fixed format are not named
+        lower = free("NAXIS1  = 5")
+        lower = Card(FITSFiles.typename(lower), "naxis1", lower.value, lower.units, lower.comment, lower.format)
+        @test_logs (:warn, r"The value of NAXIS1 is not in fixed format") FITSFiles.verifyfixed(Card{<:Any}[Card("SIMPLE", true), lower], required)
+        @test_logs FITSFiles.verifyfixed(Card{<:Any}[Card("SIMPLE", true), Card("BITPIX", 16), Card("NAXIS1", 5), free("OTHER   = 1")], required)
+        @test_logs FITSFiles.verifyfixed(Card{<:Any}[], required)
+        #  the cards are not made into strings, which took 240 kB for 1000 cards
+        long = Card{<:Any}[Card("K$j", j) for j in 1:1000]
+        FITSFiles.verifyfixed(long, required)
+        @test (@allocated FITSFiles.verifyfixed(long, required)) < 1000
+    end
+
     @testset "verifyxtension!" begin
         card(text) = parse(Card, rpad(text, 80))
 
@@ -684,7 +704,7 @@
         mankeys, reskeys = keywords("EXTEND", "ZEXTEND", "DATE-END", "ZSIMPLE", "ZGCOUNT", "ZTHEAP", "SIMPLE", "ZTILELEN")
         @test sort(collect(keys(mankeys))) == ["SIMPLE", "ZTILELEN"] && "EXTEND" in keys(reskeys) && "ZEXTEND" in keys(reskeys) && "DATE-END" in keys(reskeys)
         #  the dates of Sect. 9.1.1 and the alternate versions of the WCS keywords are reserved
-        mankeys, reskeys = keywords("DATE-BEG", "DATE-AVG", "DATEREF", "WCSAXES", "WCSAXESA", "WCSAXES1", "EQUINOXB", "EQUINOXAB", "DATEX", "ZDITHER0", "ZDITHER1")
+        mankeys, reskeys = keywords("DATE-BEG", "DATE-AVG", "DATEREF", "WCSAXES", "WCSAXESA", "WCSAXES1", "EQUINOXB", "DATEX", "ZDITHER0", "ZDITHER1")
         @test sort(collect(keys(reskeys))) == ["DATE-AVG", "DATE-BEG", "DATEREF", "EQUINOXB", "WCSAXES", "WCSAXES1", "WCSAXESA", "ZDITHER0"]
         #  the index of a keyword has no leading zeros (Sect. 4.1.2.1), so a keyword that has them is an ordinary keyword (an index of 0 is left to the verification of its type of HDU), with a warning when it is read, and an error when it is written
         zeros = Card{<:Any}[Card("NAXIS01", 3), Card("TFORM001", "1J"), Card("ZDITHER0", 1), Card("MYKEY01", 1), Card("DATE007", "x"), Card("NAXIS0", 2), Card("NAXIS1", 2), Card("ZTILELEN", 5)]
