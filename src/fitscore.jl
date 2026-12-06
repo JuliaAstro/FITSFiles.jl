@@ -286,41 +286,35 @@ function Base.getindex(hdus::AbstractVector{<:HDU}, name::U, version::Integer)::
 	throw(KeyError((name, version)))
 end
 
+#  The first HDU whose EXTNAME is the name, without regard to the case, or nothing
+function namedhdu(hdus::AbstractVector{<:HDU}, name::Union{AbstractString, Symbol})
+	upname = uppercase(string(name))
+	for hdu in hdus
+		haskey(hdu.cards, "EXTNAME") && uppercase(rstrip(hdu.cards["EXTNAME"])) == upname && return hdu
+	end
+	nothing
+end
+
+"""
+    get(hdus, name, fallback = "")
+    get(hdus, names, fallbacks)
+
+Return the first HDU of the vector `hdus` whose EXTNAME is `name`, without regard to the case, or, if there is none, the first HDU whose EXTNAME is the
+name `fallback`, or `nothing` if there is neither. An empty `fallback` is no fallback. With a `Vector` or a tuple of names, return the vector of the HDUs
+of the names, which is `nothing` for a name that has no HDU, and an error if the names and the fallbacks have different lengths.
+"""
 function Base.get(hdus::AbstractVector{<:HDU}, name::U, default::V = "")::Union{HDU, Nothing}  where
 	{U<:Union{AbstractString, Symbol}, V<:Union{AbstractString, Symbol}}
 
-	value::Union{HDU, Nothing} = nothing
-	for key in (name, default)
-		for hdu in hdus
-			if haskey(hdu.cards, "EXTNAME") &&
-				uppercase(rstrip(hdu.cards["EXTNAME"])) ==
-					uppercase(key isa Symbol ? string(key) : key)
-				value = hdu
-				break
-			end
-		end
-	end
-	value
+	value = namedhdu(hdus, name)
+	isnothing(value) && !isempty(string(default)) ? namedhdu(hdus, default) : value
 end
 
-function Base.get(hdus::AbstractVector{<:HDU}, names::K, defaults::D)::Vector where
-	{K<:Union{Vector, Tuple}, D<:Union{Vector, Tuple}}
-
-	values = Any[fill(nothing, length(names))...]
-	for (j, (name, default)) in enumerate(zip(names, defaults))
-		for hdu in hdus
-			if haskey(hdu.cards, "EXTNAME")
-				if uppercase(rstrip(hdu.cards["EXTNAME"])) ==
-					uppercase(name isa Symbol ? string(name) : name)
-					values[j] = hdu
-				elseif uppercase(rstrip(hdu.cards["EXTNAME"])) ==
-					uppercase(default isa Symbol ? string(default) : default)
-					values[j] = hdu
-				end
-			end
-		end
-	end
-	values
+#  The names are a Vector or a non-empty tuple, of strings or symbols, so that the method is not ambiguous with the methods of Base for the indexes of an array
+const HDUNAME = Union{AbstractString, Symbol}
+function Base.get(hdus::AbstractVector{<:HDU}, names::Union{Vector{<:HDUNAME}, Tuple{HDUNAME, Vararg{HDUNAME}}}, defaults::Union{Vector, Tuple})::Vector
+	length(names) == length(defaults) || throw(DimensionMismatch("The names and the defaults have different lengths."))
+	[get(hdus, name, default) for (name, default) in zip(names, defaults)]
 end
 
 function Base.findfirst(key::AbstractString, hdus::AbstractVector{<:HDU})::Union{Integer, Nothing}
