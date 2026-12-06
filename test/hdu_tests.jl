@@ -267,6 +267,26 @@
 
     ####    Test the arrangement of the required cards    ####
 
+    @testset "a list of cards of one type" begin
+        #  [Card("A", 1), Card("B", 2)] is a Vector{Card{Value{Int64}}}, not a Vector{Card}, and it is a list of cards for every HDU, as a list of cards of several types is
+        cards = [Card("TNULL1", -99), Card("EXTVER", 2)]
+        @test !(cards isa Vector{Card}) && cards isa FITSFiles.Cards
+        for (type, data) in ((Primary, missing), (Primary, Int16[1 2]), (Image, Int16[1 2; 3 4]), (Bintable, (a = Int16[1, 2],)), (Table, (a = Int16[1, 2],)),
+                (FITSFiles.ZTable, (a = Int16[1, 2],)))
+            hdu = HDU(type, data, cards)
+            @test hdu.cards["EXTVER"] == 2 && hdu.cards["TNULL1"] == -99
+        end
+        @test HDU(cards).cards["EXTVER"] == 2 && HDU(Int16[1, 2], cards).cards["EXTVER"] == 2
+        #  a single card is a list of one card, and the cards that are given are not changed
+        @test HDU(Image, Int16[1, 2], Card("OBJECT", "x")).cards["OBJECT"] == "x"
+        @test cards == [Card("TNULL1", -99), Card("EXTVER", 2)]
+        #  the list is written, shown, and searched
+        buffer = IOBuffer()
+        write(buffer, cards)
+        @test length(take!(buffer)) == 2880 && cards["EXTVER"] == 2 && haskey(cards, "TNULL1")
+        @test repr(cards) == join((repr(card) for card in cards), "\n")
+    end
+
     @testset "arrangecards!" begin
         format = FITSFiles.DataFormat(Int16, 6, (2, 3), 0, 1, 0)
 

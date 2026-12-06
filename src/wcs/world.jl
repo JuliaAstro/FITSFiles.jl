@@ -427,7 +427,7 @@ function writewcs(S::Type, cards::Cards, wcs::NamedTuple)
     cards
 end
 
-function replacewcs!(cards::Vector{Card{<:Any}}, w::WCS, form::WCSForm, globals::Dict{String, Any})
+function replacewcs!(cards::Vector{<:Card{<:Any}}, w::WCS, form::WCSForm, globals::Dict{String, Any})
     version = w.version
     owned(card) = (found = parse(form, card.key); !isnothing(found) && found.version == version && ownedby(form, found))
     indices = findall(owned, cards)

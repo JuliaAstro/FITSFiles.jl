@@ -1620,8 +1620,10 @@ function verifyfieldkeys(::Type{Bintable}, mankeys::AbstractDict, reskeys::Abstr
     verifyunit(reskeys, r"^TUNIT\d+$")
     verifynumber(reskeys, r"^(TSCAL|TZERO|TDMIN|TDMAX|TLMIN|TLMAX)\d+$")
     names = Dict{String, Int}()
+    #  The keywords of a field describe the values of the table that was compressed, whose type is that of ZFORMn, not that of the tile column TFORMn (Sect. 10.3.1)
+    formkey = get(mankeys, "ZTABLE", false) === true ? "ZFORM" : "TFORM"
     for j = 1:N
-        form = get(reskeys, "TFORM$j", nothing)
+        form = get(reskeys, "$formkey$j", nothing)
         isnothing(form) && continue
         type = match(TFORMFORM, rstrip(form))[3]
         (haskey(reskeys, "TSCAL$j") || haskey(reskeys, "TZERO$j")) && type in ("A", "L", "X") &&
