@@ -30,7 +30,27 @@ function verify!(::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, res
 		"but its value is $level. It is read as it is."
 	verifystring(reskeys, r"^(ORIGIN|TELESCOP|INSTRUME|OBSERVER|OBJECT|AUTHOR|REFERENC|EXTNAME|CHECKSUM|DATASUM)$")
 	verifydate(reskeys, r"^DATE")
+	verifyindexes(cards)
 	verifyxtension!(cards)
+end
+
+"""
+	verifyindexes(cards)
+
+Warn about a card whose keyword is the root of a mandatory or reserved keyword and an index that has leading zeros, e.g., NAXIS01 or TFORM001. The index of an indexed keyword
+is a positive integer without leading zeros (Sect. 4.1.2.1), so the keyword is not that of the standard, and the card is read as an ordinary card. It is an error when it is written, unless the
+check is turned off (see `problem`).
+"""
+function verifyindexes(cards::Cards)
+	for card in cards
+		key = card.key
+		m = match(r"^(.*?)(0[0-9]+)$", key)
+		isnothing(m) && continue
+		key in MANDATORYKEYS || key in RESERVEDKEYS || m[1] in MANDATORYKEYS || m[1] in RESERVEDKEYS || continue
+		key in MANDATORYKEYS || key in RESERVEDKEYS || @problem "$key is the keyword $(m[1]) with the index $(m[2]), but the index of a keyword is a positive integer without " *
+			"leading zeros (Sect. 4.1.2.1). It is read as an ordinary keyword."
+	end
+	nothing
 end
 
 """

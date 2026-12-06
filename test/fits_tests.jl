@@ -223,6 +223,17 @@
             @test findfirst("EXTNAME", vector) === findfirst("EXTNAME", HDU[scimage])
             @test findfirst("EXTNAME", vcat(vector, [HDU(Image, data, Card{<:Any}[Card("EXTNAME", "extname")])])) == 2
         end
+        #  get is the first HDU of the name, and the fallback name is only for a name that has no HDU, also in a list of names; the lengths of the names and the fallbacks are the same,
+        #  and the indexes of an array are those of Base.get, which is not ambiguous with the method for names
+        errimage = HDU(Image, data, Card{<:Any}[Card("EXTNAME", "ERR")])
+        second = HDU(Image, data .+ Int16(1), Card{<:Any}[Card("EXTNAME", "sci")])
+        many = HDU[HDU(data, cards), scimage, errimage, second]
+        @test get(many, "SCI") === scimage && get(many, "sci", "ERR") === scimage && get(many, :SCI, :ERR) === scimage
+        @test get(many, "OTHER", "ERR") === errimage && isnothing(get(many, "OTHER", "NONE")) && isnothing(get(many, "OTHER"))
+        @test get(many, ["SCI", "OTHER", "ERR"], ["ERR", "ERR", "SCI"]) == [scimage, errimage, errimage]
+        @test get(many, ("OTHER", :SCI), ("SCI", :ERR)) == [scimage, scimage] && get(many, String[], String[]) == []
+        @test_throws DimensionMismatch get(many, ["SCI", "ERR"], ["ERR"])
+        @test get(many, (2,), (0,)) === scimage && get(many, (99,), (0,)) == (0,)
         @test sprint(show, MIME("text/plain"), images) == sprint(show, MIME("text/plain"), HDU[scimage])
         @test occursin("Image", sprint(show, MIME("text/plain"), images)) && occursin("SCI", sprint(show, MIME("text/plain"), images))
         @test sprint(show, MIME("text/plain"), hdus) == sprint(show, MIME("text/plain"), HDU[HDU(data, cards)])

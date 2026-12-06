@@ -660,7 +660,7 @@
         "XTENSION", "ZBITPIX", "ZCMPTYPE", "ZCTYP", "ZFORM", "ZIMAGE", "ZNAXIS", "ZPCOUNT", "ZTABLE", "ZTILELEN"]
         reserved = [
         "AUTHOR", "BLANK", "BLOCKED", "BSCALE", "BUNIT", "BZERO", "CHECKSUM", "DATAMAX", "DATAMIN", "DATASUM",
-        "DATE", "DATE-OBS", "EPOCH", "EQUINOX", "EXTEND", "EXTLEVEL", "EXTNAME", "EXTVER", "FZALG", "FZALGOR",
+        "DATE", "DATE-AVG", "DATE-BEG", "DATE-END", "DATE-OBS", "DATEREF", "EPOCH", "EQUINOX", "EXTEND", "EXTLEVEL", "EXTNAME", "EXTVER", "FZALG", "FZALGOR",
         "FZTILELN", "INHERIT", "INSTRUME", "JDREFI", "MJDREFI", "OBJECT", "OBSERVER", "ORIGIN", "PSCAL", "PTYPE",
         "PZERO", "REFERENC", "TBCOL", "TDIM", "TDISP", "TDMAX", "TDMIN", "TELESCOP", "TFIELDS", "TFORM", "TLMAX",
         "TLMIN", "TNULL", "TSCAL", "TTYPE", "TUNIT", "TZERO", "WCSAXES", "ZBITPIX", "ZBLANK", "ZBLOCKED", "ZCMPTYPE",
@@ -676,6 +676,23 @@
         mankeys, reskeys = FITSFiles.getreservedkeys(cards)
         @test sort(collect(keys(mankeys))) == ["BITPIX", "GROUPS", "PCOUNT", "SIMPLE", "TFORM3"]
         @test sort(collect(keys(reskeys))) == ["BSCALE", "FZALGOR", "INHERIT", "OBJECT", "PTYPE1", "TDIM2", "TFORM3", "ZTILE1"]
+        #  a keyword is a root, or a root and an index from 1 to 999 without leading zeros (Sect. 4.1.2.1), or a root and the version letter of a WCS (Sect. 8.1), and not a keyword
+        #  that has a root somewhere in its name, e.g., END in EXTEND, DATE-END, and ZEXTEND, NAXIS in MYNAXIS and NAXISX, or SIMPLE in ZSIMPLE
+        keywords(texts...) = FITSFiles.getreservedkeys(Card{<:Any}[Card(text, 1) for text in texts])
+        mankeys, reskeys = keywords("NAXIS", "NAXIS1", "NAXIS999", "NAXIS1000", "NAXIS01", "NAXIS0", "MYNAXIS", "NAXISX", "XNAXIS1", "TFORM1", "TFORM001", "BITPIX", "BITPIX1")
+        @test sort(collect(keys(mankeys))) == ["BITPIX", "BITPIX1", "NAXIS", "NAXIS0", "NAXIS1", "NAXIS999", "TFORM1"]
+        mankeys, reskeys = keywords("EXTEND", "ZEXTEND", "DATE-END", "ZSIMPLE", "ZGCOUNT", "ZTHEAP", "SIMPLE", "ZTILELEN")
+        @test sort(collect(keys(mankeys))) == ["SIMPLE", "ZTILELEN"] && "EXTEND" in keys(reskeys) && "ZEXTEND" in keys(reskeys) && "DATE-END" in keys(reskeys)
+        #  the dates of Sect. 9.1.1 and the alternate versions of the WCS keywords are reserved
+        mankeys, reskeys = keywords("DATE-BEG", "DATE-AVG", "DATEREF", "WCSAXES", "WCSAXESA", "WCSAXES1", "EQUINOXB", "EQUINOXAB", "DATEX", "ZDITHER0", "ZDITHER1")
+        @test sort(collect(keys(reskeys))) == ["DATE-AVG", "DATE-BEG", "DATEREF", "EQUINOXB", "WCSAXES", "WCSAXES1", "WCSAXESA", "ZDITHER0"]
+        #  the index of a keyword has no leading zeros (Sect. 4.1.2.1), so a keyword that has them is an ordinary keyword (an index of 0 is left to the verification of its type of HDU), with a warning when it is read, and an error when it is written
+        zeros = Card{<:Any}[Card("NAXIS01", 3), Card("TFORM001", "1J"), Card("ZDITHER0", 1), Card("MYKEY01", 1), Card("DATE007", "x"), Card("NAXIS0", 2), Card("NAXIS1", 2), Card("ZTILELEN", 5)]
+        @test_logs (:warn, r"^NAXIS01 is the keyword NAXIS with the index 01, but the index of a keyword is a positive integer without leading zeros \(Sect\. 4\.1\.2\.1\)\.") (
+            :warn, r"^TFORM001 is the keyword TFORM with the index 001") (:warn, r"^DATE007 is the keyword DATE with the index 007,") FITSFiles.verifyindexes(zeros)
+        image = @test_logs (:warn, r"NAXIS01 is the keyword NAXIS") match_mode = :any HDU(Image, Int16[1 2; 3 4], Card{<:Any}[Card("NAXIS01", 3), Card("OBJECT", "x")])
+        @test image.cards["NAXIS01"] == 3 && image.cards["NAXIS"] == 2
+        @test_throws ArgumentError r"NAXIS01 is the keyword NAXIS with the index 01.* Use check = false to write it as it is\.$" write(IOBuffer(), [HDU(Int16[1 2], missing), image])
     end
 
     ####    Test the verification that each type of HDU has of its own    ####

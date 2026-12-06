@@ -175,6 +175,8 @@
         @test get(cards, ["OBJECT", "HISTORY"], ["", ""]) == ("NGC", "a") && get(cards, "OBJECT") == "NGC"
         @test length(get(cards, ["LONG"], [""])[1]) >= 149
         @test_throws DimensionMismatch get(cards, ["A", "B"], [0])
+        #  the keys are strings, so that indexes are those of Base.get for an array, which is not ambiguous with this method
+        @test get(cards, (2,), (0,)) == cards[2] && get(cards, (99,), (0,)) == (0,) && get(cards, (1, 2), [0]) == [0] && get(cards, (), (0,)) == (0,)
     end
 
     #  All the cards with a keyword, in the order of the header.

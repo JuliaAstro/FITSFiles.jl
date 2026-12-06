@@ -145,7 +145,7 @@ end
 #  The roots of the keywords of the mandatory keywords and of the reserved keywords (see `getreservedkeys`), each root once. The
 #  keywords that are common to the HDUs are here, and each type of HDU adds those of its own, which are in its file, when it is defined.
 const MANDATORYKEYS = String["END", "BITPIX", "NAXIS"]
-const RESERVEDKEYS = String["DATE", "DATE-OBS", "ORIGIN", "AUTHOR", "REFERENC", "OBJECT", "OBSERVER", "CHECKSUM", "DATASUM",
+const RESERVEDKEYS = String["DATE", "DATE-OBS", "DATE-BEG", "DATE-AVG", "DATE-END", "DATEREF", "ORIGIN", "AUTHOR", "REFERENC", "OBJECT", "OBSERVER", "CHECKSUM", "DATASUM",
 	"EXTNAME", "EXTVER", "EXTLEVEL", "EQUINOX", "EPOCH", "TELESCOP", "INSTRUME",
 	#  World-coordinate and time keys that are integers
 	"WCSAXES", "MJDREFI", "JDREFI"]
@@ -686,14 +686,27 @@ function arrangecards!(cards::Cards, required)
 	append!(kards, cards)
 end
 
+#  An indexed keyword is a root and a positive integer index without leading zeros, which is from 1 to 999 (Sect. 4.1.2.1), e.g., NAXIS1, and the keywords of the
+#  coordinates of a WCS that have an alternate version letter are a root and the letter, e.g., WCSAXESA (Sect. 8.1). An index of 0 is also matched, for the verification
+#  of the keyword of its type of HDU that says that it is not the keyword of a parameter or of a field (e.g., PTYPE0), and an index with leading zeros is not (see `verifyindexes`).
+const KEYINDEX = r"^(.*?)(0|[1-9][0-9]{0,2})$"
+const KEYVERSION = r"^(WCSAXES|EQUINOX)[A-Z]$"
+
+#  Whether the keyword is one of the roots, or is a root with an index or a version letter
+function isrootkey(roots::AbstractVector{<:AbstractString}, key::AbstractString)
+	key in roots && return true
+	m = match(KEYINDEX, key)
+	isnothing(m) ? occursin(KEYVERSION, key) : m[1] in roots
+end
+
 function getreservedkeys(cards::Cards)
 	mankeys = Dict{AbstractString, ValueType}()
 	reskeys = Dict{AbstractString, ValueType}()
 	for (j, card) in enumerate(cards)
-		if any(occursin.(MANDATORYKEYS, card.key))
+		if isrootkey(MANDATORYKEYS, card.key)
 			mankeys[card.key] = joinvalue(cards, j)
 		end
-		if any(occursin.(RESERVEDKEYS, card.key))
+		if isrootkey(RESERVEDKEYS, card.key)
 			reskeys[card.key] = joinvalue(cards, j)
 		end
 	end
@@ -880,13 +893,14 @@ end
     get(cards, keys, defaults)
 
 Return the value of the first card with the keyword `key`, or `default` if there is no such card.
-With a list of keys, return the tuple of the values of the first cards with the keywords, in the order
+With a list of keys, which is a `Vector` of strings or a tuple of strings, return the tuple of the values of the first cards with the keywords, in the order
 of the keys, where the default of a keyword that is not found is the default at the same position. The
 types of the values are the types of the cards, and not the types of the defaults. The value of a
-continued string is the joined string. See [`getall`](@ref) for the values of all the cards with a
+continued string is the joined string. Indexes, e.g., a range or a tuple of integers, are those of `Base.get` for an array. See [`getall`](@ref) for the values of all the cards with a
 keyword.
 """
-function Base.get(cards::Cards, keys::Union{AbstractArray, Tuple},
+#  The keys are a Vector or a tuple of strings, and a tuple has a key, so that the method is not ambiguous with the methods of Base for the indexes of an array, e.g., a range or a tuple of integers
+function Base.get(cards::Cards, keys::Union{Vector{<:AbstractString}, Tuple{AbstractString, Vararg{AbstractString}}},
 	defaults::Union{AbstractArray, Tuple})
 
 	length(keys) == length(defaults) ||
