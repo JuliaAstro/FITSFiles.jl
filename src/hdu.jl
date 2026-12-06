@@ -652,13 +652,14 @@ function Base.read(io::IO, ::Type{Card}; strict::Bool = true, units::Union{Bool,
 end
 
 function Base.write(io::IO, cards::Cards)
-    #  Write header cards
-    for card in cards
+    #  Write header cards. An END card of the list is not written, since END is appended and ends the header.
+    kards = filter(card -> card.key != "END", cards)
+    for card in kards
         Base.write(io, repr(card))
     end
     #  Append END card
     Base.write(io, repr(Card("END")))
-    M, ncards = length(cards)+1, BLOCKLEN÷CARDLENGTH
+    M, ncards = length(kards)+1, BLOCKLEN÷CARDLENGTH
     N = ncards*div(M, ncards, RoundUp)
     #  Pad header with blank cards
     for j = M+1:N
@@ -675,7 +676,12 @@ is in `cards` is moved to its place, with its comment and layout, and the others
 the values. The END card is removed, since it is implied and is written by `write`.
 """
 function arrangecards!(cards::Cards, required)
-	kards = Card{<:Any}[popat!(cards, key, Card(key, value)) for (key, value) in required]
+	kards = Card{<:Any}[]
+	for (key, value) in required
+		j = Base.findfirst(key, cards)
+		#  a card of a long string moves with its CONTINUE cards
+		append!(kards, ismissing(j) ? [Card(key, value)] : splice!(cards, j:lastcard(cards, j)))
+	end
 	popat!(cards, "END")
 	append!(kards, cards)
 end
@@ -934,17 +940,28 @@ are removed. The keywords, i.e., `fixed`, `append`, `slash`, `lpad`, `rpad`, `up
 and `splitat`, are those of `setvalue!(card, value)`, where the default of a layout keyword is the
 layout of the card. The cards are always replaced, which is the way to split the value again.
 """
-function setvalue!(cards::Cards, key::AbstractString, value::ValueInput; kwds...)
-
-	j = Base.findfirst(key, cards)
-	ismissing(j) && throw(KeyError(key))
-	#  The cards of the old value are the card and the CONTINUE cards that continue its string.
+#  The index of the last card of the value of the card j, which is j, or the last of the CONTINUE cards that continue its string
+function lastcard(cards::Cards, j::Integer)
 	n = j
 	while n < length(cards) && continued(cards[n]) && basetype(typename(cards[n+1])) == Continue
 		n += 1
 	end
+	n
+end
+
+function setvalue!(cards::Cards, key::AbstractString, value::ValueInput; kwds...)
+
+	j = Base.findfirst(key, cards)
+	ismissing(j) && throw(KeyError(key))
+	n = lastcard(cards, j)
 	new = setvalue!(cards[j], value; kwds...)
-	splice!(cards, j:n, new isa Card ? [new] : new)
+	pieces = new isa Card ? [new] : new
+	#  A list of cards of one type, e.g., [Card("A", 1)], cannot have a card of another type, which a new value can need
+	for card in pieces
+		card isa eltype(cards) || throw(ArgumentError("The value $(repr(value)) of $key needs a card of the type $(typeof(card)), but the list of cards is a $(typeof(cards)), " *
+			"which has only cards of the type $(eltype(cards)). Make the list of cards with Card[...], a Vector{Card}, which has cards of any type."))
+	end
+	splice!(cards, j:n, pieces)
 	cards
 end
 
@@ -959,13 +976,18 @@ function Base.setindex!(cards::Cards, value::ValueInput, key::AbstractString)
 	return
 end
 
-function Base.popat!(cards::Cards, key::AbstractString, default=Card())
-    card = try
-        Base.popat!(cards, Base.findfirst(key, cards))
-    catch
-        default
-    end
-    card
+"""
+    popat!(cards, key, default = Card())
+
+Remove the first card with the keyword `key`, and the `CONTINUE` cards that continue its string, and return the card. Return `default` if there is
+no such card.
+"""
+function Base.popat!(cards::Cards, key::AbstractString, default = Card())
+	j = Base.findfirst(key, cards)
+	ismissing(j) && return default
+	card = cards[j]
+	splice!(cards, j:lastcard(cards, j))
+	card
 end
 
 ####   Dictionary key behaviour functions for NameTuples

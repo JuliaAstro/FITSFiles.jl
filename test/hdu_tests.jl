@@ -285,6 +285,60 @@
         write(buffer, cards)
         @test length(take!(buffer)) == 2880 && cards["EXTVER"] == 2 && haskey(cards, "TNULL1")
         @test repr(cards) == join((repr(card) for card in cards), "\n")
+        #  a value of the type of the cards is set, and a value that needs another type of card is an error that says so, and leaves the cards as they are
+        cards["EXTVER"] = 3
+        FITSFiles.setvalue!(cards, "TNULL1", -98)
+        @test cards["EXTVER"] == 3 && cards["TNULL1"] == -98
+        @test_throws ArgumentError r"The value \"text\" of EXTVER needs a card of the type Card{Value{String}}, but the list of cards is a Vector{Card{Value{Int64}}}.* Make the list of cards with Card\[\.\.\.\]" cards["EXTVER"] = "text"
+        @test_throws ArgumentError r"The value 7.5 of TNULL1 needs a card of the type Card{Value{Float64}}" FITSFiles.setvalue!(cards, "TNULL1", 7.5)
+        @test [card.key for card in cards] == ["TNULL1", "EXTVER"] && cards["EXTVER"] == 3 && cards["TNULL1"] == -98
+        #  a list of cards of several types has cards of any type
+        mixed = Card[Card("TNULL1", -99), Card("EXTVER", 2)]
+        mixed["EXTVER"] = "text"
+        @test mixed["EXTVER"] == "text"
+    end
+
+    @testset "popat! and write of the cards of a long string and of END" begin
+        long = "abcdefghij" ^ 12
+        longcards() = Card[Card("OBJECT", "x"); Card("LONG", long); Card("AFTER", 1)]
+        @test [card.key for card in longcards()] == ["OBJECT", "LONG", "CONTINUE", "AFTER"]
+        #  the CONTINUE cards of the string are removed with its card, which is returned, and a card that is not a string has no CONTINUE cards after it
+        kards = longcards()
+        card = popat!(kards, "LONG")
+        @test card.key == "LONG" && [card.key for card in kards] == ["OBJECT", "AFTER"]
+        @test popat!(kards, "OBJECT").key == "OBJECT" && [card.key for card in kards] == ["AFTER"]
+        @test popat!(kards, "NOPE") == Card() && popat!(kards, "NOPE", :default) === :default && length(kards) == 1
+        #  the last card of a string is also removed
+        kards = longcards()[1:3]
+        popat!(kards, "LONG")
+        @test [card.key for card in kards] == ["OBJECT"]
+        #  a required card of a long string is moved with its CONTINUE cards
+        kards = FITSFiles.arrangecards!(longcards(), ["AFTER" => 0, "LONG" => "", "NEW" => 2])
+        @test [card.key for card in kards] == ["AFTER", "LONG", "CONTINUE", "NEW", "OBJECT"] && FITSFiles.joinvalue(kards, 2) == long
+        #  the END card of the list is not written, since the END card is appended
+        header = Card[Card("SIMPLE", true), Card("BITPIX", 16), Card("NAXIS", 0), Card("END")]
+        buffer = IOBuffer()
+        write(buffer, header)
+        bytes = take!(buffer)
+        @test length(bytes) == 2880 && count("END     ", String(copy(bytes))) == 1 && String(bytes[3*80+1:4*80]) == rpad("END", 80)
+        written = IOBuffer()
+        write(written, header[1:3])
+        @test take!(written) == bytes
+        #  a full header block of cards and an END card is one block of cards, and the END card makes no more blocks
+        full = Card[Card("K$j", j) for j in 1:35]
+        buffer = IOBuffer()
+        write(buffer, [full; Card("END")])
+        @test length(take!(buffer)) == 2880
+        write(buffer, [full[1:34]; Card("END")])
+        @test length(take!(buffer)) == 2880
+        write(buffer, [full; Card("END")])
+        write(buffer, [full[1:34]; Card("END")]; )
+        @test length(take!(buffer)) == 2 * 2880
+        #  the cards that are read are written as they are read
+        text = (write(buffer, header); String(take!(buffer)))
+        reread, = read(IOBuffer(codeunits(text)), Card)
+        write(buffer, reread)
+        @test String(take!(buffer)) == text
     end
 
     @testset "arrangecards!" begin
