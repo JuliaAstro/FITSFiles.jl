@@ -145,7 +145,8 @@ A compressed table (`ZTABLE = T`, Sect. 10.3 of the standard) is a binary table 
 compressed by the algorithm of `ZCTYPn` (`RICE_1`, `GZIP_1`, `GZIP_2`, or `NOCOMPRESS`) as a variable-length array of bytes (`1QB`). It is the HDU `FITSFiles.ZTable`: the header is that of the table that
 was compressed, except for the keywords of its structure, which are `ZNAXIS1`, `ZNAXIS2`, `ZPCOUNT`, `ZTHEAP`, and `ZFORMn`, and `hdu.data` is the table that was compressed, with the same types as the data
 of a `Bintable` (a named tuple of columns, or the records if the HDU is read with `record = true`). `size(hdu)` is the width in bytes and the number of rows of that table, which are `ZNAXIS1` and
-`ZNAXIS2`, without reading the data. The tiles are made of `ZTILELEN` rows, the last of fewer.
+`ZNAXIS2`, without reading the data. The tiles are made of `ZTILELEN` rows, the last of fewer. A table of no rows has no tiles and no data blocks, and its data are the empty columns of the fields, or the
+empty vector of records.
 
 The values of a column of a tile that has fixed-size cells are the bytes of its rows in order. `GZIP_2` shuffles the bytes of each number, and `RICE_1` compresses the 1, 2, or 4-byte integers. The cells of
 a variable-length column are compressed one by one, and those of a tile are described by the gzip-compressed array of the descriptors of the table that was compressed and those of the arrays that were

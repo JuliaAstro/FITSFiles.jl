@@ -548,17 +548,18 @@ heapbytes(field::BinaryField, ::Missing) = 0
 #  variable-length array, and the bytes of the heap of a field from the cells `values` of its column. The cells that are arrays of
 #  different lengths are a variable-length array, whose descriptor is two 32-bit integers (P) or two 64-bit integers (Q) if the heap
 #  is too large for them (Sect. 7.3.5), and the other cells are an array, a string, or a number, of the size of the first value that
-#  is not missing. A column of no rows may have the sizes of the TFORMn `form` (see `emptydescriptor`).
+#  is not missing. A column that has no defined value may have the type and the sizes of the TFORMn `form` (see `undefineddescriptor`).
 function columndescriptor(values, pntr::Union{Type, Nothing} = nothing, form = nothing)
     #  A field that is variable-length, whose descriptor `pntr` is a 32-bit (P) or 64-bit (Q) integer, whatever the lengths of its arrays are
-    isnothing(pntr) || return variabledescriptor(values, pntr)
-    if values isa AbstractArray && size(values, 1) == 0
-        descriptor = emptydescriptor(values, form)
+    isnothing(pntr) || return variabledescriptor(values, pntr, form)
+    if values isa AbstractArray && (size(values, 1) == 0 || !isempty(values) && all(ismissing, values))
+        descriptor = undefineddescriptor(values, form)
         isnothing(descriptor) || return descriptor
     end
     #  A column of two or more dimensions has the values of a row in its second and later dimensions, which are the dimensions TDIMn
     #  of an array of the field that has more than one (Sect. 7.3.2)
     if values isa AbstractArray && ndims(values) >= 2
+        nonmissingtype(eltype(values)) === Union{} && !isempty(values) && undeterminedtype()
         #  The strings of an array of strings have the number of bytes of the longest as their first dimension (Sect. 7.3.2)
         if nonmissingtype(eltype(values)) <: AbstractString
             any(ismissing, values) && throw(ArgumentError(missingstring("The array of strings has")))
@@ -594,14 +595,17 @@ function columndescriptor(values, pntr::Union{Type, Nothing} = nothing, form = n
 end
 
 #  The descriptor of the field `j` from the cells `values` of its column, and the keywords `keys`, whose TFORMn gives the type of the array
-#  descriptor of a variable-length field, and the sizes of a field of a column of no rows
+#  descriptor of a variable-length field, and the type and the sizes of a field of a column that has no defined value
 columndescriptor(values, keys::AbstractDict, j::Integer) = columndescriptor(values, forcedpointer(keys, j), get(keys, "TFORM$j", nothing))
 
-#  The descriptor (see `columndescriptor`) of a column of no rows that does not say the sizes of its field, or nothing if it does. The rows of a
-#  column say the number of characters of its strings, of bits of its bit arrays, and of elements of its arrays, which a column of no rows does
-#  not, unless it has two or more dimensions. The sizes are those of the TFORMn `form`, if it is of the data type of the data, or if the data have
-#  no type. The arrays of no rows that have no TFORMn have no elements.
-function emptydescriptor(values, form)
+#  The descriptor (see `columndescriptor`) of a column that has no defined value, because it has no rows or its values are missing, and whose element
+#  type does not say the type or the sizes of its field, or nothing if it says them or the TFORMn `form` does not. Values of the type Missing say no
+#  type. The values say the number of characters of strings, of bits of bit arrays, and of elements of arrays, which a column of no defined value does
+#  not, unless it has two or more dimensions. The type and the sizes are those of the TFORMn `form`, if it is of the data type of the data, or if the
+#  data have no type, but the data of two or more dimensions that have no type say the number of elements of a row, unless they are strings. The
+#  arrays of no rows that have no such TFORMn have no elements, and those of rows whose values are all missing are an error, since the data do not
+#  say their size.
+function undefineddescriptor(values, form)
     element, shape = nonmissingtype(eltype(values)), size(values)[2:end]
     untyped = element in (Union{}, Any)
     arrays = !untyped && isempty(shape) && element <: AbstractArray && !(element <: BitVector)
@@ -612,15 +616,36 @@ function emptydescriptor(values, form)
     m = form isa AbstractString ? match(r"^\s*(\d*)([LXBIJKAEDCM])", form) : nothing
     if !isnothing(m) && (untyped || rawtype(kind) == BINARYTYPE[m[2]])
         type = untyped ? BINARYTYPE[m[2]] : kind
-        leng = isempty(m[1]) ? 1 : Base.parse(Int, m[1])
+        said = untyped && !isempty(shape) && type !== String
+        leng = said ? prod(shape) : isempty(m[1]) ? 1 : Base.parse(Int, m[1])
         byts = type <: BitVector ? sizeofbitvector(leng) : type <: AbstractString ? leng : leng*sizeof(type)
         #  The strings of an array of strings, whose dimensions the data have, have the characters that the field has for each
-        dims = !isempty(shape) && prod(shape) > 0 && leng % prod(shape) == 0 ? (leng ÷ prod(shape), shape...) : nothing
+        dims = said ? (length(shape) > 1 ? shape : nothing) :
+            !isempty(shape) && prod(shape) > 0 && leng % prod(shape) == 0 ? (leng ÷ prod(shape), shape...) : nothing
         (type, leng, byts, nothing, "", 0, dims)
     elseif arrays
-        (kind === String ? kind : checkfieldtype(kind), 0, 0, nothing, "", 0, nothing)
+        kind === String || checkfieldtype(kind)
+        size(values, 1) == 0 || undeterminedsize(kind)
+        (kind, 0, 0, nothing, "", 0, nothing)
     end
 end
+
+#  The data type of the TFORMn `form` of a field, which is that of a variable-length field whose data have no type
+function formtype(form)
+    m = form isa AbstractString ? match(r"^\s*\d*[PQ]?([LXBIJKAEDCM])", form) : nothing
+    isnothing(m) ? undeterminedtype() : BINARYTYPE[m[1]]
+end
+
+#  Neither the data nor the header say the size of the arrays, of the type `type`, of a field whose values are all missing
+function undeterminedsize(type::Type)
+    letter = BINARYTYPE[rawtype(type)]
+    throw(ArgumentError("the size of the arrays of a field whose values are all missing cannot be determined: give the number of elements in " *
+        "its TFORMn, of the data type $letter of the data, e.g., 3$letter, or 1P$letter for variable-length arrays"))
+end
+
+#  Neither the data nor the header say the type of a field whose values are all missing
+undeterminedtype() = throw(ArgumentError("the type of a field of missing values cannot be determined: give the values an element type, " *
+    "e.g., Union{Missing, Float32}, or the type of the field in its TFORMn"))
 
 #  The type of the array descriptor of a field, which is a P (32-bit) or Q (64-bit) in its TFORMn, or nothing if it is not variable-length. The
 #  keyword `variable` and the cards give it, which the data would not (see `columndescriptor`), since the arrays of the rows can have the same length
@@ -635,10 +660,12 @@ end
 #  The type, the number of elements, the bytes in a row, the type of the array descriptor, the largest number of elements of an array, and
 #  the bytes of the heap of a field from the cells `values` of its column, which is variable-length whatever the lengths of its arrays are: the
 #  cells are arrays, strings, or bit arrays, a number is an array of one element, and the rows of a column of two or more dimensions are the
-#  cells. The descriptor `pntr` is 32-bit or 64-bit, and the bytes of the heap must be a value of its type (Sect. 7.3.5).
-function variabledescriptor(values, pntr::Type)
+#  cells. The descriptor `pntr` is 32-bit or 64-bit, and the bytes of the heap must be a value of its type (Sect. 7.3.5). The type of cells that have
+#  none is that of the TFORMn `form`.
+function variabledescriptor(values, pntr::Type, form = nothing)
     if values isa AbstractArray && ndims(values) >= 2
-        nonmissingtype(eltype(values)) <: AbstractString && throw(ArgumentError("An array of strings cannot be a variable-length " *
+        element = nonmissingtype(eltype(values))
+        element !== Union{} && element <: AbstractString && throw(ArgumentError("An array of strings cannot be a variable-length " *
             "field, whose arrays are the elements of one type (Sect. 7.3.5)."))
         cells = [selectdim(values, 1, j) for j = 1:size(values, 1)]
     else
@@ -659,6 +686,7 @@ function variabledescriptor(values, pntr::Type)
     else
         typeof(first_)
     end
+    (type === Union{} || type === Any && isempty(defined)) && (type = formtype(form))
     type <: Union{AbstractString, BitVector} || checkfieldtype(type)
     sizes = [cell isa AbstractString ? ncodeunits(cell) : cell isa AbstractArray ? length(cell) : 1 for cell in defined]
     bytes = type <: BitVector ? sum(sizeofbitvector, sizes; init = 0) : sum(sizes; init = 0) * heapelementsize(type)
@@ -762,12 +790,12 @@ function definedvalue(values)
 	end
 	type = nonmissingtype(eltype(values))
 	#  The type of a column that has no type but Missing, which every type contains, says nothing
-	type === Union{} && throw(ArgumentError("the type of a field of missing values cannot be determined"))
+	type === Union{} && undeterminedtype()
 	type <: Number && return zero(type)
 	#  A column of no values has the size of an empty string, or of an empty array
 	type <: AbstractString && return ""
 	type <: AbstractArray && return type()
-	throw(ArgumentError("the type of a field of missing values cannot be determined"))
+	undeterminedtype()
 end
 
 #  The value that gives the type and the size of a field from the values of its column: the first value that is not missing, and the
@@ -1364,7 +1392,7 @@ function Base.write(io::IO, field::BinaryField, value::U; check::Bool = true, ph
 
     type, leng = field.type, field.leng
     #  A bit array has no undefined value (Sect. 7.3.3.1)
-    type <: BitVector && ismissing(value) && throw(ArgumentError("Field $(field.name) has a missing bit array, but no null value is " *
+    type <: BitVector && hasmissing(value) && throw(ArgumentError("Field $(field.name) has a missing bit array, but no null value is " *
         "defined for bit arrays (Sect. 7.3.3.1)."))
     #  A field that has not one element has an array in every row: a value that is not an array is an array of the value, and a missing value
     #  is the array whose elements are all undefined, since the standard has undefined elements, but no undefined array
