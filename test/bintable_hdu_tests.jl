@@ -1045,6 +1045,173 @@
         bytes = bintablebytes(cardsp, 8, 2, [descriptors; UInt8[T, F, N, F, T]]; pcount = 5)
         flags = reread(bytes).data.flags
         @test isequal(flags[1], [true, false, missing]) && flags[2] == [false, true]
+
+        #  the values of a column, or of an array, that are all undefined keep their type (issue #28), so that they can be set, and written again, and so
+        #  do those of the complex fields, whose undefined values are NaN
+        data = (flag = Union{Bool, Missing}[missing, missing], flags = Union{Bool, Missing}[missing missing; missing missing],
+            var = [Union{Bool, Missing}[missing], Union{Bool, Missing}[true, false]], z = Union{ComplexF32, Missing}[missing, missing])
+        original = IOBuffer()
+        write(original, HDU(Bintable, data))
+        #  (the HDU that is read from the bytes, which has no primary HDU before it)
+        readhdu() = read(seekstart(original), HDU)
+        got = readhdu().data
+        @test eltype(got.flag) === eltype(got.flags) === Union{Missing, Bool} && eltype(got.var[1]) === Union{Missing, Bool}
+        @test eltype(got.z) === Union{Missing, ComplexF32} && isequal(got.flag, data.flag) && isequal(got.z, data.z)
+        for cards in (missing, readhdu().cards)
+            again = IOBuffer()
+            write(again, HDU(Bintable, readhdu().data, cards))
+            @test take!(again) == take!(copy(original))
+        end
+        got.flag[1] = true
+        got.z[2] = 1 + 2im
+        @test isequal(got.flag, [true, missing]) && isequal(got.z, [missing, 1 + 2im])
+    end
+
+    ####    Test the types of the fields whose values are all undefined    ####
+
+    @testset "fields that are all undefined" begin
+        #  a logical, a complex, an integer, an integer that has the offset of Table 19, an array of integers, and a scaled integer, whose values
+        #  are all undefined, which the integers say with TNULLn (Sects. 7.3.2 and 7.3.3.1)
+        data = (flag = Union{Bool, Missing}[missing, missing], z = Union{ComplexF32, Missing}[missing, missing],
+            n = Union{Int32, Missing}[missing, missing], u = Union{UInt16, Missing}[missing, missing],
+            a = Union{Int16, Missing}[missing missing; missing missing], s = Union{Int32, Missing}[missing, missing], k = Int32[1, 2])
+        cards = Card[Card("TNULL3", -99), Card("TNULL4", 7), Card("TNULL5", -1), Card("TNULL6", 0), Card("TSCAL6", 0.5)]
+        original = IOBuffer()
+        write(original, HDU(Bintable, data, cards))
+        readhdu(; kwds...) = read(seekstart(original), HDU; kwds...)
+        types = (Union{Missing, Bool}, Union{Missing, ComplexF32}, Union{Missing, Int32}, Union{Missing, UInt16},
+            Union{Missing, Int16}, Union{Missing, Float64}, Int32)
+        #  the columns, and the records, have the types of the fields
+        columns, records = readhdu().data, readhdu(record = true).data
+        @test Tuple(map(eltype, values(columns))) == types
+        @test fieldtypes(eltype(records)) == (types[1:4]..., Vector{types[5]}, types[6:7]...)
+        #  a new HDU that is made from either, with the cards, is the file, if the field that is scaled is not scaled
+        for record in (false, true)
+            hdu = readhdu(; record, scale = false)
+            again = IOBuffer()
+            write(again, HDU(Bintable, hdu.data, hdu.cards))
+            @test take!(again) == take!(copy(original))
+        end
+        #  the values of the records can be set, and the records that are made from them keep the types
+        records[1] = merge(records[1], (flag = true, u = 0x0005))
+        @test isequal((records[1].flag, records[1].u, records[2].u), (true, 0x0005, missing))
+        unscaled = readhdu(record = true, scale = false)
+        changed = [(; row..., k = row.k + Int32(1)) for row in unscaled.data]
+        @test [row.k for row in HDU(Bintable, changed, unscaled.cards).data] == [2, 3]
+        #  records that are tuples keep the types that their vector says
+        tuples = Tuple{Union{Bool, Missing}, Int32}[(missing, 1), (missing, 2)]
+        made = HDU(Bintable, tuples)
+        @test eltype(made.data) === @NamedTuple{column1::Union{Missing, Bool}, column2::Int32}
+        io = IOBuffer()
+        write(io, made)
+        @test fieldtypes(eltype(read(seekstart(io), HDU; record = true).data)) == (Union{Missing, Bool}, Int32)
+        #  values that are all missing and have no other type do not say the type of a field
+        for data in ((a = [missing, missing],), [(a = missing,)])
+            @test_throws "the type of a field of missing values cannot be determined" HDU(Bintable, data)
+        end
+    end
+
+    ####    Test the rows of fields of arrays whose cells are not arrays of the size of the field    ####
+
+    @testset "cells of fields of arrays" begin
+        #  every row of a field has its elements, so that the fields after it are where they belong: a cell that is missing is an array of
+        #  undefined elements, which are TNULLn, NaN, or the byte 0 (Sects. 7.3.2 and 7.3.3.1)
+        data = (n = Union{Missing, Vector{Int32}}[missing, Int32[1, 2, 3]], u = Union{Missing, Vector{UInt16}}[UInt16[1, 2], missing],
+            x = Union{Missing, Vector{Float32}}[missing, Float32[1, 2]], z = Union{Missing, Vector{ComplexF64}}[ComplexF64[1, 2], missing],
+            flag = Union{Missing, Matrix{Bool}}[missing, Bool[1 0; 0 1]], k = Int32[7, 8])
+        cards = Card[Card("TNULL1", -99), Card("TNULL2", 7)]
+        written(data) = (io = IOBuffer(); write(io, HDU(Bintable, data, cards)); take!(io))
+        bytes = written(data)
+        got = read(IOBuffer(bytes), HDU).data
+        @test isequal(got.n, [missing missing missing; 1 2 3]) && isequal(got.u, [1 2; missing missing]) && got.k == [7, 8]
+        @test isequal(got.x, Float32[NaN NaN; 1 2]) && isequal(got.z, [1.0+0im 2.0+0im; missing missing])
+        @test all(ismissing, got.flag[1, :, :]) && got.flag[2, :, :] == Bool[1 0; 0 1]
+        #  the records are written as the columns are, and the data that are read are written as the file
+        records = NamedTuple[map(column -> column[j], data) for j = 1:2]
+        @test written(records) == bytes
+        again = IOBuffer()
+        write(again, read(IOBuffer(bytes), HDU))
+        @test take!(again) == bytes
+        #  a value, or an array of fewer elements, that is set in a field is followed by zeros
+        hdu = HDU(Bintable, (a = Any[Int32[1, 2, 3], Int32[4, 5, 6]], b = [Int32[5], Int32[6]], k = Int32[7, 8]))
+        hdu.data.a[1] = Int32(9)
+        empty!(hdu.data.b[1])
+        io = IOBuffer()
+        write(io, hdu)
+        got = read(seekstart(io), HDU).data
+        @test got.a == [9 0 0; 4 5 6] && got.b == [0, 6] && got.k == [7, 8]
+        #  a bit array has no undefined value
+        bits = (a = Union{Missing, BitVector}[missing, BitVector([1, 0, 1])],)
+        @test_throws "no null value is defined for bit arrays" write(IOBuffer(), HDU(Bintable, bits))
+    end
+
+    ####    Test the records of fields that have no elements    ####
+
+    @testset "records of fields of no elements" begin
+        #  the cells of a field of the repeat count 0 are empty, and have the type of the field, as the columns do: a string, a bit array, arrays
+        #  of logicals, of integers, of an offset (Table 19), of integers that have a TNULLn, of strings, and of a variable-length field
+        data = (s = ["", ""], x = [BitVector(), BitVector()], l = zeros(Bool, 2, 0), u = zeros(UInt16, 2, 0),
+            i = zeros(Union{Int32, Missing}, 2, 0), t = Matrix{String}(undef, 2, 0), v = [Int32[], Int32[]], n = Int32[1, 2])
+        written(hdu) = (io = IOBuffer(); write(io, hdu); take!(io))
+        bytes = written(HDU(Bintable, data, Card[Card("TNULL5", 3), Card("TFORM7", "0PJ(0)")]))
+        read_(; kwds...) = read(IOBuffer(bytes), HDU; kwds...)
+        records = read_(record = true).data
+        @test fieldtypes(eltype(records)) == (String, BitVector, Vector{Bool}, Vector{UInt16}, Vector{Union{Missing, Int32}},
+            Vector{String}, Vector{Int32}, Int32)
+        @test all(row -> all(isempty, values(row)[1:7]), records) && [row.n for row in records] == [1, 2]
+        #  the records are written as they are read, and a new HDU that is made from them, with the cards, is the file
+        for scale in (true, false)
+            hdu = read_(record = true, scale = scale)
+            @test written(hdu) == bytes
+            @test written(HDU(Bintable, hdu.data, hdu.cards)) == bytes
+        end
+        #  without the cards, the types of the records give the fields, which have no elements
+        made = HDU(Bintable, records)
+        @test [rstrip(made.cards["TFORM$j"]) for j = 1:8] == ["0A", "0X", "0L", "0I", "0J", "0A", "0J", "1J"]
+        #  and the rows of a table can have no bytes
+        bytes = written(HDU(Bintable, (s = ["", ""], i = zeros(Int32, 2, 0))))
+        @test written(HDU(Bintable, read_(record = true).data)) == bytes
+    end
+
+    ####    Test the tables of no rows    ####
+
+    @testset "no rows" begin
+        #  a column, or the records, of no rows do not say the number of characters of the strings, of bits of the bit arrays, or of elements of
+        #  the arrays of a field, which the TFORMn gives: strings, bit and logical arrays, an array of an offset (Table 19), a field of no
+        #  elements, arrays of numbers and of strings that have dimensions, and the variable-length arrays of those types
+        data = (s = String[], x = BitVector[], l = Vector{Bool}[], u = Vector{UInt16}[], e = String[], m = zeros(Float32, 0, 2, 3),
+            t = Matrix{String}(undef, 0, 3), vs = String[], vl = Vector{Bool}[], vx = BitVector[], vu = Vector{UInt16}[],
+            vz = Vector{ComplexF32}[], vn = Vector{Int32}[])
+        forms = ["8A", "12X", "3L", "2I", "0A", "6E", "6A", "1PA(0)", "1PL(0)", "1PX(0)", "1QI(0)", "1PC(0)", "1PJ(0)"]
+        cards = Card[[Card("TFORM$j", form) for (j, form) in enumerate(forms)]; Card("TDIM7", "(2,3)"); Card("TNULL13", 3)]
+        original = IOBuffer()
+        write(original, HDU(Bintable, data, cards))
+        bytes = take!(original)
+        written(hdu) = (io = IOBuffer(); write(io, hdu); take!(io))
+        @test [rstrip(read(IOBuffer(bytes), HDU).cards["TFORM$j"]) for j = 1:13] == forms
+        #  a new HDU that is made from the data that are read, columns or records, with the cards, is the file
+        for record in (false, true), scale in (true, false)
+            hdu = read(IOBuffer(bytes), HDU; record, scale)
+            @test written(hdu) == bytes
+            @test written(HDU(Bintable, hdu.data, hdu.cards)) == bytes
+            record && @test isempty(hdu.data) && written(HDU(hdu.data, hdu.cards)) == bytes
+        end
+        #  records of no rows without cards have the fields that their type says, whose sizes are of one number, or none
+        Row = @NamedTuple{n::Int32, m::Matrix{Int16}, s::String, v::Vector{Float32}}
+        hdu = HDU(Row[])
+        @test hdu isa HDU{Bintable} && size(hdu) == (4, 0) && [rstrip(hdu.cards["TFORM$j"]) for j = 1:4] == ["1J", "0I", "0A", "0E"]
+        @test HDU(Bintable, Tuple{Int32, Float64}[]).cards["TFIELDS"] == 2
+        @test rstrip(HDU(Bintable, Row[]; variable = (v = 'Q',)).cards["TFORM4"]) == "1QE(0)"
+        #  the records that none of the records of a table are
+        io = IOBuffer()
+        write(io, HDU(Bintable, (n = Int32[1, 2], s = ["a", "bcd"], m = Float32[1 2; 3 4])))
+        rows = read(seekstart(io), HDU; record = true)
+        none = HDU(Bintable, filter(row -> false, rows.data), rows.cards)
+        @test size(none) == (size(rows)[1], 0) && [rstrip(none.cards["TFORM$j"]) for j = 1:3] == ["1J", "3A", "2E"]
+        #  records of no type of records do not say their fields
+        for data in (NamedTuple[], [])
+            @test_throws "their type, $(eltype(data)), does not say their fields" HDU(Bintable, data)
+        end
     end
 
     ####    Test the TDIMn keyword (Sect. 7.3.2)    ####
@@ -2282,7 +2449,7 @@
             @test getfield(hdu, :cards)["NAXIS1"] == 0 && getfield(hdu, :cards)["NAXIS2"] == 2 && size(hdu) == (0, 2)
             @test hdu.data == data && length(bytesof([HDU(Primary), HDU(Bintable, data)])) == 5760
         end
-        @test reread((s = ["", ""],); record = true).data == [(s = nothing,), (s = nothing,)]
+        @test reread((s = ["", ""],); record = true).data == [(s = "",), (s = "",)]
         path = joinpath(mktempdir(), "empty.fits")
         write(path, [HDU(Primary), HDU(Bintable, (s = ["", "", ""],))])
         @test fits(path)[2].data.s == ["", "", ""] && fits(path; access = :mapped)[2].data.s == ["", "", ""]

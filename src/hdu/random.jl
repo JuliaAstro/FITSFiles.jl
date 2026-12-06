@@ -60,8 +60,15 @@ Base.copy(records::ScaledRecords) = ScaledRecords(copy(records.parent), records.
 #  whose last element, the data of a group, is an array of 2 or more dimensions, and the header has GROUPS = T and NAXIS1 = 0.
 detectpriority(::Type{Random}) = 1
 function fromdata(::Type{Random}, data)
+    isrecords(data) && isempty(data) && return isgrouptype(eltype(data))
     record = firstrecord(data)
     record !== nothing && !isempty(record) && record[end] isa AbstractArray && ndims(record[end]) >= 2
+end
+#  Is the type R, of records of which there are none, that of groups, whose last value is an array of 2 or more dimensions?
+function isgrouptype(R::Type)
+    R isa DataType && R <: Union{Tuple, NamedTuple} && !(R <: Tuple && Base.isvatuple(R)) && fieldcount(R) > 0 || return false
+    array = fieldtype(R, fieldcount(R))
+    array isa DataType && array <: AbstractArray && ndims(array) >= 2
 end
 function frommandatory(::Type{Random}, mankeys)
     !haskey(mankeys, "XTENSION") && get(mankeys, "SIMPLE", nothing) === true &&
@@ -226,6 +233,56 @@ end
 #  one of them is not scaled by a PSCALn or BSCALE of 1 and a PZEROn or BZERO of 0.
 physicalfloat(fields::Vector{RandomField}) =
     first(fields).type <: AbstractFloat && any(field -> !(field.scale == 1 && field.zero == 0), fields)
+
+#  Verify the data against the header before the header is written (see `verifydata`): the data have the GCOUNT groups of the header, and each group has
+#  the PCOUNT parameters and an array of the size that NAXIS2 to NAXIS give (Sect. 6.1.1). The groups follow one another in the file (Sect. 6.2),
+#  so a group that has other values than these would move those after it, or lose its values
+function verifydata(::Type{Random}, data::AbstractArray, format::DataFormat, fields::Vector{RandomField})
+    parameters, shape = paramcounts(fields), format.shape
+    length(data) == format.group || throw(ArgumentError("The data have $(length(data)) groups, but the header has GCOUNT = " *
+        "$(format.group) (Sect. 6.1.1)."))
+    for (j, group) in enumerate(data)
+        length(group) == length(parameters) + 1 || throw(ArgumentError("Group $j of the data has $(length(group)) values, but a group " *
+            "has $(length(parameters) + 1): $(length(parameters)) parameters and the array (Sect. 6.1.1)."))
+        for (u, (name, n)) in enumerate(parameters)
+            value = group[u]
+            (value isa AbstractArray ? size(value) == (1, n) : n == 1 && value isa Number) || throw(ArgumentError(
+                "The parameter $name of group $j must be $(n == 1 ? "a number" : "a matrix of 1 row and $n columns"), but it " *
+                "$(describevalue(value)) (Sect. 6.1.2)."))
+        end
+        #  The value of a group of an array that has no axes, which a NAXIS of 1 gives, is a value, or an array of one
+        array = group[end]
+        (array isa AbstractArray ? size(array) == shape || (isempty(shape) && length(array) == 1) : isempty(shape)) ||
+            throw(ArgumentError("The array of group $j $(describevalue(array)), but the header has arrays of the size $shape " *
+                "(Sect. 6.1.1)."))
+    end
+end
+
+#  The columns of the data have a row for each of the GCOUNT groups, and those of the parameters of a name a column for each
+function verifydata(::Type{Random}, data::Union{Tuple, NamedTuple}, format::DataFormat, fields::Vector{RandomField})
+    parameters, G = paramcounts(fields), format.group
+    length(data) == length(parameters) + 1 || throw(ArgumentError("The data have $(length(data)) columns, but random groups of this " *
+        "header have $(length(parameters) + 1): $(length(parameters)) parameters and the array (Sect. 6.1.1)."))
+    for (u, (name, n)) in enumerate(parameters)
+        column = data[u]
+        column isa AbstractArray && (size(column) == (G, n) || (n == 1 && size(column) == (G,))) || throw(ArgumentError(
+            "The column of the parameter $name $(describevalue(column)), but the header has GCOUNT = $G groups, with $n " *
+            "$(n == 1 ? "parameter" : "parameters") of the name (Sect. 6.1.1)."))
+    end
+    array = data[end]
+    array isa AbstractArray && size(array) == (G, format.shape...) || throw(ArgumentError("The column of the arrays " *
+        "$(describevalue(array)), but the header has arrays of the size $((G, format.shape...)), the GCOUNT groups first " *
+        "(Sect. 6.1.1)."))
+end
+
+#  The name of each parameter of the data, and the number of the parameters of the name (Sect. 6.1.2)
+function paramcounts(fields::Vector{RandomField})
+    names = [field.name for field in fields[1:end-1]]
+    [name => count(==(name), names) for name in unique(names)]
+end
+
+describevalue(value::AbstractArray) = "has the size $(size(value))"
+describevalue(value) = "is $(repr(value))"
 
 #  Random groups without any group have no data
 function Base.write(io::IO, ::Type{Random}, data::Missing, format::DataFormat, fields::Vector{RandomField}; kwds...)
@@ -624,6 +681,8 @@ function DataFormat(::Type{Random}, data::AbstractArray,
     mankeys::Dict{S, V}) where {S<:AbstractString, V<:ValueType}
 
     #  Determine format from data: every group has the parameters and an array of the same size and the same type
+    isempty(data) && throw(ArgumentError("The data have no groups, which do not say the size of the arrays of the groups. Use a named " *
+        "tuple of columns, whose array has the groups along its first axis (Sect. 6.1.1)."))
     names = groupnames(data[1])
     shape = size(data[1][end])
     for (g, group) in enumerate(data)

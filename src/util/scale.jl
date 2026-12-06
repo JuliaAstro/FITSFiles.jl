@@ -37,7 +37,16 @@ function scaled(data, scale, zero)
 	W = promote_type(T, Float64)
 	#  An undefined value stays undefined
 	f(x) = ismissing(x) ? missing : T(muladd(W(scale), W(x), W(zero)))
-	f.(data)
+	convertvalues(f, data, T)
+end
+
+#  The values `f.(data)`, which have the type `T`. The element type of the values of data that may be undefined is `Union{Missing, T}`, even if
+#  all of the values are undefined, whose broadcast would have the type Missing, which does not say the type of the data, so that they could
+#  not be set, or written again
+convertvalues(f, data, ::Type) = f.(data)
+function convertvalues(f, data::AbstractArray{>:Missing}, ::Type{T}) where T
+	values = similar(data, Union{Missing, T})
+	values .= f.(data)
 end
 
 """
@@ -130,7 +139,7 @@ zerosarray(format::DataFormat) = length(format.shape) > 0 ? zeros(format.type, f
 #  (see `iswide`), since a Float32 holds the integers exactly up to 2^24 only.
 function physical(data, type::Type, scale::Real, zero::Real)
     T = offsettype(type, scale, zero)
-    isnothing(T) || return offsetvalue.(data, T)
+    isnothing(T) || return convertvalues(offsetfunction(T), data, T)
     scale == 1 && zero == 0 && return data
     iswide(type, zero) && ((scale, zero) = widen64.((scale, zero)))
     scaled(data, scale, zero)

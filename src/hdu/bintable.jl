@@ -9,7 +9,7 @@ array of binary data structured as a vector of records.
 struct Bintable <: AbstractHDU end
 
 #  The data of a Bintable HDU are tuples, or named tuples, of the fields
-fromdata(::Type{Bintable}, data) = firstrecord(data) !== nothing
+fromdata(::Type{Bintable}, data) = data isa Union{Tuple, NamedTuple} || isrecords(data)
 frommandatory(::Type{Bintable}, mankeys) = isequal(xtensionvalue(mankeys), "BINTABLE")
 registerhdu!(Bintable)
 
@@ -115,8 +115,7 @@ function Base.read(io::IO, ::Type{Bintable}, format::DataFormat,
     if record
         #  The records are the cells of the columns
         columns = [read(io, field, format, begpos; kwds...) for field in fields]
-        data = [(; [Symbol(field.name) => recordcell(field, column, j) for (field, column) in zip(fields, columns)]...)
-            for j = 1:N]
+        data = makerecords(Tuple(Symbol(field.name) for field in fields), map(cellsof, columns), N)
         #  The records that have fields of scaled floating-point values are written as the stored values
         scales = Dict{Symbol, Tuple{Any, Any}}(Symbol(field.name) => (field.scale, field.zero)
             for field in fields if get(kwds, :scale, true) && physicalfloat(field) && isnothing(field.pntr))
@@ -133,9 +132,10 @@ function Base.read(io::IO, ::Type{Bintable}, format::DataFormat,
     data
 end
 
-#  The value of a field in the record `j` from its column, which has the values of a row in its second and later dimensions if it has
-#  two or more, and is nothing for a field that has no elements
-recordcell(field::BinaryField, column, j::Integer) = field.leng == 0 && isnothing(field.pntr) ? nothing : cellof(column, j)
+#  The cells of the rows of the column of a field, which has the values of a row in its second and later dimensions if it has two or more.
+#  The cells of a field that has no elements are empty, e.g., an empty string or array, which have its type
+cellsof(column::AbstractVector) = column
+cellsof(column::AbstractArray{T, M}) where {T, M} = Array{T, M-1}[cellof(column, j) for j in axes(column, 1)]
 
 #  The cell in row `j` of a column, which is an element of a vector, or the array of the other dimensions of an array
 cellof(column::AbstractArray, j::Integer) = ndims(column) >= 2 ? copy(selectdim(column, 1, j)) : column[j]
@@ -446,12 +446,13 @@ function FieldFormat(::Type{Bintable}, mankey::DataFormat, reskeys::Dict{S, V},
     data::AbstractArray; kwds...) where {S <: AbstractString, V <: ValueType}
 
     #   Add support TTYPEn and TUNITn in data arrays
-    N = length(data[1])
+    recordnames = datanames(data)
+    named = isempty(data) ? eltype(data) <: NamedTuple : first(data) isa NamedTuple
+    N = length(recordnames)
     k, fields, names = 0, Vector{BinaryField}(undef, N), Set{String}()
     for j = 1:N
-        name = typeof(data[1]) <: NamedTuple ? rstrip(String(keys(data[1])[j])) :
-            uniquename(stringkey(reskeys, "TTYPE$j", "column$j"), "column$j", names)
-        type, leng, byts, pntr, supp, _, shape = columndescriptor((record[j] for record in data), forcedpointer(reskeys, j))
+        name = named ? rstrip(String(recordnames[j])) : uniquename(stringkey(reskeys, "TTYPE$j", "column$j"), "column$j", names)
+        type, leng, byts, pntr, supp, _, shape = columndescriptor(recordcolumn(data, j), reskeys, j)
         type, offset = rawtype(type), offsetof(type)
         # unit_ = unit(data[1][j]) != NoUnits ? unit(data[1][j]) :
         #     get(reskeys, "TUNIT$j", "")
@@ -501,7 +502,7 @@ function FieldFormat(::Type{Bintable}, mankey::DataFormat, reskeys::Dict{S, V},
     for j = 1:N
         name  = typeof(data) <: NamedTuple ? rstrip(String(keys(data)[j])) :
             uniquename(stringkey(reskeys, "TTYPE$j", "column$j"), "column$j", names)
-        type, leng, byts, pntr, supp, _, shape = columndescriptor(data[j], forcedpointer(reskeys, j))
+        type, leng, byts, pntr, supp, _, shape = columndescriptor(data[j], reskeys, j)
         type, offset = rawtype(type), offsetof(type)
         # unit_ = unit(data[j]) != NoUnits ? unit(data[j]) :
         #     get(reskeys, "TUNIT$j", "")
@@ -530,7 +531,7 @@ rawtype(type::Type) = get(RAWTYPE, type, type)
 offsetof(type::Type) = haskey(RAWTYPE, type) ? OFFSETTYPE[RAWTYPE[type]][2] : 0.0f0
 
 #  The cells of each field of data that are a vector of records, or a tuple or a named tuple of columns
-columnsof(data::AbstractArray) = [(record[j] for record in data) for j = 1:length(data[1])]
+columnsof(data::AbstractArray) = [recordcolumn(data, j) for j = 1:length(datanames(data))]
 columnsof(data::Union{Tuple, NamedTuple}) = [data[j] for j = 1:length(data)]
 
 #  The number of bytes of a value of an array in the heap, which is a byte for a character
@@ -547,10 +548,14 @@ heapbytes(field::BinaryField, ::Missing) = 0
 #  variable-length array, and the bytes of the heap of a field from the cells `values` of its column. The cells that are arrays of
 #  different lengths are a variable-length array, whose descriptor is two 32-bit integers (P) or two 64-bit integers (Q) if the heap
 #  is too large for them (Sect. 7.3.5), and the other cells are an array, a string, or a number, of the size of the first value that
-#  is not missing.
-function columndescriptor(values, pntr::Union{Type, Nothing} = nothing)
+#  is not missing. A column of no rows may have the sizes of the TFORMn `form` (see `emptydescriptor`).
+function columndescriptor(values, pntr::Union{Type, Nothing} = nothing, form = nothing)
     #  A field that is variable-length, whose descriptor `pntr` is a 32-bit (P) or 64-bit (Q) integer, whatever the lengths of its arrays are
     isnothing(pntr) || return variabledescriptor(values, pntr)
+    if values isa AbstractArray && size(values, 1) == 0
+        descriptor = emptydescriptor(values, form)
+        isnothing(descriptor) || return descriptor
+    end
     #  A column of two or more dimensions has the values of a row in its second and later dimensions, which are the dimensions TDIMn
     #  of an array of the field that has more than one (Sect. 7.3.2)
     if values isa AbstractArray && ndims(values) >= 2
@@ -588,6 +593,35 @@ function columndescriptor(values, pntr::Union{Type, Nothing} = nothing)
     (type, leng, byts, nothing, "", 0, value isa AbstractArray && ndims(value) > 1 ? size(value) : nothing)
 end
 
+#  The descriptor of the field `j` from the cells `values` of its column, and the keywords `keys`, whose TFORMn gives the type of the array
+#  descriptor of a variable-length field, and the sizes of a field of a column of no rows
+columndescriptor(values, keys::AbstractDict, j::Integer) = columndescriptor(values, forcedpointer(keys, j), get(keys, "TFORM$j", nothing))
+
+#  The descriptor (see `columndescriptor`) of a column of no rows that does not say the sizes of its field, or nothing if it does. The rows of a
+#  column say the number of characters of its strings, of bits of its bit arrays, and of elements of its arrays, which a column of no rows does
+#  not, unless it has two or more dimensions. The sizes are those of the TFORMn `form`, if it is of the data type of the data, or if the data have
+#  no type. The arrays of no rows that have no TFORMn have no elements.
+function emptydescriptor(values, form)
+    element, shape = nonmissingtype(eltype(values)), size(values)[2:end]
+    untyped = element in (Union{}, Any)
+    arrays = !untyped && isempty(shape) && element <: AbstractArray && !(element <: BitVector)
+    #  The data type of the field that the data say. A number is one element, and the dimensions of an array of numbers are its elements
+    kind = untyped ? nothing : element <: AbstractString ? String : arrays ? nonmissingtype(eltype(element)) :
+        isempty(shape) && element <: BitVector ? BitVector : nothing
+    untyped || !isnothing(kind) || return nothing
+    m = form isa AbstractString ? match(r"^\s*(\d*)([LXBIJKAEDCM])", form) : nothing
+    if !isnothing(m) && (untyped || rawtype(kind) == BINARYTYPE[m[2]])
+        type = untyped ? BINARYTYPE[m[2]] : kind
+        leng = isempty(m[1]) ? 1 : Base.parse(Int, m[1])
+        byts = type <: BitVector ? sizeofbitvector(leng) : type <: AbstractString ? leng : leng*sizeof(type)
+        #  The strings of an array of strings, whose dimensions the data have, have the characters that the field has for each
+        dims = !isempty(shape) && prod(shape) > 0 && leng % prod(shape) == 0 ? (leng ÷ prod(shape), shape...) : nothing
+        (type, leng, byts, nothing, "", 0, dims)
+    elseif arrays
+        (kind === String ? kind : checkfieldtype(kind), 0, 0, nothing, "", 0, nothing)
+    end
+end
+
 #  The type of the array descriptor of a field, which is a P (32-bit) or Q (64-bit) in its TFORMn, or nothing if it is not variable-length. The
 #  keyword `variable` and the cards give it, which the data would not (see `columndescriptor`), since the arrays of the rows can have the same length
 #  (Sect. 7.3.5).
@@ -621,7 +655,7 @@ function variabledescriptor(values, pntr::Type)
         nonmissingtype(eltype(first_))
     elseif isnothing(first_)
         element = nonmissingtype(eltype(cells))
-        element <: AbstractArray ? nonmissingtype(eltype(element)) : element
+        element <: AbstractArray && !(element <: BitVector) ? nonmissingtype(eltype(element)) : element
     else
         typeof(first_)
     end
@@ -637,7 +671,15 @@ end
 #  The names of the fields of data that are a named tuple, or the default names of the fields of data that are a tuple, in records or columns
 datanames(data::NamedTuple) = collect(keys(data))
 datanames(data::Tuple) = [Symbol("column$j") for j = 1:length(data)]
-datanames(data::AbstractArray) = datanames(first(data))
+datanames(data::AbstractArray{R}) where R = isempty(data) ? typenames(R) : datanames(first(data))
+
+#  The names of the fields of records of the type R, which says them if there are no records
+function typenames(R::Type)
+    R <: NamedTuple && R !== NamedTuple && return collect(fieldnames(R))
+    R isa DataType && R <: Tuple && !Base.isvatuple(R) && return [Symbol("column$j") for j = 1:fieldcount(R)]
+    throw(ArgumentError("The data have no records, and their type, $R, does not say their fields. Use a vector of a type of named tuples " *
+        "or tuples, or a named tuple of columns."))
+end
 
 #  The repeat count, the type of the descriptor, and the data type of the value of a TFORMn, which say whether two TFORMn are the format of the same
 #  field, whatever follows the data type: the largest number of elements of an array, which is not more than the arrays have, or the characters
@@ -654,7 +696,6 @@ end
 #  or a dictionary, and has priority over the TFORMn card, which has priority over the lengths of the arrays (Sect. 7.3.5). The keyword `heapoffset` is the offset of the heap, THEAP, which
 #  leaves a gap of zeros after the table if it is more than the bytes of the table.
 function keywordcards!(::Type{Bintable}, cards::Cards, data; variable = nothing, heapoffset = nothing, kwds...)
-    data isa AbstractArray && isempty(data) && return cards
     columns = columnsof(data)
     names = datanames(data)
     #  The type of the array descriptor of each field that the keyword names
@@ -680,7 +721,7 @@ function keywordcards!(::Type{Bintable}, cards::Cards, data; variable = nothing,
         form = given ? cards[key] : nothing
         pntr = get(descriptors, j, nothing)
         isnothing(pntr) && form isa AbstractString && (m = match(r"^\s*\d*([PQ])", form); isnothing(m) || (pntr = POINTERTYPE[m[1]]))
-        type, leng, _, pntr, supp = columndescriptor(columns[j], pntr)
+        type, leng, _, pntr, supp = columndescriptor(columns[j], pntr, form)
         new = isnothing(pntr) ? "$leng$(BINARYTYPE[rawtype(type)])" : "$leng$(POINTERTYPE[pntr])$(BINARYTYPE[rawtype(type)])($supp)"
         #  The card of the field is kept, with the largest number of elements that it gives, if it is the format of the field
         formcode(form) == formcode(new) && !haskey(descriptors, j) && continue
@@ -703,7 +744,7 @@ function heapformat(data, nrows::Integer, keys::AbstractDict = Dict{String, Any}
     cells = columnsof(data)
     length(cells) > MAXBINTABLEFIELDS && throw(ArgumentError("The data have $(length(cells)) fields, but a binary table has at most " *
         "$MAXBINTABLEFIELDS (Sect. 7.3.1)."))
-    columns = [columndescriptor(values, forcedpointer(keys, j)) for (j, values) in enumerate(cells)]
+    columns = [columndescriptor(values, keys, j) for (j, values) in enumerate(cells)]
     shape = (sum(column[3] for column in columns; init = 0), nrows)
     param = sum(column[6] for column in columns; init = 0)
     #  A THEAP that is past the table leaves a gap before the heap, whose bytes are in PCOUNT too (Sect. 7.3.5), if there is a heap
@@ -720,6 +761,8 @@ function definedvalue(values)
 		ismissing(value) || return value
 	end
 	type = nonmissingtype(eltype(values))
+	#  The type of a column that has no type but Missing, which every type contains, says nothing
+	type === Union{} && throw(ArgumentError("the type of a field of missing values cannot be determined"))
 	type <: Number && return zero(type)
 	#  A column of no values has the size of an empty string, or of an empty array
 	type <: AbstractString && return ""
@@ -828,7 +871,7 @@ namedata(::Type{Bintable}, data::Tuple, fields, format::DataFormat) =
     isempty(data) ? missing : NamedTuple{Tuple(Symbol(field.name) for field in fields)}(data)
 namedata(::Type{Bintable}, data::NamedTuple{()}, fields, format::DataFormat) = missing
 namedata(::Type{Bintable}, data::AbstractArray{<:Tuple}, fields, format::DataFormat) =
-    [NamedTuple{Tuple(Symbol(field.name) for field in fields)}(record) for record in data]
+    makerecords(Tuple(Symbol(field.name) for field in fields), columnsof(data), length(data))
 
 function bintabzeros(f)
     if f.type <: AbstractString
@@ -903,7 +946,9 @@ function Base.read(io::IO, field::BinaryField, format::DataFormat,
             end
             column[j] = scale ? physical(col, type, field.scale, field.zero) : col
         end
-        column = map(identity, column)
+        #  The column of no rows has the type of the arrays, which an empty one has
+        none = emptyarray(type)
+        column = N == 0 ? typeof(scale ? physical(none, type, field.scale, field.zero) : none)[] : map(identity, column)
     elseif type <: Bool
         #  The bytes of the N rows, which are T, F, or 0 for undefined (Sect. 7.3.3.1)
         column = decodelogical(permutedims(fieldbytes(io, begpos, L, M, length(field.slice), N)))
@@ -1168,7 +1213,7 @@ function scalecards!(::Type{Bintable}, cards::Cards, data::Union{NamedTuple, Tup
     cards
 end
 function scalecards!(::Type{Bintable}, cards::Cards, data::ScaledTable)
-    for (j, name) in enumerate(keys(data[1]))
+    for (j, name) in enumerate(datanames(data))
         haskey(data.scales, name) || continue
         setscalecard!(cards, "TSCAL$j", data.scales[name][1], 1)
         setscalecard!(cards, "TZERO$j", data.scales[name][2], 0)
@@ -1318,6 +1363,14 @@ function Base.write(io::IO, field::BinaryField, value::U; check::Bool = true, ph
     U <: Union{AbstractArray, AbstractString, BitVector, Real, Complex, Missing}
 
     type, leng = field.type, field.leng
+    #  A bit array has no undefined value (Sect. 7.3.3.1)
+    type <: BitVector && ismissing(value) && throw(ArgumentError("Field $(field.name) has a missing bit array, but no null value is " *
+        "defined for bit arrays (Sect. 7.3.3.1)."))
+    #  A field that has not one element has an array in every row: a value that is not an array is an array of the value, and a missing value
+    #  is the array whose elements are all undefined, since the standard has undefined elements, but no undefined array
+    if leng != 1 && !(type <: AbstractString || value isa AbstractArray)
+        value = ismissing(value) ? Vector{Union{Missing, type}}(missing, leng) : [value]
+    end
     #  The elements of an array are written, and the elements of the field that follow them, which are the elements that TDIMn does not
     #  use, are zeros, so that the field has its bytes in every row. An array that has more elements than the field has would shift the
     #  fields after it.
@@ -1351,10 +1404,10 @@ function Base.write(io::IO, field::BinaryField, value::U; check::Bool = true, ph
         write(io, type, BitVector(padelements(value, leng, false)))
     elseif leng == 0
         0
-    elseif leng == 1
-        write(io, hton(value))
-    else
+    elseif value isa AbstractArray
         write(io, hton.(padelements(value, leng, zero(type))))
+    else
+        write(io, hton(value))
     end
 end
 
@@ -1363,8 +1416,7 @@ padelements(values::AbstractArray, leng::Integer, pad) = length(values) < leng ?
 padelements(value, leng::Integer, pad) = value
 
 #  A complex value that has a NaN as its real part or as its imaginary part is undefined, as a whole, and is missing (Sect. 7.3.3.1)
-nullcomplex(values::AbstractArray{<:Complex}) = any(value -> isnan(real(value)) || isnan(imag(value)), values) ?
-    map(value -> isnan(real(value)) || isnan(imag(value)) ? missing : value, values) : values
+nullcomplex(values::AbstractArray{<:Complex}) = any(undefinedcomplex, values) ? nullcomplexes(values) : values
 nullcomplex(values) = values
 
 #  The string of the bytes of a field of characters, which ends at the first ASCII NULL, since the characters after it are not defined, and
@@ -1396,8 +1448,8 @@ end
 function decodelogical(bytes::AbstractArray{UInt8})
     invalid = count(b -> !(b in (UInt8('T'), UInt8('F'), 0x00)), bytes)
     invalid > 0 && @warn "$invalid bytes of a logical field are not T, F, or 0; read as false."
-    values = map(b -> b == 0x00 ? missing : b == UInt8('T'), bytes)
-    any(ismissing, values) ? values : Array{Bool}(values)
+    #  The element type has `missing` if a value is undefined, and keeps `Bool` even if all of the values are
+    any(==(0x00), bytes) ? logicalvalues(bytes) : map(==(UInt8('T')), bytes)
 end
 
 encodelogical(value::Bool) = value ? UInt8('T') : UInt8('F')
