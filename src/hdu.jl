@@ -33,7 +33,10 @@ HDU types are: Primary, Random, Image, Table, Bintable, and Conform.
 # Arguments
 
 - `data::U=missing`: the binary or ASCII data, where `U <: Union{AbstractArray,
-   Tuple, NamedTuple, Missing}`
+   Tuple, NamedTuple, Missing}`. A field of a binary table whose values are all `missing`, and have no element type, e.g., `[missing, missing]`, has the
+   type and the size of its TFORMn card (and its TDIMn and TZEROn). An integer field also needs a TNULLn, and strings and bit arrays have no undefined
+   value (Sects. 7.3.2 and 7.3.3.1). Arrays that are all `missing`, e.g., `Union{Missing, Vector{Int32}}[missing, missing]`, do not say their size,
+   which needs a TFORMn card of their data type, e.g., `3J`, or a variable-length field
 - `cards::U=missing`: the list of cards, where `U <: Union{Card, Vector{Card}, Vector{Card{<:Any}},
   Missing}`
 

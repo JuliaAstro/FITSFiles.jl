@@ -192,13 +192,47 @@
     end
 
     @testset "tables of no rows, and of cards" begin
-        hdu = roundtrip((A = Int32[], B = Float64[]))
-        @test size(hdu) == (12, 0)
-        @test ismissing(getfield(hdu, :data)) || all(isempty, values(hdu.data))
-        #  and it is written again
+        #  a table of no rows has no tiles and no data blocks, and its data are the empty columns of its fields, or the empty vector of records
+        empty = (J = Int32[], S = String[], V = Vector{Int32}[], M = zeros(Float32, 0, 3, 2), X = BitVector[], L = Bool[], U = UInt16[])
+        cards = Card[Card("TFORM2", "8A"), Card("TFORM3", "1PJ(5)"), Card("TFORM4", "6E"), Card("TDIM4", "(3,2)"), Card("TFORM5", "12X")]
+        hdu = roundtrip(empty, cards)
+        written = read(path)
+        @test size(hdu) == (49, 0) && hdu.cards["NAXIS2"] == 0 && hdu.cards["PCOUNT"] == 0
+        for access in (:memory, :lazy, :mapped), record in (false, true)
+            file = fits(path; access, record)
+            data = file[2].data
+            if record
+                @test isempty(data) && fieldnames(eltype(data)) == keys(empty)
+                @test fieldtypes(eltype(data)) == (Int32, String, Vector{Int32}, Matrix{Float32}, BitVector, Bool, UInt16)
+            else
+                @test sametable(data, empty) && map(typeof, data) == map(typeof, empty) && size(data.M) == (0, 3, 2)
+            end
+            #  it is written as it was read, and so is the table that is made of its data and its cards
+            io = IOBuffer()
+            for h in file write(io, h) end
+            @test take!(io) == written
+            write(io, HDU(Int16[], missing)); write(io, HDU(ZTable, data, file[2].cards))
+            @test take!(io) == written
+            back = HDU(file[2])
+            @test back isa HDU{FITSFiles.Bintable} && size(back) == (49, 0)
+            @test [back.cards["TFORM$j"] for j in 1:7] == ["1J", "8A", "1PJ(5)", "6E", "12X", "1L", "1I"]
+        end
+        #  the heap that ZPCOUNT says is not read, since a table of no rows has no arrays in it; a table that has rows and no tiles has no data
+        function changed(key, value)
+            kards = Card{<:Any}[card for card in hdu.cards]
+            kards[key] = value
+            open(path, "w") do io
+                write(io, HDU(Int16[], missing)); write(io, kards)
+            end
+            fits(path)[2]
+        end
+        @test sametable(changed("ZPCOUNT", 100).data, empty)
+        @test ismissing(changed("ZNAXIS2", 5).data)
+        #  an HDU that is made from the cards alone has no data, as a binary table of no rows has, and writes the same header
+        bare = HDU(hdu.cards)
         io = IOBuffer()
-        write(io, hdu)
-        @test length(take!(io)) % 2880 == 0
+        write(io, HDU(Int16[], missing)); write(io, bare)
+        @test ismissing(bare.data) && take!(io) == written
         made = HDU(compressed("tiles").cards)
         @test made isa HDU{ZTable}
         @test all(==(0), made.data.I16) && length(made.data.I16) == 200

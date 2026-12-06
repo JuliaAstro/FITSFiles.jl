@@ -183,6 +183,13 @@ function Base.read(io::IO, ::Type{ZTable}, format::DataFormat, fields::ZTableFie
     read(IOBuffer(decompress(fields, bytes, format)), Bintable, fields.format, fields.fields; kwds...)
 end
 
+#  A compressed table of no rows has no tiles and no data blocks, and its data are those of a table of no rows: the empty columns of the fields, or the
+#  empty vector of records. No cell is in a heap, so the heap that ZPCOUNT says is not read. A table that has rows and no data blocks has no data.
+function emptydata(::Type{ZTable}, format::DataFormat, fields::ZTableField; kwds...)
+    shape = fields.format.shape
+    shape[2] == 0 ? emptydata(Bintable, DataFormat(UInt8, 0, shape, 0, 1, 0), fields.fields; kwds...) : missing
+end
+
 ####    The HDU that is made from a table, and its write
 
 #  The data of an HDU that is made from its cards are the table of zeros that the cards say
@@ -449,8 +456,6 @@ function HDU(::Type{Bintable}, hdu::HDU{ZTable}; kwds...)
     for (zkey, key) in ("ZHECKSUM" => "CHECKSUM", "ZDATASUM" => "DATASUM"), card in cards
         card.key == zkey && push!(kards, Card(key, card.value, card.comment))
     end
-    data = hdu.data
-    #  (a table of no rows has no data, and the table of its columns, which have no elements, is the data of the HDU that is made)
-    HDU(Bintable, data, kards; kwds...)
+    HDU(Bintable, hdu.data, kards; kwds...)
 end
 HDU(hdu::HDU{ZTable}; kwds...) = HDU(Bintable, hdu; kwds...)

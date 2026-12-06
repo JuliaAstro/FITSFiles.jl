@@ -1111,6 +1111,67 @@
         end
     end
 
+    ####    Test the fields whose values are all missing and have no type, which TFORMn says    ####
+
+    @testset "values of the type Missing" begin
+        #  a column whose values are all missing, and have no type, has the type and the size of its TFORMn: integers, which are TNULLn, with and without
+        #  an offset (Table 19), floating-point numbers, logicals, complex numbers of two dimensions, variable-length arrays of integers and of strings,
+        #  and data of two or more dimensions, whose rows the data say (Sects. 7.3.2 and 7.3.3.1)
+        none = [missing, missing]
+        data = (n = none, u = none, e = none, l = Any[missing, missing], c = none, p = none, s = none, v = fill(missing, 2, 3),
+            m = fill(missing, 2, 2, 2), k = Int16[1, 2])
+        cards = Card[Card("TFORM1", "1J"), Card("TNULL1", 99), Card("TFORM2", "1I"), Card("TZERO2", 32768), Card("TNULL2", 7), Card("TFORM3", "2E"),
+            Card("TFORM4", "1L"), Card("TFORM5", "4C"), Card("TDIM5", "(2,2)"), Card("TFORM6", "1PJ(4)"), Card("TNULL6", 1), Card("TFORM7", "1QA"),
+            Card("TFORM8", "1PE(3)"), Card("TFORM9", "4E")]
+        written(type, data, cards = cards) = (io = IOBuffer(); write(io, HDU(type, data, cards)); take!(io))
+        bytes = written(Bintable, data)
+        for type in (Bintable, FITSFiles.ZTable)
+            hdu = read(IOBuffer(written(type, data)), HDU)
+            got = hdu.data
+            @test map(eltype, values(got)) == (Union{Missing, Int32}, Union{Missing, UInt16}, Float32, Union{Missing, Bool}, Union{Missing, ComplexF32},
+                Vector{Int32}, String, Vector{Float32}, Float32, Int16)
+            @test all(ismissing, got.n) && all(ismissing, got.u) && all(ismissing, got.l) && all(ismissing, got.c) && size(got.c) == (2, 2, 2)
+            @test size(got.e) == (2, 2) && all(isnan, got.e) && size(got.m) == (2, 2, 2) && all(isnan, got.m)
+            @test all(isempty, got.p) && got.s == ["", ""] && all(cell -> length(cell) == 3 && all(isnan, cell), got.v) && got.k == [1, 2]
+            #  the table that is made from the data that are read, with their cards, is the table
+            @test written(type, got, hdu.cards) == written(type, data)
+        end
+        #  records and tuples whose values are all missing have the types of the TFORMn too
+        forms = Card[Card("TFORM1", "3E")]
+        columns = written(Bintable, (a = fill(missing, 2, 3), k = Int32[1, 2]), forms)
+        @test written(Bintable, [(a = missing, k = Int32(1)), (a = missing, k = Int32(2))], forms) == columns
+        @test written(Bintable, (a = none, k = Int32[1, 2]), forms) == columns
+        #  arrays whose values are all missing have the type of the data, and the size of the TFORMn, or no elements without one
+        arrays = (a = Union{Missing, Vector{Int32}}[missing, missing], b = Union{Missing, Matrix{Float32}}[missing, missing])
+        got = read(IOBuffer(written(Bintable, arrays, Card[Card("TFORM1", "3J"), Card("TNULL1", -9), Card("TFORM2", "4E"), Card("TDIM2", "(2,2)")])), HDU).data
+        @test size(got.a) == (2, 3) && all(ismissing, got.a) && size(got.b) == (2, 2, 2) && all(isnan, got.b)
+        #  without a TFORMn of their data type, the data do not say the size of the arrays, which is an error, unless there are no rows, or the
+        #  field is variable-length
+        undersized = "give the number of elements in its TFORMn"
+        other = Card[Card("TFORM1", "3E"), Card("TNULL1", -9), Card("TFORM2", "4J"), Card("TDIM2", "(2,2)")]
+        for (column, forms) in ((:a, Card[]), (:a, other[1:2]), (:b, Card[]), (:b, Card[Card("TFORM1", "4J")]))
+            @test_throws undersized HDU(Bintable, NamedTuple{(column,)}((arrays[column],)), forms)
+        end
+        @test_throws undersized HDU(Bintable, NamedTuple{(:a,), Tuple{Union{Missing, Vector{Int32}}}}[(a = missing,), (a = missing,)])
+        norows = (a = Union{Missing, Vector{Int32}}[], b = Union{Missing, Matrix{Float32}}[])
+        for forms in (Card[], other)
+            got = read(IOBuffer(written(Bintable, norows, forms)), HDU).data
+            @test size(got.a) == (0, 0) && size(got.b) == (0, 0)
+        end
+        got = read(IOBuffer((io = IOBuffer(); write(io, HDU(Bintable, (a = arrays.a,); variable = (; a = 'P'))); take!(io))), HDU).data
+        @test got.a == [Int32[], Int32[]]
+        #  without a TFORMn the type is not said, and the integers without a TNULLn, the strings, and the bit arrays have no undefined value
+        undetermined = "give the values an element type"
+        @test_throws undetermined HDU(Bintable, (a = none,))
+        @test_throws undetermined HDU(Bintable, (a = fill(missing, 2, 3),))
+        @test_throws undetermined HDU(Bintable, (a = none,); variable = (; a = 'P'))
+        @test_throws "without a BLANK or TNULLn" written(Bintable, (a = none,), Card[Card("TFORM1", "1J")])
+        for values in (none, fill(missing, 2, 3))
+            @test_throws "has a missing string" written(Bintable, (a = values,), Card[Card("TFORM1", "15A")])
+            @test_throws "no null value is defined for bit arrays" written(Bintable, (a = values,), Card[Card("TFORM1", "3X")])
+        end
+    end
+
     ####    Test the rows of fields of arrays whose cells are not arrays of the size of the field    ####
 
     @testset "cells of fields of arrays" begin
@@ -2605,7 +2666,7 @@
         @test FITSFiles.definedvalue(Union{Missing, String}[missing]) == ""
         @test FITSFiles.definedvalue(Union{Missing, Vector{Float32}}[missing]) isa Vector{Float32} && isempty(FITSFiles.definedvalue(Union{Missing, Vector{Float32}}[missing]))
         @test FITSFiles.definedvalue(Union{Missing, Int16}[missing, Int16(3)]) === Int16(3)
-        @test_throws ArgumentError("the type of a field of missing values cannot be determined") FITSFiles.definedvalue(Union{Missing, Symbol}[missing])
+        @test_throws "the type of a field of missing values cannot be determined" FITSFiles.definedvalue(Union{Missing, Symbol}[missing])
     end
 
 end
