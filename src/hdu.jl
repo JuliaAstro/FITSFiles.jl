@@ -10,7 +10,8 @@ abstract type AbstractHDU end
 
 #  The HDU types are defined in the files of src/hdu, which are included after this file
 
-const Cards = Union{Vector{Card}, Vector{Card{<:Any}}}
+#  A list of cards, whose element type is that of the cards that it is made from, e.g., [Card("A", 1)] is a Vector{Card{Value{Int64}}}, and not a Vector{Card}
+const Cards = Vector{<:Card{<:Any}}
 
 #   HDU type
 """
@@ -37,8 +38,7 @@ HDU types are: Primary, Random, Image, Table, Bintable, and Conform.
    type and the size of its TFORMn card (and its TDIMn and TZEROn). An integer field also needs a TNULLn, and strings and bit arrays have no undefined
    value (Sects. 7.3.2 and 7.3.3.1). Arrays that are all `missing`, e.g., `Union{Missing, Vector{Int32}}[missing, missing]`, do not say their size,
    which needs a TFORMn card of their data type, e.g., `3J`, or a variable-length field
-- `cards::U=missing`: the list of cards, where `U <: Union{Card, Vector{Card}, Vector{Card{<:Any}},
-  Missing}`
+- `cards::U=missing`: the list of cards, where `U <: Union{Card, Vector{<:Card{<:Any}}, Missing}`
 
 # Keywords
 
@@ -159,7 +159,7 @@ scalecards!(::Type, cards::Cards, data) = cards
 function HDU(data::D = missing, cards::C = missing; record::B = false,
 	scale::B = true, append::B = false, fixed::B = true, slash::I = 32, lpad::I = 1,
 	rpad::I = 1, upad::I = 1, truncate::B = true, variable = nothing, heapoffset = nothing, wcs = nothing) where
-	{C <: Union{Missing, Card, Cards, Vector{Card{T}}} where T <: AbstractCardType,
+	{C <: Union{Missing, Card, Cards},
 	D <: Union{Missing, AbstractArray, Tuple, NamedTuple}, B <: Bool, I <: Integer}
 
 	kwds = (;
@@ -168,7 +168,7 @@ function HDU(data::D = missing, cards::C = missing; record::B = false,
 		#  card formatting options
 		append, fixed, slash, lpad, rpad, upad, truncate)
 
-	kards = ismissing(cards) ? Card[] : copy(cards)
+	kards = cardlist(cards)
 
 	#  Remove END card. END card is implied. It will be appended on write.
 	if !ismissing(kards)
@@ -182,11 +182,16 @@ end
 
 HDU(cards::Cards; kwds...) = HDU(missing, cards; kwds...)
 
+#  A copy of the cards that are given, as a list that cards of any type can be put in
+cardlist(::Missing) = Card[]
+cardlist(card::Card) = Card[card]
+cardlist(cards::Cards) = Vector{Card}(cards)
+
 function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing, kwds...) where
-	C <: Union{Card, Vector{Card}, Vector{Card{<:Any}}, Missing}
+	C <: Union{Card, Vector{<:Card{<:Any}}, Missing}
 
 	kwds  = ismissing(kwds) ? (;) : kwds
-	kards = ismissing(cards) ? Card[] : copy(cards)
+	kards = cardlist(cards)
 
 	#  Remove END card. END card is implied. It will be appended on write.
 	if !ismissing(kards)
@@ -215,10 +220,10 @@ keywordcards!(::Type{<:AbstractHDU}, cards::Cards, data; kwds...) = cards
 namedata(::Type{<:AbstractHDU}, data, fields, format) = data
 
 function HDU(type::Type, data::AbstractArray, cards::C = missing; wcs = nothing, kwds...) where
-	C <: Union{Card, Vector{Card}, Vector{Card{<:Any}}, Missing}
+	C <: Union{Card, Vector{<:Card{<:Any}}, Missing}
 
 	kwds  = ismissing(kwds) ? (;) : kwds
-	kards = ismissing(cards) ? Card[] : copy(cards)
+	kards = cardlist(cards)
 
 	#  Remove END card. END card is implied. It will be appended on write.
 	if !ismissing(kards)
@@ -244,10 +249,10 @@ end
 
 function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) where
 	{U <: Union{Tuple, NamedTuple},
-	C <: Union{Card, Vector{Card}, Vector{Card{<:Any}}, Missing}}
+	C <: Union{Card, Vector{<:Card{<:Any}}, Missing}}
 
 	kwds  = ismissing(kwds) ? (;) : kwds
-	kards = ismissing(cards) ? Card[] : copy(cards)
+	kards = cardlist(cards)
 
 	#  Remove END card. END card is implied. It will be appended on write.
 	if !ismissing(kards)

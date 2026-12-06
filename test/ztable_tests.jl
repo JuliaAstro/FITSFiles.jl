@@ -238,6 +238,28 @@
         @test all(==(0), made.data.I16) && length(made.data.I16) == 200
     end
 
+    @testset "the keywords of the columns are those of the table that was compressed (Sect. 10.3.1)" begin
+        #  TNULLn, TSCALn, TZEROn, and TDISPn apply to the values of the table that was compressed, so they are checked against the type of ZFORMn, not against the bytes of the tiles, TFORMn
+        data = (I = Union{Missing, Int16}[1, missing, -98, 4], J = Union{Missing, Int32}[missing, 69_999, 3, -5], K = Union{Missing, Int64}[-2^40 + 1, 2, missing, 9],
+            B = Union{Missing, UInt8}[0, missing, 254, 3], E = Float32[1.5, NaN, 3, 4])
+        cards = Card[Card("TNULL1", -99), Card("TNULL2", 70_000), Card("TNULL3", -2^40), Card("TNULL4", 255), Card("TDISP5", "F8.2")]
+        hdu = roundtrip(data, cards)
+        @test sametable(hdu.data, data) && [hdu.cards["TNULL$j"] for j in 1:4] == [-99, 70_000, -2^40, 255] && hdu.cards["TDISP5"] == "F8.2"
+        #  the table is written as it is read, with the keywords of its columns
+        again = joinpath(dirname(path), "again.fits")
+        write(again, fits(path))
+        @test read(again) == read(path)
+        #  the values that cannot be undefined are the values that the type of the column cannot have, and the keywords that the type of the column does not use, which ZFORMn says
+        for (data, cards, message) in (((I = Int16[1, 2],), Card[Card("TNULL1", 40_000)], r"TNULL1, 40000, is not a value of the Int16 of its field"),
+                ((E = Float32[1, 2],), Card[Card("TNULL1", 1)], r"TNULL1 must not be used for a field of type E"),
+                ((L = [true, false],), Card[Card("TZERO1", 1.0)], r"TSCAL1 and TZERO1 must not be used for a field of type L"),
+                ((I = Int16[1, 2],), Card[Card("TDISP1", "A8")], r"TDISP1, \"A8\", is not a display format for a field of type I"))
+            hdu = HDU(ZTable, data, cards)
+            @test_throws message write(IOBuffer(), [HDU(Primary), hdu])
+            @test_logs (:warn, message) match_mode = :any write(IOBuffer(), [HDU(Primary), hdu]; check = false)
+        end
+    end
+
     @testset "what is not written, and not read" begin
         @test_throws ArgumentError HDU(ZTable, table(); compression = "LZ4")
         @test_throws ArgumentError HDU(ZTable, table(); compression = (; X = "GZIP_1"))

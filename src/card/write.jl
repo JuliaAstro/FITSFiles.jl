@@ -1,6 +1,6 @@
 ####  Format Card Image  ####
 
-function Base.show(io::IO, cards::Vector{Card{<:Any}})
+function Base.show(io::IO, cards::Vector{<:Card{<:Any}})
 	print(io, join(Tuple(repr(card) for card in cards), "\n"))
 end
 
