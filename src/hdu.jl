@@ -115,11 +115,28 @@ function xtensionvalue(mankeys)
 	value isa AbstractString ? rstrip(value) : value
 end
 
-#  The first record of data that are a tuple, a named tuple, or an array of them, and nothing for other data
+#  Are the data a vector of records, which their type says whether or not there are any?
+isrecords(data) = data isa AbstractArray && eltype(data) !== Union{} && eltype(data) <: Union{Tuple, NamedTuple}
+
+#  The first record of data that are a tuple, a named tuple, or an array of them that has records, and nothing for other data
 function firstrecord(data)
 	data isa Union{Tuple, NamedTuple} && return data
-	data isa AbstractArray && eltype(data) <: Union{Tuple, NamedTuple} && return data[1]
-	nothing
+	isrecords(data) && !isempty(data) ? first(data) : nothing
+end
+
+#  The `N` records of the fields `names` of a table that have the cells `cells`, a vector for each field. A field of the records has the type of its
+#  cells, and not that of the value of a record, so that a field whose values are all missing keeps its type, with which its values can be set,
+#  and a new HDU can be made from the records
+function makerecords(names::Tuple, cells, N::Integer)
+	R = NamedTuple{names, Tuple{map(eltype, cells)...}}
+	R[R(Tuple(cell[j] for cell in cells)) for j = 1:N]
+end
+
+#  The values of the field `j`, which is a number or a name, of data that are a vector of records. The values that are all missing, and those of no
+#  records, which do not say the type of the field, have the type of the field of the records, if the type of the records says it
+function recordcolumn(data::AbstractArray{R}, j) where R
+	values = [record[j] for record in data]
+	(isempty(values) || eltype(values) === Missing) && R isa DataType ? convert(Array{fieldtype(R, j)}, values) : values
 end
 
 #  The roots of the keywords of the mandatory keywords and of the reserved keywords (see `getreservedkeys`), each root once. The

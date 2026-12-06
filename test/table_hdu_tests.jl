@@ -845,6 +845,26 @@
         @test_logs reread(tablebytes(fieldcards(["I4"], [1]), ["   1   ", "   2   "]))
         @test_logs (:warn, r"The character '\\r' of row 1, column 5") reread(tablebytes(fieldcards(["I4"], [1]), ["   1\r\n", "   2\r\n"]))
     end
+    ####    Test the records of fields whose values are all undefined    ####
+
+    @testset "records that are all undefined" begin
+        #  the records have the types of the columns, which the values do not say, so that they can be set
+        data = (a = Union{Int64, Missing}[missing, missing], b = Union{String, Missing}[missing, missing])
+        original = IOBuffer()
+        write(original, HDU(Table, data, Card[Card("TNULL1", "N"), Card("TNULL2", "N")]))
+        hdu = read(seekstart(original), HDU; record = true)
+        @test fieldtypes(eltype(hdu.data)) == (Union{Missing, Int64}, Union{Missing, String})
+        for given in (hdu.cards, missing)
+            made = HDU(Table, read(seekstart(original), HDU; record = true).data, given)
+            @test fieldtypes(typeof(made.data[1])) == fieldtypes(eltype(hdu.data))
+        end
+        again = IOBuffer()
+        write(again, HDU(Table, hdu.data, hdu.cards))
+        @test take!(again) == take!(copy(original))
+        hdu.data[1] = (a = 4, b = "x")
+        @test isequal([row.a for row in hdu.data], [4, missing])
+    end
+
     ####    Test the size of the HDU, which is the characters of a row and the rows of the header (Sect. 7.2.3)    ####
 
     @testset "size" begin

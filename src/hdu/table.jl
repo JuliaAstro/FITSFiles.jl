@@ -477,9 +477,9 @@ function tablecolumns(data::AbstractArray)
             record isa NamedTuple && length(record) == length(names) && all(name -> haskey(record, name), names) ||
                 throw(ArgumentError("Record $j of the data does not have the names of the first record, $(join(names, ", "))."))
         end
-        Any[[record[name] for record in data] for name in names]
+        Any[recordcolumn(data, name) for name in names]
     else
-        Any[[record[k] for record in data] for k = 1:length(first(data))]
+        Any[recordcolumn(data, k) for k = 1:length(first(data))]
     end
 end
 
@@ -826,7 +826,7 @@ function Base.read(io::IO, ::Type{Table}, format::DataFormat, fields::Vector{Tab
     columns = [readcolumn(field, bytes; scale) for field in fields]
     names = Tuple(Symbol(field.name) for field in fields)
     if record
-        rows = [NamedTuple{names}(Tuple(column[j] for column in columns)) for j = 1:N]
+        rows = makerecords(names, columns, N)
         scales = Dict{Symbol, Tuple{Real, Real}}(Symbol(field.name) => (field.scale, field.zero)
             for field in fields if scale && physicalscaled(field))
         isempty(scales) ? rows : ScaledRows(rows, scales)

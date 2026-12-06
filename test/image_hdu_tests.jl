@@ -789,4 +789,27 @@
         @test size(fits(path)[1]) == ()
     end
 
+    @testset "arrays that are all undefined" begin
+        #  the physical values of an array whose values are all BLANK have the type of the values, with the offset of Table 11 and with a scale
+        #  (Sect. 4.4.2.5), so that they can be set
+        function blanked(cards...)
+            io = IOBuffer()
+            write(io, HDU(Primary, fill!(Matrix{Union{Missing, Int16}}(undef, 2, 2), missing), Card[Card("BLANK", 5), cards...]))
+            take!(io)
+        end
+        for (cards, type) in (((), Int16), ((Card("BZERO", 32768),), UInt16), ((Card("BSCALE", 0.5f0),), Float32))
+            bytes = blanked(cards...)
+            for access in (identity, collect)
+                data = access(read(IOBuffer(bytes), HDU).data)
+                @test eltype(data) === Union{Missing, type} && all(ismissing, data)
+            end
+        end
+        hdu = read(IOBuffer(blanked(Card("BZERO", 32768))), HDU)
+        again = IOBuffer()
+        write(again, HDU(Primary, hdu.data, hdu.cards))
+        @test take!(again) == blanked(Card("BZERO", 32768))
+        hdu.data[1] = 0x0007
+        @test isequal(hdu.data[1:2], [0x0007, missing])
+    end
+
 end

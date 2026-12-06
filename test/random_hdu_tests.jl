@@ -1393,6 +1393,67 @@
         end
     end
 
+    ####    Test the data whose groups are not those of the header    ####
+
+    @testset "groups of another size than the header" begin
+        #  the groups follow one another in the file (Sect. 6.2), so the data that are changed after the HDU is made, whose groups do not have the
+        #  parameters and the array of the header (Sect. 6.1.1), are not written, and nothing is
+        group(p, q, data) = (p = p, q = q, data = data)
+        #  records that have a parameter, two parameters of one name, and an array
+        records() = HDU(Random, NamedTuple{(:p, :q, :data)}[group(1.0f0, Float32[2 3], Float32[1 2; 3 4]),
+            group(4.0f0, Float32[5 6], Float32[5 6; 7 8])])
+        function refused(hdu, change, message)
+            change(hdu.data)
+            io = IOBuffer()
+            @test_throws message write(io, hdu)
+            @test position(io) == 0
+        end
+        for array in (5.0f0, missing, Float32[5, 6], Float32[1 2 3; 4 5 6], Float32[1 2 3 4])
+            refused(records(), data -> data[2] = merge(data[2], (; data = array)), "The array of group 2")
+        end
+        for p in (Float32[1, 2], missing, "a")
+            refused(records(), data -> data[2] = merge(data[2], (; p)), "The parameter p of group 2 must be a number")
+        end
+        for q in (9.0f0, Float32[9 9 9], reshape(Float32[9], 1, 1), Float32[9, 9])
+            refused(records(), data -> data[2] = merge(data[2], (; q)), "The parameter q of group 2 must be a matrix of 1 row and 2 columns")
+        end
+        for change in (data -> push!(data, data[1]), pop!, empty!)
+            refused(records(), change, "GCOUNT = 2")
+        end
+        longer = FITSFiles.HDU{Random}(getfield(records(), :cards), [(1.0f0, Float32[2 3], 2.0f0, Float32[1 2; 3 4])])
+        @test_throws "The data have 1 groups" write(IOBuffer(), longer)
+        longer = FITSFiles.HDU{Random}(getfield(records(), :cards), fill((1.0f0, Float32[2 3], 2.0f0, Float32[1 2; 3 4]), 2))
+        @test_throws "Group 1 of the data has 4 values" write(IOBuffer(), longer)
+        #  the columns, which have a row for each group
+        columns() = HDU(Random, (p = Float32[1, 2], data = Float32[1, 2]))
+        for rows in (data -> append!(data.data, Float32[3, 4]), data -> pop!(data.data))
+            refused(columns(), rows, "The column of the arrays")
+        end
+        for rows in (data -> push!(data.p, 3.0f0), data -> pop!(data.p))
+            refused(columns(), rows, "The column of the parameter p")
+        end
+        fewer = FITSFiles.HDU{Random}(getfield(columns(), :cards), (data = Float32[1, 2],))
+        @test_throws "The data have 1 columns" write(IOBuffer(), fewer)
+
+        #  records of no groups do not say the size of their arrays
+        @test_throws "The data have no groups" HDU(@NamedTuple{p::Float32, data::Matrix{Float32}}[])
+
+        #  the data that have the size of the header are written, with the values that are set, and so is an undefined value of an array that
+        #  has no axes
+        hdu = records()
+        hdu.data[2] = group(7.0f0, Float32[8 9], zeros(Float32, 2, 2))
+        io = IOBuffer()
+        write(io, hdu)
+        @test read(seekstart(io), HDU; record = true).data[2] == hdu.data[2]
+        original = IOBuffer()
+        write(original, HDU(Random, [(a = Int16(1), data = Int16(5)), (a = Int16(2), data = Int16(6))], Card[Card("BLANK", 5)]); check = false)
+        scalar = read(seekstart(original), HDU; record = true)
+        @test ismissing(scalar.data[1].data)
+        again = IOBuffer()
+        write(again, scalar)
+        @test take!(again) == take!(original)
+    end
+
     ####    Test the size of the HDU, which is the groups and the NAXISn of the header    ####
 
     @testset "size" begin
