@@ -173,6 +173,8 @@ function makewcs(cards::Cards, given = ())
             keywords = Logging.with_logger(Logging.NullLogger()) do
                 wcskeywords(cards, version)
             end
+            #  A version that has no axes is not a coordinate system, but keywords of the observation, e.g., RADESYS of a primary header that its extensions inherit (Appendix K)
+            keywords.naxes == 0 && continue
             #  A WCS of a -TAB axis needs the table of another HDU, so it is made after all of the HDUs of a file are read (see `maketables!`)
             needstables(keywords) && get(task_local_storage(), TABLATER, false) && continue
             forward, backward = transforms(keywords)
@@ -421,26 +423,34 @@ function writewcs(S::Type, cards::Cards, wcs::NamedTuple)
     isempty(wcs) && return cards
     cards = Card{<:Any}[cards...]
     globals = Dict{String, Any}()
+    #  The WCSs of an HDU that inherits keywords of the primary header are made from them too, so they are not changed if they are the same as the cards and the inherited cards make
+    inherited = get(task_local_storage(), WCSINHERITED, Card[])
     for (form, w) in wcsforms(S, wcs)
-        replacewcs!(cards, w, form, globals)
+        replacewcs!(cards, w, form, globals, inherited)
     end
     cards
 end
 
-function replacewcs!(cards::Vector{<:Card{<:Any}}, w::WCS, form::WCSForm, globals::Dict{String, Any})
+function replacewcs!(cards::Vector{<:Card{<:Any}}, w::WCS, form::WCSForm, globals::Dict{String, Any}, inherited::Vector{<:Card{<:Any}} = Card[])
     version = w.version
     owned(card) = (found = parse(form, card.key); !isnothing(found) && found.version == version && ownedby(form, found))
     indices = findall(owned, cards)
     if haswcs(form, cards, version, indices)
-        current = try
-            Logging.with_logger(Logging.NullLogger()) do
-                wcskeywords(cards, version; form)
+        #  The keywords of the version that a list of cards has, or nothing if it cannot make them
+        function readkeywords(list)
+            try
+                Logging.with_logger(Logging.NullLogger()) do
+                    wcskeywords(list, version; form)
+                end
+            catch e
+                e isa InterruptException && rethrow()
+                nothing
             end
-        catch e
-            e isa InterruptException && rethrow()
-            nothing
         end
-        !isnothing(current) && keywordsof(w) == values(current) && return
+        #  The WCS is that of the cards, or of the cards and the cards that the HDU inherits, if the HDU is written in a file, which has the primary HDU
+        same(list) = (current = readkeywords(list); !isnothing(current) && keywordsof(w) == values(current))
+        same(cards) && return
+        !isempty(inherited) && same(Card{<:Any}[cards..., filter(card -> !haskey(cards, card.key), inherited)...]) && return
     end
     generated = wcscards(w; form)
     for card in generated
