@@ -125,11 +125,46 @@ end
 #  The HDU with the WCSs
 withwcs(hdu::HDU{S}, wcs) where S = HDU{S}(getfield(hdu, :cards), getfield(hdu, :data), wcs)
 
+#  The keywords of the primary header that the WCSs of an extension that has INHERIT = T inherit (Appendix K): those of the observation that the WCSs use and that have no
+#  axis, which are the frame and the rest of the spectrum (EQUINOXa, RADESYSa, SPECSYSa, SSYSOBSa, SSYSSRCa, VELOSYSa, ZSOURCEa, VELANGLa, RESTFRQa, RESTWAVa, and the deprecated EPOCH,
+#  RADECSYS, and RESTFREQ), the date and the position of the observation (`WCSOBSERVATIONKEYS`), and the global keywords of the time (`WCSTIMEORDER`). The keywords of an axis, of the
+#  transformation, of the projection, and of a distortion (CTYPEia, ..., LONPOLEa, LATPOLEa, WCSAXESa, ..., DVERRa, A_p_q, WATi_nnn) describe the array of the HDU, which is not
+#  the primary array, so they are not inherited, and the standard assumes that they are not in the primary header (Appendix K).
+const WCSINHERITPATTERN = r"^(EQUINOX|RADESYS|SPECSYS|SSYSOBS|SSYSSRC|VELOSYS|ZSOURCE|VELANGL|RESTFRQ|RESTWAV|EPOCH|RADECSYS|RESTFREQ)([A-Z]?)$"
+inheritswcs(key::AbstractString) = occursin(WCSINHERITPATTERN, key) || haskey(WCSOBSERVATIONKEYS, key) || key in WCSTIMEORDER
+
+#  The cards of the primary header that the WCSs of HDU `j` of a file inherit, which are those of the keywords that it does not have, or none
+function inheritedwcscards(hdus::AbstractVector{<:HDU}, j::Integer)
+    primary = inheritedcards(hdus, j)
+    isnothing(primary) && return Card[]
+    cards = getfield(hdus[j], :cards)
+    Card[card for card in primary if inheritswcs(card.key) && !haskey(cards, card.key)]
+end
+
+#  The cards that the WCSs of HDU `j` of a file are made from, which are its cards, and those of the primary header that it inherits
+function wcscardsof(hdus::AbstractVector{<:HDU}, j::Integer)
+    cards = getfield(hdus[j], :cards)
+    inherited = inheritedwcscards(hdus, j)
+    #  (a list that is made by `Card{<:Any}[...]`, since `vcat` of lists of the two types of cards makes a method that other `vcat` of lists of cards cannot use)
+    isempty(inherited) ? cards : Card{<:Any}[cards..., inherited...]
+end
+
+#  The WCSs of the HDUs of a file that inherit keywords of the primary header, which are made after all of the HDUs are read, since the primary HDU is the first. The cards of the
+#  HDUs are not changed (see `Base.write(io::IO, hdus::AbstractVector{<:HDU})`).
+function inheritwcs!(hdus::AbstractVector)
+    for j in 2:length(hdus)
+        isempty(inheritedwcscards(hdus, j)) && continue
+        hdu = hdus[j]
+        hdus[j] = withwcs(hdu, makewcs(typeofhdu(hdu), wcscardsof(hdus, j)))
+    end
+    hdus
+end
+
 #  The WCSs of the HDUs of a file that have a -TAB axis, which are made after all of the HDUs are read, since their tables may follow them. A WCS that cannot be made is a
 #  warning, and is not used, which is what the HDU does for any WCS.
 function maketables!(hdus::AbstractVector)
     for (j, hdu) in enumerate(hdus)
-        cards = getfield(hdu, :cards)
+        cards = wcscardsof(hdus, j)
         made = WCS[]
         for version in wcsversions(cards)
             haskey(hdu.wcs, wcskey(version)) && continue
@@ -152,7 +187,7 @@ function maketables!(hdus::AbstractVector)
     for (j, hdu) in enumerate(hdus)
         S = typeofhdu(hdu)
         (S === Table || S === Bintable) || continue
-        made = makecolumnwcs(getfield(hdu, :cards), hdu.wcs, S, hdus)
+        made = makecolumnwcs(wcscardsof(hdus, j), hdu.wcs, S, hdus)
         count(w -> w isa WCS, wcsleaves(made)) > count(w -> w isa WCS, wcsleaves(hdu.wcs)) && (hdus[j] = withwcs(hdu, made))
     end
     hdus

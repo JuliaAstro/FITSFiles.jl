@@ -149,6 +149,113 @@
         @test_logs (:warn, r"HDU 3 of a FITS file has the same type IMAGE, EXTNAME \"\", EXTVER 2, and EXTLEVEL 1 as HDU 2") written(HDU[HDU(Primary, data), named, named])
     end
 
+    ####    Test the inheritance of the primary header (Sect. 4.4.2.6 and Appendix K)    ####
+
+    @testset "inheritance of the primary header" begin
+        #  a null primary HDU with keywords to inherit, and keywords that are not inherited
+        nullprimary = HDU(Primary, missing, Card{<:Any}[Card("EXTEND", true), Card("OBSERVER", "Hubble"), Card("TELESCOP", "HST"), Card("BSCALE", 2.0),
+            Card("DATASUM", "123"), Card("CHECKSUM", "abc"), Card("COMMENT", "a note"), Card("HISTORY", "a step"), Card("DATE-OBS", "2020-01-01")])
+        image(cards...) = HDU(Image, Int16[1 2], Card{<:Any}[cards...])
+        inheriting, own, noinherit, plain = image(Card("INHERIT", true)), image(Card("INHERIT", true), Card("OBSERVER", "Me"), Card("BSCALE", 1.0)),
+            image(Card("INHERIT", false)), image()
+        hdus = HDU[nullprimary, inheriting, own, noinherit, plain]
+
+        #  the keywords of the primary HDU are looked up after those of the extension, without regard to the case of the key
+        @test hdus[2, "OBSERVER"] == "Hubble" && hdus[2, "telescop"] == "HST" && hdus[2, "DATE-OBS"] == "2020-01-01" && hdus[2, "BSCALE"] == 2.0
+        @test get(hdus, 2, "OBSERVER", "") == "Hubble" && haskey(hdus, 2, "observer")
+        @test get(hdus, 2, "FILTER", "none") == "none" && !haskey(hdus, 2, "FILTER")
+        @test_throws KeyError("FILTER") hdus[2, "FILTER"]
+
+        #  the keyword of the extension has priority
+        @test hdus[3, "OBSERVER"] == "Me" && hdus[3, "BSCALE"] == 1.0 && hdus[3, "TELESCOP"] == "HST"
+
+        #  an extension that has INHERIT = F, or no INHERIT, does not inherit, and neither does the primary HDU
+        for j in (4, 5)
+            @test !haskey(hdus, j, "OBSERVER") && get(hdus, j, "OBSERVER", missing) === missing
+            @test_throws KeyError("OBSERVER") hdus[j, "OBSERVER"]
+        end
+        @test hdus[1, "OBSERVER"] == "Hubble" && !haskey(hdus, 1, "FILTER")
+
+        #  the keywords of the primary array, the checksums, and the commentary cards are not inherited, but those of the extension are found
+        for key in ("SIMPLE", "EXTEND", "DATASUM", "CHECKSUM", "COMMENT", "HISTORY")
+            @test haskey(nullprimary.cards, key) && !haskey(hdus, 2, key)
+        end
+        @test hdus[2, "BITPIX"] == 16 && hdus[2, "NAXIS"] == 2 && hdus[2, "NAXIS2"] == 2 && rstrip(hdus[2, "XTENSION"]) == "IMAGE"
+        #  the axes of a primary array, and the keywords of random groups, are not inherited, either
+        arrayprimary = HDU(Primary, reshape(Int16[1, 2, 3, 4, 5, 6, 7, 8], 2, 2, 2), Card{<:Any}[Card("OBSERVER", "Hubble")])
+        groups = HDU(Random, (a = Int16[1, 3], data = Int16[10 11 12; 20 21 22]), Card{<:Any}[Card("OBSERVER", "Hubble")])
+        for primary in (arrayprimary, groups)
+            file = HDU[primary, inheriting]
+            @test file[2, "OBSERVER"] == "Hubble" && !haskey(file, 2, "NAXIS3") && !haskey(file, 2, "GROUPS") && get(file, 2, "NAXIS3", 0) == 0
+        end
+        @test haskey(arrayprimary.cards, "NAXIS3") && haskey(groups.cards, "GROUPS")
+
+        #  the HDUs are not changed, so what is written is what was read, with no inherited cards in the extension
+        @test !haskey(inheriting.cards, "OBSERVER") && !haskey(nullprimary.cards, "INHERIT")
+        buffer = IOBuffer()
+        write(buffer, hdus)
+        bytes = take!(buffer)
+        again = fits(IOBuffer(bytes))
+        @test again[2, "OBSERVER"] == "Hubble" && !haskey(again[2].cards, "OBSERVER")
+        buffer = IOBuffer()
+        write(buffer, again)
+        @test take!(buffer) == bytes
+
+        #  INHERIT should only be used with a null primary array (Appendix K), which is a warning when the file is written and when it is read, and not an error
+        arrayed = HDU[arrayprimary, inheriting, noinherit, own]
+        warning = r"HDU 2 of a FITS file has INHERIT = T, but the primary HDU has an array, whose NAXIS is 3"
+        buffer = IOBuffer()
+        @test_logs (:warn, warning) (:warn, r"HDU 4 of a FITS file has INHERIT = T, but the primary HDU has an array, whose NAXIS is 3") write(buffer, arrayed)
+        @test_logs (:warn, warning) (:warn, r"HDU 4 of a FITS file has INHERIT = T") fits(IOBuffer(take!(buffer)))
+        #  and no warning for a null primary array, for an extension that does not inherit, or for a primary HDU that is the only HDU
+        @test_logs write(IOBuffer(), hdus)
+        @test_logs write(IOBuffer(), HDU[arrayprimary, noinherit, plain])
+        @test_logs write(IOBuffer(), HDU[arrayprimary])
+
+        #  the WCSs of an extension that inherits use the keywords of the observation of the primary header, and not those of the axes
+        observed = HDU(Primary, missing, Card{<:Any}[Card("RADESYS", "FK4"), Card("EQUINOX", 1950.0), Card("DATE-OBS", "2020-01-01"), Card("TIMESYS", "TT"), Card("MJDREF", 55197.0)])
+        sky(cards...) = HDU(Image, Int16[1 2; 3 4], Card{<:Any}[cards...,
+            Card("CTYPE1", "RA---TAN"), Card("CTYPE2", "DEC--TAN"), Card("CRPIX1", 1.0), Card("CRPIX2", 1.0), Card("CRVAL1", 10.0), Card("CRVAL2", 20.0),
+            Card("CDELT1", -0.1), Card("CDELT2", 0.1)])
+        skies = HDU[observed, sky(Card("INHERIT", true)), sky(Card("INHERIT", true), Card("RADESYS", "ICRS")), sky(Card("INHERIT", false)), sky()]
+        buffer = IOBuffer()
+        write(buffer, skies)
+        bytes = take!(buffer)
+        file = fits(IOBuffer(bytes))
+        wcs(hdu) = hdu.wcs.default
+        @test (wcs(file[2]).radesys, wcs(file[2]).equinox, wcs(file[2]).dateobs) == ("FK4", 1950.0, "2020-01-01")
+        @test wcs(file[2]).time["TIMESYS"] == "TT" && wcs(file[2]).time["MJDREF"] == 55197.0
+        #  the keyword of the extension has priority, and the other extensions do not inherit
+        @test wcs(file[3]).radesys == "ICRS" && wcs(file[3]).dateobs == "2020-01-01"
+        for j in (4, 5)
+            @test wcs(file[j]).radesys != "FK4" && wcs(file[j]).equinox != 1950.0 && isnothing(wcs(file[j]).dateobs) && !haskey(wcs(file[j]).time, "TIMESYS")
+        end
+        #  the cards of the axes are the extension's, and the keywords of an axis are not inherited
+        @test wcs(file[2]).crval == [10.0, 20.0]
+        for key in ("CTYPE1", "CRVAL2", "PC1_2", "PV2_1", "CD1_1", "CROTA2", "WCSAXES", "WCSAXESA", "LONPOLE", "LATPOLEA", "DVERR", "A_2_0", "WAT1_001")
+            @test !FITSFiles.inheritswcs(key)
+        end
+        for key in ("RADESYS", "EQUINOXA", "SPECSYSB", "VELOSYS", "EPOCH", "DATE-OBS", "MJD-AVG", "OBSGEO-X", "TIMESYS", "MJDREFI", "DATE-BEG")
+            @test FITSFiles.inheritswcs(key)
+        end
+        #  the WCSs that inherit are not written to the extension, so a file is written as it was read, and the extension has its own cards only
+        @test !any(haskey(file[2].cards, key) for key in ("RADESYS", "EQUINOX", "DATE-OBS", "TIMESYS", "MJDREF"))
+        buffer = IOBuffer()
+        write(buffer, file)
+        @test take!(buffer) == bytes
+        #  an extension that is written alone has the keywords that its WCSs inherited, so that they are the same when it is read
+        alone = HDU[HDU(Primary, missing), file[2]]
+        buffer = IOBuffer()
+        write(buffer, alone)
+        written = fits(IOBuffer(take!(buffer)))
+        @test written[2].cards["RADESYS"] == "FK4" && written[2].cards["DATE-OBS"] == "2020-01-01" && (wcs(written[2]).radesys, wcs(written[2]).equinox) == ("FK4", 1950.0)
+
+        #  a file whose first HDU is not a primary HDU has nothing to inherit
+        extensions = HDU[inheriting, own]
+        @test !haskey(extensions, 1, "OBSERVER") && !haskey(extensions, 2, "TELESCOP") && extensions[2, "OBSERVER"] == "Me"
+        @test_throws BoundsError hdus[6, "OBSERVER"]
+    end
+
     ####    Test the special records after the last HDU (Sect. 3.5)    ####
 
     @testset "Special records" begin

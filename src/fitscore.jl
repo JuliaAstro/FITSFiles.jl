@@ -55,6 +55,19 @@ function verifyname(hdus::AbstractVector)
 	hdus
 end
 
+#  The last HDU of the file inherits the primary header (INHERIT = T), which should have a null primary array, so that the keywords of an array, e.g., BSCALE and BZERO,
+#  are not inherited by mistake (Appendix K), which is a warning, as the order of the names is
+function verifyinherit(hdus::AbstractVector)
+	length(hdus) > 1 || return hdus
+	cards, primary = getfield(last(hdus), :cards), getfield(first(hdus), :cards)
+	if get(cards, "INHERIT", false) === true && haskey(primary, "SIMPLE") && get(primary, "NAXIS", 0) > 0
+		@warn "HDU $(length(hdus)) of a FITS file has INHERIT = T, but the primary HDU has an array, whose NAXIS is $(primary["NAXIS"]): " *
+			"INHERIT should only be used with a null primary array, so that the keywords of an array, e.g., BSCALE and BZERO, are not inherited " *
+			"by mistake (Appendix K). It is read as it is."
+	end
+	hdus
+end
+
 """
     specialrecords(io, n)
 
@@ -84,6 +97,13 @@ end
 Open and read a FITS file, returning a vector of header-data units (HDUs). The first HDU is the primary HDU and the
 others are extensions (Sect. 3.1 of the standard), and a file whose HDUs are not in this order is read with a warning.
 The special records after the last HDU (Sect. 3.5) are not read, with a warning.
+
+An extension whose header has `INHERIT = T` inherits the keywords of the primary header (Appendix K), which are not added to its header, but are looked up with
+`hdus[j, key]`, `get(hdus, j, key, default)`, and `haskey(hdus, j, key)` (see [`Base.get(hdus::AbstractVector{<:HDU}, j::Integer, key::AbstractString, default)`](@ref)), so that a file is written as it was read. INHERIT should only be used with a null primary array (NAXIS = 0), so that the keywords of an array are not inherited by mistake (Appendix K), which is a warning when the file is read or written.
+The WCSs of such an extension (`hdu.wcs`) are made from its cards and the keywords of the observation of the primary header that it does not have, which are the frame and the
+rest of the spectrum (EQUINOXa, RADESYSa, SPECSYSa, SSYSOBSa, SSYSSRCa, VELOSYSa, ZSOURCEa, VELANGLa, RESTFRQa, and RESTWAVa), the date and the position of the observation (DATE-OBS, MJD-OBS,
+DATE-AVG, MJD-AVG, and OBSGEO-X, -Y, and -Z), and the global keywords of the time (e.g., TIMESYS and MJDREF), but not the keywords of an axis, which are those of the array of the extension.
+The cards of the extension are not changed, and a file is written as it was read, but an extension that is written without its primary HDU has the cards of the keywords that its WCSs inherited.
 
 The default data structure for Random and Bintable HDUs is a named tuple of arrays.
 
@@ -128,7 +148,9 @@ function fits(io::IO; kwds...)
 			!isempty(hdus) && specialrecords(io, length(hdus)) && break
 			push!(hdus, verifyposition(read(io, HDU; kwds...), length(hdus) + 1))
 			verifyname(hdus)
+			verifyinherit(hdus)
 		end
+		inheritwcs!(hdus)
 		maketables!(hdus)
 	end
 	hdus
@@ -157,11 +179,15 @@ function Base.write(io::IO, hdus::AbstractVector{<:HDU}; kwds...)
     task_local_storage(STRICTWRITE, get(kwds, :check, true) ? :file : nothing) do
         for (j, hdu) in enumerate(hdus)
             verifyname(view(hdus, 1:j))
+            verifyinherit(view(hdus, 1:j))
             verifyposition(hdu, j)
         end
     end
-    for hdu in hdus
-        write(io, hdu; kwds...)
+    for (j, hdu) in enumerate(hdus)
+        #  the WCSs of an HDU that inherits keywords of the primary header are the same as its cards and the inherited cards make, so only those that are changed are written (see `writewcs`)
+        task_local_storage(WCSINHERITED, inheritedwcscards(hdus, j)) do
+            write(io, hdu; kwds...)
+        end
     end
 end
 
@@ -315,6 +341,66 @@ const HDUNAME = Union{AbstractString, Symbol}
 function Base.get(hdus::AbstractVector{<:HDU}, names::Union{Vector{<:HDUNAME}, Tuple{HDUNAME, Vararg{HDUNAME}}}, defaults::Union{Vector, Tuple})::Vector
 	length(names) == length(defaults) || throw(DimensionMismatch("The names and the defaults have different lengths."))
 	[get(hdus, name, default) for (name, default) in zip(names, defaults)]
+end
+
+####    Lookup of a keyword with the inheritance of the primary header (Appendix K)
+
+#  The keywords of the primary header that an extension does not inherit: those of the primary array (the mandatory keywords, the random groups, and EXTEND), those of
+#  the checksums, which are of the HDU that has them, and the commentary cards (Appendix K), whose first one a lookup by key would find
+const NOTINHERITED = ["SIMPLE", "BITPIX", "NAXIS", "EXTEND", "GROUPS", "PCOUNT", "GCOUNT", "DATASUM", "CHECKSUM", "END", "COMMENT", "HISTORY", ""]
+const NAXISINDEX   = r"^NAXIS[1-9][0-9]{0,2}$"
+
+#  The cards of the primary HDU, if HDU `j` of the file inherits them (INHERIT = T), and the primary HDU is the first HDU, or nothing
+function inheritedcards(hdus::AbstractVector{<:HDU}, j::Integer)
+	j > 1 || return nothing
+	get(hdus[j].cards, "INHERIT", false) === true || return nothing
+	primary = hdus[1].cards
+	haskey(primary, "SIMPLE") ? primary : nothing
+end
+
+#  The cards of the primary HDU where a lookup of the key in HDU `j` goes after the cards of the HDU, or nothing
+function inheritedcards(hdus::AbstractVector{<:HDU}, j::Integer, key::AbstractString)
+	upkey = uppercase(rstrip(key))
+	(upkey in NOTINHERITED || occursin(NAXISINDEX, upkey)) && return nothing
+	inheritedcards(hdus, j)
+end
+
+"""
+    hdus[j, key]
+    get(hdus, j, key, default)
+    haskey(hdus, j, key)
+
+Return the value of the keyword `key` of HDU `j` of the vector `hdus`, which is a FITS file, with the keywords that the HDU inherits from the primary HDU, which are looked up
+if the HDU does not have the keyword, and the HDU has `INHERIT = T` (Sect. 4.4.2.6 and Appendix K of the standard). The primary HDU is the first HDU, and its header is not changed by
+the lookup, nor is the header of HDU `j`, so that the inherited cards are not written with the HDU. A keyword of the HDU has priority over that of the primary HDU, and the keywords of the
+primary array (SIMPLE, BITPIX, NAXIS, NAXISn, EXTEND, and GROUPS, PCOUNT, and GCOUNT of random groups), the checksums (DATASUM and CHECKSUM), and the
+commentary cards (COMMENT, HISTORY, and blank) are not inherited. `get` returns `default` and `haskey` is `false` if neither header has the keyword, and `hdus[j, key]` is a `KeyError`.
+The primary HDU does not inherit, nor does an HDU of a file whose first HDU is not a primary HDU (the header of which has no SIMPLE).
+
+# Examples
+
+```julia
+hdus = fits("file.fits")     # a null primary HDU that has OBSERVER, and an IMAGE extension with INHERIT = T
+hdus[2, "OBSERVER"]          # the OBSERVER of the primary HDU, unless the extension has its own
+get(hdus, 2, "TELESCOP", "") # "" if neither HDU has TELESCOP
+```
+"""
+function Base.get(hdus::AbstractVector{<:HDU}, j::Integer, key::AbstractString, default)
+	cards = hdus[j].cards
+	haskey(cards, key) && return cards[key]
+	primary = inheritedcards(hdus, j, key)
+	isnothing(primary) ? default : get(primary, key, default)
+end
+
+function Base.haskey(hdus::AbstractVector{<:HDU}, j::Integer, key::AbstractString)::Bool
+	haskey(hdus[j].cards, key) && return true
+	primary = inheritedcards(hdus, j, key)
+	!isnothing(primary) && haskey(primary, key)
+end
+
+function Base.getindex(hdus::AbstractVector{<:HDU}, j::Integer, key::AbstractString)
+	haskey(hdus, j, key) || throw(KeyError(key))
+	get(hdus, j, key, nothing)
 end
 
 function Base.findfirst(key::AbstractString, hdus::AbstractVector{<:HDU})::Union{Integer, Nothing}

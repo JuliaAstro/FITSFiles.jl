@@ -507,6 +507,8 @@ end
 #  they are from their file, and `:file` for the HDUs of a file. A problem that writes less than the header says, e.g., the bytes of a row that no field has,
 #  which are zeros in the data that are written from memory, says what is lost (`lost`), unless the data are copied.
 const STRICTWRITE = :fitsfiles_strictwrite
+#  The cards of the primary header that the WCSs of the HDU that is written inherit (see `inheritedwcscards`)
+const WCSINHERITED = :fitsfiles_wcsinherited
 
 function problem(message::AbstractString; consequence::AbstractString = "", lost::Union{AbstractString, Nothing} = nothing)
 	#  The last sentence of the message that says how the header is read ("It is read as it is.") is the consequence, which is for a file that is read: it is not
