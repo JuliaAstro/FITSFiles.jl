@@ -199,7 +199,7 @@ function writearray(io::IO, heap::IOBuffer, field::BinaryField, cell; check::Boo
         n = type <: AbstractString ? ncodeunits(cell) : length(cell)
         write(io, hton(field.pntr(n)), hton(field.pntr(n == 0 ? 0 : position(heap))))
         n == 0 && return
-        type <: AbstractString ? write(heap, codeunits(checkascii(cell; check))) : write(heap, BitVector, cell)
+        type <: AbstractString ? write(heap, codeunits(checkascii(cell; check))) : write(heap, encode(BitVector, cell))
         return
     end
     values = cell isa AbstractArray ? reshape(cell, :) : [cell]
@@ -209,7 +209,7 @@ function writearray(io::IO, heap::IOBuffer, field::BinaryField, cell; check::Boo
     write(io, hton(field.pntr(n)), hton(field.pntr(n == 0 ? 0 : position(heap))))
     n == 0 && return
     if type <: Bool
-        write(heap, encodelogical.(values))
+        write(heap, encode.(Bool, values))
     else
         write(heap, hton.(unsetmissing(values, field.null, type)))
     end
@@ -559,7 +559,8 @@ function columndescriptor(values, pntr::Union{Type, Nothing} = nothing, form = n
     #  A column of two or more dimensions has the values of a row in its second and later dimensions, which are the dimensions TDIMn
     #  of an array of the field that has more than one (Sect. 7.3.2)
     if values isa AbstractArray && ndims(values) >= 2
-        nonmissingtype(eltype(values)) === Union{} && !isempty(values) && undeterminedtype()
+        #  Values of the type Missing say no type, with or without rows (`Union{}` is a subtype of every type, so it is tested first)
+        nonmissingtype(eltype(values)) === Union{} && undeterminedtype()
         #  The strings of an array of strings have the number of bytes of the longest as their first dimension (Sect. 7.3.2)
         if nonmissingtype(eltype(values)) <: AbstractString
             any(ismissing, values) && throw(ArgumentError(missingstring("The array of strings has")))
@@ -979,11 +980,11 @@ function Base.read(io::IO, field::BinaryField, format::DataFormat,
         column = N == 0 ? typeof(scale ? physical(none, type, field.scale, field.zero) : none)[] : map(identity, column)
     elseif type <: Bool
         #  The bytes of the N rows, which are T, F, or 0 for undefined (Sect. 7.3.3.1)
-        column = decodelogical(permutedims(fieldbytes(io, begpos, L, M, length(field.slice), N)))
+        column = decode(Bool, permutedims(fieldbytes(io, begpos, L, M, length(field.slice), N)))
         column = leng == 1 ? reshape(column, :) : column
     elseif type <: BitVector
         bytes = fieldbytes(io, begpos, L, M, length(field.slice), N)
-        column = BitVector[decodebits(view(bytes, :, j), leng) for j = 1:N]
+        column = BitVector[decode(BitVector, view(bytes, :, j), leng) for j = 1:N]
     elseif type <: AbstractString
         #  The strings of an array of strings, whose first dimension is the number of characters of each, are the characters of the field in
         #  order (Sect. 7.3.2)
@@ -992,10 +993,10 @@ function Base.read(io::IO, field::BinaryField, format::DataFormat,
         bytes = fieldbytes(io, begpos, L, M, length(field.slice), N)
         for j = 1:N
             if isnothing(dims)
-                column[j] = decodestring(view(bytes, :, j))
+                column[j] = decode(String, view(bytes, :, j))
             else
                 for k = 1:prod(dims[2:end])
-                    column[j + N*(k-1)] = decodestring(bytes[dims[1]*(k-1)+1:dims[1]*k, j])
+                    column[j + N*(k-1)] = decode(String, bytes[dims[1]*(k-1)+1:dims[1]*k, j])
                 end
             end
         end
@@ -1166,9 +1167,9 @@ unsignedtype(::Type{R}) where R = sizeof(R) == 1 ? UInt8 : sizeof(R) == 2 ? UInt
 end
 @inline rawelement(::Type{Complex{F}}, bytes::Vector{UInt8}, pos::Integer, count::Integer) where F =
     Complex(rawelement(F, bytes, pos, count), rawelement(F, bytes, pos + sizeof(F), count))
-@inline rawelement(::Type{String}, bytes::Vector{UInt8}, pos::Integer, count::Integer) = decodestring(view(bytes, pos:pos + count - 1))
+@inline rawelement(::Type{String}, bytes::Vector{UInt8}, pos::Integer, count::Integer) = decode(String, view(bytes, pos:pos + count - 1))
 @inline rawelement(::Type{BitVector}, bytes::Vector{UInt8}, pos::Integer, count::Integer) =
-    decodebits(view(bytes, pos:pos + sizeofbitvector(count) - 1), count)
+    decode(BitVector, view(bytes, pos:pos + sizeofbitvector(count) - 1), count)
 
 #  The value of the file of the row `j` and the element `k` of the row
 @inline rawvalue(column::MappedColumn{T, N, R}, j::Integer, k::Integer) where {T, N, R} =
@@ -1312,11 +1313,11 @@ function readarray(io::IO, field::BinaryField, heap::Integer, K::Integer, beg::I
     end
     seek(io, heap + beg)
     if type <: Bool
-        decodelogical(read(io, K))
+        decode(Bool, read(io, K))
     elseif type <: AbstractString
-        decodestring(read(io, K))
+        decode(String, read(io, K))
     elseif type <: BitVector
-        read(io, BitVector, K)
+        decode(BitVector, read(io, sizeofbitvector(K)), K)
     else
         values = Vector{type}(undef, K)
         read!(io, values)
@@ -1408,7 +1409,7 @@ function Base.write(io::IO, field::BinaryField, value::U; check::Bool = true, ph
     #  The strings have no undefined value: a null string, whose first character is a NUL, is read as the empty string (Sect. 7.3.3.1)
     type <: AbstractString && hasmissing(value) && throw(ArgumentError(missingstring("Field $(field.name) has")))
     #  A logical value is written as T or F, and an undefined value as a 0 byte (Sect. 7.3.3.1)
-    type <: Bool && return leng == 0 ? 0 : write(io, padelements(encodelogical.(value), leng, 0x00))
+    type <: Bool && return leng == 0 ? 0 : write(io, padelements(encode.(Bool, value), leng, 0x00))
     #  The stored values of the physical values, and the undefined values, which are written as TNULLn (Sect. 7.3.2), or NaN for
     #  floating-point data
     value = storedcell(field, value; check, physical)
@@ -1423,13 +1424,13 @@ function Base.write(io::IO, field::BinaryField, value::U; check::Bool = true, ph
             "whose first dimension is the number of characters of a string (Sect. 7.3.2), but " *
             (isnothing(field.dims) ? "the field has none." : "$(join(field.dims, " × ")) cannot be used: it has no characters in a string, " *
             "or more than the field has, or one dimension.")))
-        bytes = reduce(vcat, [padstring(string, dims[1]; check) for string in value]; init = UInt8[])
+        bytes = reduce(vcat, [encode(String, string, dims[1]; check) for string in value]; init = UInt8[])
         length(bytes) > leng && throw(ArgumentError("The strings of field $(field.name) have $(length(bytes)) bytes, but the field has $leng."))
         write(io, vcat(bytes, fill(UInt8(' '), leng - length(bytes))))
     elseif type <: AbstractString
-        write(io, padstring(value, field.leng; check))
+        write(io, encode(String, value, field.leng; check))
     elseif type <: BitVector
-        write(io, type, BitVector(padelements(value, leng, false)))
+        write(io, encode(BitVector, BitVector(padelements(value, leng, false))))
     elseif leng == 0
         0
     elseif value isa AbstractArray
@@ -1449,7 +1450,7 @@ nullcomplex(values) = values
 
 #  The string of the bytes of a field of characters, which ends at the first ASCII NULL, since the characters after it are not defined, and
 #  without the spaces that fill the field (Sect. 7.3.3.1)
-function decodestring(bytes::AbstractVector{UInt8})
+function decode(::Type{String}, bytes::AbstractVector{UInt8})
     nul = findfirst(==(0x00), bytes)
     String(rstrip(String(bytes[1:(isnothing(nul) ? length(bytes) : nul - 1)])))
 end
@@ -1462,7 +1463,7 @@ checkascii(value::AbstractString; check::Bool = true) = !check || isascii(value)
 
 #  The bytes of a string in a field of `width` bytes, which are filled with spaces. A string that is longer than the field is an error,
 #  since its bytes would be those of the fields after it.
-function padstring(value::AbstractString, width::Integer; check::Bool = true)
+function encode(::Type{String}, value::AbstractString, width::Integer; check::Bool = true)
     checkascii(value; check)
     bytes = codeunits(value)
     length(bytes) > width && throw(ArgumentError("The string $(repr(value)) has $(length(bytes)) bytes, but the field has " *
@@ -1473,31 +1474,27 @@ end
 #  The values of the bytes of a logical field, which are an ASCII T for true, an ASCII F for false, and a 0
 #  byte for undefined (Sect. 7.3.3.1). Any other byte is not a logical value, and is read as false. The
 #  values have no missing if none of the bytes is 0.
-function decodelogical(bytes::AbstractArray{UInt8})
+function decode(::Type{Bool}, bytes::AbstractArray{UInt8})
     invalid = count(b -> !(b in (UInt8('T'), UInt8('F'), 0x00)), bytes)
     invalid > 0 && @warn "$invalid bytes of a logical field are not T, F, or 0; read as false."
     #  The element type has `missing` if a value is undefined, and keeps `Bool` even if all of the values are
     any(==(0x00), bytes) ? logicalvalues(bytes) : map(==(UInt8('T')), bytes)
 end
 
-encodelogical(value::Bool) = value ? UInt8('T') : UInt8('F')
-encodelogical(::Missing) = 0x00
+encode(::Type{Bool}, value::Bool) = value ? UInt8('T') : UInt8('F')
+encode(::Type{Bool}, ::Missing) = 0x00
 
 #  The bits of a bit array are in order from the most significant bit of the first byte to the least significant bit of the last byte,
 #  and the bits after the end of the array are zeros (Sect. 7.3.3.1)
-function Base.read(io::IO, ::Type{BitVector}, len)
-    decodebits(read(io, sizeofbitvector(len)), len)
-end
-
-decodebits(bytes::AbstractVector{UInt8}, len::Integer) =
+decode(::Type{BitVector}, bytes::AbstractVector{UInt8}, len::Integer) =
     BitVector([bytes[(j-1) >> 3 + 1] & (0x80 >> ((j-1) & 7)) != 0 for j = 1:len])
 
-function Base.write(io::IO, ::Type{BitVector}, value)
+function encode(::Type{BitVector}, value::BitVector)
     bytes = zeros(UInt8, sizeofbitvector(value))
     for j in findall(value)
         bytes[(j-1) >> 3 + 1] |= 0x80 >> ((j-1) & 7)
     end
-    write(io, bytes)
+    bytes
 end
 
 """

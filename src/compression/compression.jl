@@ -4,6 +4,7 @@
 #  things that the algorithm needs as type parameters and fields, so `encode(compression, data)` compresses the data of a tile to its buffer, and `decode(compression, buffer)` is
 #  its inverse, with the same two arguments, and the compression type chooses the method. The types of the algorithms are in their own files: `Rice` (`RICE_1`, rice.jl), `Gzip`
 #  (`GZIP_1` and `GZIP_2`, gzip.jl), `PLIO` (`PLIO_1`, plio.jl), `HCompress` (`HCOMPRESS_1`, hcompress.jl), and `NoCompression` (`NOCOMPRESS`, nocompression.jl).
+#  `encode` and `decode` also have methods for the values of the fields of binary tables (bintable.jl), whose first argument is the type of the value: `String`, `Bool`, or `BitVector`.
 
 """
     CompressionType

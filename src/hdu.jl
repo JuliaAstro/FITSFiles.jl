@@ -1009,12 +1009,3 @@ function Base.popat!(cards::Cards, key::AbstractString, default = Card())
 	splice!(cards, j:lastcard(cards, j))
 	card
 end
-
-####   Dictionary key behaviour functions for NameTuples
-
-Base.haskey(data::NamedTuple, key::AbstractString) = haskey(data, Symbol(key))
-Base.getindex(data::NamedTuple, key::AbstractString) = data[Symbol(key)]
-
-function Base.get(data::NamedTuple, key::AbstractString, default = nothing)
-	get(data, Symbol(key), nothing)
-end

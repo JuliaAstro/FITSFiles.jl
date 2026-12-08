@@ -1164,6 +1164,9 @@
         undetermined = "give the values an element type"
         @test_throws undetermined HDU(Bintable, (a = none,))
         @test_throws undetermined HDU(Bintable, (a = fill(missing, 2, 3),))
+        #  and a column of two dimensions that has no rows says no type either, but a TFORMn does
+        @test_throws undetermined HDU(Bintable, (a = fill(missing, 0, 3),))
+        @test HDU(Bintable, (a = fill(missing, 0, 3),), Card[Card("TFORM1", "3J")]).cards["TFORM1"] == "3J"
         @test_throws undetermined HDU(Bintable, (a = none,); variable = (; a = 'P'))
         @test_throws "without a BLANK or TNULLn" written(Bintable, (a = none,), Card[Card("TFORM1", "1J")])
         for values in (none, fill(missing, 2, 3))
@@ -1341,11 +1344,11 @@
         @test_throws ArgumentError("The string \"cdefgh\" has 6 bytes, but the field has 2 (Sect. 7.3.3.1).") written(hdu)
 
         #  a string ends at the first ASCII NULL, and the characters after it are not defined
-        @test FITSFiles.decodestring(UInt8['a', 'b', 0, 'x', 'y']) == "ab"
-        @test FITSFiles.decodestring(UInt8[0, 'x', 'y']) == ""
-        @test FITSFiles.decodestring(UInt8['a', 'b', ' ', ' ']) == "ab"
-        @test FITSFiles.decodestring(UInt8['a', ' ', 'b']) == "a b"
-        @test FITSFiles.padstring("ab", 4) == UInt8['a', 'b', ' ', ' ']
+        @test FITSFiles.decode(String, UInt8['a', 'b', 0, 'x', 'y']) == "ab"
+        @test FITSFiles.decode(String, UInt8[0, 'x', 'y']) == ""
+        @test FITSFiles.decode(String, UInt8['a', 'b', ' ', ' ']) == "ab"
+        @test FITSFiles.decode(String, UInt8['a', ' ', 'b']) == "a b"
+        @test FITSFiles.encode(String, "ab", 4) == UInt8['a', 'b', ' ', ' ']
     end
 
     ####    Test the variable-length arrays (Sect. 7.3.5)    ####
@@ -1724,18 +1727,16 @@
     @testset "bit arrays" begin
         #  the bits are in order from the most significant bit of the first byte, and the bits after the end are zeros
         bits = BitVector([1, 0, 1, 1, 0, 0, 0, 0, 0, 1])
-        io = IOBuffer(); write(io, BitVector, bits)
-        @test take!(io) == UInt8[0b10110000, 0b01000000]
-        @test read(IOBuffer(UInt8[0b10110000, 0b01000000]), BitVector, 10) == bits
-        @test read(IOBuffer(UInt8[0b10110000, 0b01111111]), BitVector, 10) == bits
-        @test read(IOBuffer(UInt8[0xff]), BitVector, 3) == BitVector([1, 1, 1])
-        @test read(IOBuffer(UInt8[]), BitVector, 0) == BitVector()
-        io = IOBuffer(); write(io, BitVector, BitVector()); @test isempty(take!(io))
+        @test FITSFiles.encode(BitVector, bits) == UInt8[0b10110000, 0b01000000]
+        @test FITSFiles.decode(BitVector, UInt8[0b10110000, 0b01000000], 10) == bits
+        @test FITSFiles.decode(BitVector, UInt8[0b10110000, 0b01111111], 10) == bits
+        @test FITSFiles.decode(BitVector, UInt8[0xff], 3) == BitVector([1, 1, 1])
+        @test FITSFiles.decode(BitVector, UInt8[], 0) == BitVector()
+        @test isempty(FITSFiles.encode(BitVector, BitVector()))
         for n in (1, 7, 8, 9, 16, 17, 100)
             value = BitVector(rand(Bool, n))
-            io = IOBuffer(); write(io, BitVector, value)
-            bytes = take!(io)
-            @test length(bytes) == cld(n, 8) && read(IOBuffer(bytes), BitVector, n) == value
+            bytes = FITSFiles.encode(BitVector, value)
+            @test length(bytes) == cld(n, 8) && FITSFiles.decode(BitVector, bytes, n) == value
             @test all(j -> (bytes[(j-1) >> 3 + 1] >> (7 - (j-1) % 8)) & 1 == value[j], 1:n)
         end
 
@@ -1887,8 +1888,8 @@
             @test @test_logs((:warn, r"not ASCII text characters"), fits(IOBuffer(take!(io)))[2].data.s) == data
         end
         @test FITSFiles.checkascii("abc ~") == "abc ~" && FITSFiles.checkascii("é"; check = false) == "é"
-        @test_throws ArgumentError FITSFiles.padstring("é", 4)
-        @test FITSFiles.padstring("é", 4; check = false) == [0xc3, 0xa9, 0x20, 0x20]
+        @test_throws ArgumentError FITSFiles.encode(String, "é", 4)
+        @test FITSFiles.encode(String, "é", 4; check = false) == [0xc3, 0xa9, 0x20, 0x20]
     end
 
     ####    Test the undefined complex values (Sect. 7.3.3.1)    ####

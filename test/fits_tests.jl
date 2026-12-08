@@ -269,7 +269,7 @@
         for extra in (zeros(UInt8, 2880), fill(UInt8('x'), 2880), zeros(UInt8, 3 * 2880), fill(UInt8(' '), 100),
             [codeunits(rpad("JUNK = 3", 2880)); zeros(UInt8, 12)])
             file = @test_logs (:warn, "The $(length(extra)) bytes after HDU 2 of the file are special records (Sect. 3.5 of " *
-                "the standard), because they do not begin with XTENSION. They are not read.") fits(IOBuffer([bytes; extra]))
+                "the standard), because they do not begin with XTENSION. They are not read, and are not written.") fits(IOBuffer([bytes; extra]))
             @test length(file) == 2 && file[1] isa HDU{Primary} && file[2] isa HDU{Image}
             @test file[2].data == Float32[1.5 2.5; -1 7]
         end
