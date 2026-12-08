@@ -289,8 +289,8 @@
         cards["EXTVER"] = 3
         FITSFiles.setvalue!(cards, "TNULL1", -98)
         @test cards["EXTVER"] == 3 && cards["TNULL1"] == -98
-        @test_throws ArgumentError r"The value \"text\" of EXTVER needs a card of the type Card{Value{String}}, but the list of cards is a Vector{Card{Value{Int64}}}.* Make the list of cards with Card\[\.\.\.\]" cards["EXTVER"] = "text"
-        @test_throws ArgumentError r"The value 7.5 of TNULL1 needs a card of the type Card{Value{Float64}}" FITSFiles.setvalue!(cards, "TNULL1", 7.5)
+        @testthrows ArgumentError r"The value \"text\" of EXTVER needs a card of the type Card{Value{String}}, but the list of cards is a Vector{Card{Value{Int64}}}.* Make the list of cards with Card\[\.\.\.\]" cards["EXTVER"] = "text"
+        @testthrows ArgumentError r"The value 7.5 of TNULL1 needs a card of the type Card{Value{Float64}}" FITSFiles.setvalue!(cards, "TNULL1", 7.5)
         @test [card.key for card in cards] == ["TNULL1", "EXTVER"] && cards["EXTVER"] == 3 && cards["TNULL1"] == -98
         #  a list of cards of several types has cards of any type
         mixed = Card[Card("TNULL1", -99), Card("EXTVER", 2)]
@@ -713,7 +713,7 @@
             :warn, r"^TFORM001 is the keyword TFORM with the index 001") (:warn, r"^DATE007 is the keyword DATE with the index 007,") FITSFiles.verifyindexes(zeros)
         image = @test_logs (:warn, r"NAXIS01 is the keyword NAXIS") match_mode = :any HDU(Image, Int16[1 2; 3 4], Card{<:Any}[Card("NAXIS01", 3), Card("OBJECT", "x")])
         @test image.cards["NAXIS01"] == 3 && image.cards["NAXIS"] == 2
-        @test_throws ArgumentError r"NAXIS01 is the keyword NAXIS with the index 01.* Use check = false to write it as it is\.$" write(IOBuffer(), [HDU(Int16[1 2], missing), image])
+        @testthrows ArgumentError r"NAXIS01 is the keyword NAXIS with the index 01.* Use check = false to write it as it is\.$" write(IOBuffer(), [HDU(Int16[1 2], missing), image])
     end
 
     ####    Test the verification that each type of HDU has of its own    ####
@@ -824,7 +824,7 @@
         cards = getfield(hdu, :cards)
         swapped = [cards[1], cards[3], cards[2], cards[4:end]...]
         bad = HDU{Primary}(Card{<:Any}[swapped...], getfield(hdu, :data))
-        @test_throws ArgumentError r"Keyword 2 of the header is NAXIS, but the Standard requires BITPIX .*Use check = false to write it as it is\.$" write(IOBuffer(), bad)
+        @testthrows ArgumentError r"Keyword 2 of the header is NAXIS, but the Standard requires BITPIX .*Use check = false to write it as it is\.$" write(IOBuffer(), bad)
         io = IOBuffer()
         @test_logs (:warn, r"Keyword 2 of the header is NAXIS") write(io, bad; check = false)
         @test length(take!(io)) == 2880 * 2

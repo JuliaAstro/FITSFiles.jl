@@ -8,6 +8,21 @@ showfields(card) = (card.key, card.value, card.comment, repr(card))
 
 io = IOBuffer()
 
+#  The test that an expression throws an exception of a type whose message has a pattern, which is `@test_throws type pattern expression`
+#  from Julia 1.13, but the tests are run from Julia 1.10
+macro testthrows(type, pattern, expression)
+    check = :(exception isa $(esc(type)) && occursin($(esc(pattern)), sprint(showerror, exception)))
+    quote
+        exception = try
+            $(esc(expression))
+            nothing
+        catch caught
+            caught
+        end
+        $(Expr(:macrocall, Symbol("@test"), __source__, check))
+    end
+end
+
 include("card_tests.jl")
 include("header_tests.jl")
 include("units_tests.jl")

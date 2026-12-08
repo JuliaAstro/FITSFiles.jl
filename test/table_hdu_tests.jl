@@ -168,7 +168,7 @@
                 form, text)
         end
         #  the row is the row of the value
-        @test_throws ArgumentError r"in row 2 is not an integer" reread(tablebytes(fieldcards(["I4"], [1]), ["   1", "  x1"]))
+        @testthrows ArgumentError r"in row 2 is not an integer" reread(tablebytes(fieldcards(["I4"], [1]), ["   1", "  x1"]))
         #  an integer that an Int64 does not hold is a BigInt, which the integers of the field are if one is, and a real number that a Float64 cannot
         #  hold is an error that says so, and not a Julia error
         @test value("I25", "12345678901234567890123  ") == big"12345678901234567890123" && value("I25", "12345678901234567890123  ") isa BigInt
@@ -180,7 +180,7 @@
         @test data isa Vector{Union{BigInt, Missing}} && isequal(data, [missing, big"12345678901234567890123"])
         @test reread(tablebytes(fieldcards(["I25"], [1]), [lpad("12", 25), lpad("12", 25)])).data.column1 isa Vector{Int64}
         @test reread(tablebytes(fieldcards(["I25"], [1]), [lpad("12345678901234567890123", 25)]); record = true).data[1].column1 isa BigInt
-        @test_throws ArgumentError r"is not in the range of a Float64" value("E10.1", "1.5E+400  ")
+        @testthrows ArgumentError r"is not in the range of a Float64" value("E10.1", "1.5E+400  ")
         #  a row has the same value in a record and in a column
         bytes = tablebytes(fieldcards(["I4", "F6.2"], [1, 5]), ["   1  1234", "  -2 -0123"])
         @test reread(bytes; record = true).data == [(column1 = 1, column2 = 12.34), (column1 = -2, column2 = -1.23)]
@@ -213,7 +213,7 @@
         @test rowsof(hdu)[1:8] == "   1-9  "
         @test_throws ArgumentError("A missing value cannot be written to field a, which has no TNULLn keyword (Sect. 7.2.2).") rowsof(
             HDU(Table, (a = [1, missing],), Card{<:Any}[Card("TFORM1", "I4")]))
-        @test_throws ArgumentError r"TNULL1, \"NOT DEFINED\", is longer than the 4 characters of its field" rowsof(
+        @testthrows ArgumentError r"TNULL1, \"NOT DEFINED\", is longer than the 4 characters of its field" rowsof(
             HDU(Table, (a = [1, missing],), Card{<:Any}[Card("TFORM1", "I4"), Card("TNULL1", "NOT DEFINED")]))
         #  an undefined value is read again as an undefined value
         @test isequal(roundtrip(hdu).data.a, [1, missing])
@@ -272,18 +272,18 @@
         data = (a = FITSFiles.ScaledArray([13.0, 15.0], 2.0, 10.0),)
         cards = copy(getfield(HDU(Table, data, Card{<:Any}[Card("TFORM1", "F5.1")]), :cards))
         cards["TSCAL1"] = 3.0
-        @test_throws ArgumentError r"The scale and the zero of the data of field a, 2.0 and 10.0, are not the TSCAL and the TZERO of the header, 3.0 and 10.0" rowsof(
+        @testthrows ArgumentError r"The scale and the zero of the data of field a, 2.0 and 10.0, are not the TSCAL and the TZERO of the header, 3.0 and 10.0" rowsof(
             HDU{Table}(cards, data))
         #  the values of an integer field that are physical values are inverted and rounded, and are checked
         hdu = HDU(Table, (a = [11.2],), Card{<:Any}[Card("TFORM1", "I4"), Card("TSCAL1", 2.5), Card("TZERO1", 10.0)])
-        @test_throws ArgumentError r"The value 11.2 cannot be stored as Int64 data with TSCAL 2.5 and TZERO 10.0" rowsof(hdu)
+        @testthrows ArgumentError r"The value 11.2 cannot be stored as Int64 data with TSCAL 2.5 and TZERO 10.0" rowsof(hdu)
         @test rowsof(hdu; check = false)[1:4] == "   0"
         hdu = HDU(Table, (a = [12.5],), Card{<:Any}[Card("TFORM1", "I4"), Card("TSCAL1", 2.5), Card("TZERO1", 10.0)])
         @test rowsof(hdu)[1:4] == "   1"
         #  the values of an integer field that are integers are the stored values, and an integer field does not have other numbers
         hdu = HDU(Table, (a = [12],), Card{<:Any}[Card("TFORM1", "I4"), Card("TSCAL1", 2.5), Card("TZERO1", 10.0)])
         @test rowsof(hdu)[1:4] == "  12"
-        @test_throws ArgumentError r"not an integer" rowsof(HDU(Table, (a = [1.5],), Card{<:Any}[Card("TFORM1", "I4")]))
+        @testthrows ArgumentError r"not an integer" rowsof(HDU(Table, (a = [1.5],), Card{<:Any}[Card("TFORM1", "I4")]))
     end
 
     ####    Test the exact integers of the scaled integer fields (Sect. 7.2.2)    ####
@@ -340,7 +340,7 @@
         hdu = HDU(Table, (a = FITSFiles.ScaledArray([101.0, 102.0], 1, 100),), Card{<:Any}[Card("TFORM1", "I4")])
         @test rowsof(hdu)[1:8] == "   1   2"
         hdu = HDU(Table, (a = FITSFiles.ScaledArray([101.5], 1, 100),), Card{<:Any}[Card("TFORM1", "I4")])
-        @test_throws ArgumentError r"The value 101.5 of field a is not an integer, but the field has the format I4" rowsof(hdu)
+        @testthrows ArgumentError r"The value 101.5 of field a is not an integer, but the field has the format I4" rowsof(hdu)
         hdu = HDU(Table, (a = FITSFiles.ScaledArray(UInt64[18446744073709551615], 1, parse(Int128, zero2)),), Card{<:Any}[Card("TFORM1", "I20")])
         @test strip(rowsof(hdu)[1:20]) == "9223372036854775807"
         #  a stored value that an Int64 does not hold is written, and is read as a BigInt, whose physical values are BigInt
@@ -391,10 +391,10 @@
         @test forms((a = Float32[1.5], b = Int8[-100], c = [""])) == ["E16.8", "I4", "A1"]
         @test forms((d = Int64[], e = Float64[], f = String[])) == ["I1", "D25.16", "A1"]
         #  the values that are not strings, integers, or floating-point numbers are errors that say what the fields have
-        @test_throws ArgumentError r"The values of field 1 have the type Bool, but the values of a field of an ASCII table are strings \(A\)" HDU(
+        @testthrows ArgumentError r"The values of field 1 have the type Bool, but the values of a field of an ASCII table are strings \(A\)" HDU(
             Table, (a = [true],))
-        @test_throws ArgumentError r"type Symbol" HDU(Table, (a = [:x],))
-        @test_throws ArgumentError r"at most 999" HDU(Table, [collect(1:1000)])
+        @testthrows ArgumentError r"type Symbol" HDU(Table, (a = [:x],))
+        @testthrows ArgumentError r"at most 999" HDU(Table, [collect(1:1000)])
         #  the keywords formats and columns are the formats and the first columns of the fields, for columns, records, and tuples of columns, and
         #  they override the cards
         for data in (columns, [(a = 1, b = 2.5, c = "xy"), (a = 22, b = -3.25, c = "z")], ([1, 22], [2.5, -3.25], ["xy", "z"]))
@@ -417,10 +417,10 @@
         #  the keywords have a value for each field, and the formats are the formats of Table 15
         @test_throws ArgumentError("The keyword formats has 1 values, but the data have 3 fields.") HDU(Table, columns; formats = ["I4"])
         @test_throws ArgumentError("The keyword columns has 2 values, but the data have 3 fields.") HDU(Table, columns; columns = [1, 5])
-        @test_throws ArgumentError r"columns\[1\] must be an integer of at least 1, the first column of a row, but its value is 0" HDU(
+        @testthrows ArgumentError r"columns\[1\] must be an integer of at least 1, the first column of a row, but its value is 0" HDU(
             Table, columns; columns = [0, 5, 9])
-        @test_throws ArgumentError r"columns\[2\] must be an integer of at least 1.*value is 2.5" HDU(Table, columns; columns = Any[1, 2.5, 9])
-        @test_throws ArgumentError r"formats\[2\] must be a format of Table 15, Aw, Iw, Fw.d, Ew.d, or Dw.d" HDU(
+        @testthrows ArgumentError r"columns\[2\] must be an integer of at least 1.*value is 2.5" HDU(Table, columns; columns = Any[1, 2.5, 9])
+        @testthrows ArgumentError r"formats\[2\] must be a format of Table 15, Aw, Iw, Fw.d, Ew.d, or Dw.d" HDU(
             Table, columns; formats = ["I4", "G8.3", "A3"])
         @test_throws ArgumentError("formats[2] must be a character string, but its value is 5.") HDU(Table, columns; formats = ["I4", 5, "A3"])
         #  the records and the columns are matched to the fields by name, in any order, so that the fields have their values whichever way the
@@ -433,10 +433,10 @@
         hdu = HDU(Table, (a = [1, 2], b = ["x", "yy"]))
         @test rowsof(HDU{Table}(getfield(hdu, :cards), (b = ["x", "yy"], a = [1, 2]))) == rowsof(hdu)
         @test rowsof(HDU{Table}(getfield(hdu, :cards), [(b = "x", a = 1), (a = 2, b = "yy")])) == rowsof(hdu)
-        @test_throws ArgumentError r"Record 2 of the data does not have the names of the first record, a, b" HDU(Table, [(a = 1, b = 2), (a = 3, c = 4)])
-        @test_throws ArgumentError r"Record 2 of the data has no value named b, the name of field 2, but it has a, c" rowsof(HDU{Table}(
+        @testthrows ArgumentError r"Record 2 of the data does not have the names of the first record, a, b" HDU(Table, [(a = 1, b = 2), (a = 3, c = 4)])
+        @testthrows ArgumentError r"Record 2 of the data has no value named b, the name of field 2, but it has a, c" rowsof(HDU{Table}(
             getfield(hdu, :cards), [(a = 1, b = "x"), (a = 3, c = "y")]))
-        @test_throws ArgumentError r"The data have no column named b, the name of field 2, but they have a, c" rowsof(HDU{Table}(
+        @testthrows ArgumentError r"The data have no column named b, the name of field 2, but they have a, c" rowsof(HDU{Table}(
             getfield(hdu, :cards), (a = [1, 2], c = ["x", "yy"])))
         #  a tuple of columns, and records that are tuples, are at the place of the field
         @test rowsof(HDU(Table, ([1, 2], ["x", "yy"])))[1:8] == "1 x 2 yy"
@@ -444,9 +444,9 @@
         #  a column is a vector, which a matrix and a number are not, since the table has a value of the column for each row
         @test_throws ArgumentError("Column 1 of the data, a, is not a vector, but a column of an ASCII table has a value for each row (Sect. 7.2.3).") HDU(
             Table, (a = [1 2; 3 4],))
-        @test_throws ArgumentError r"Column 2 of the data is not a vector" HDU(Table, ([1, 2], 3))
+        @testthrows ArgumentError r"Column 2 of the data is not a vector" HDU(Table, ([1, 2], 3))
         hdu = HDU(Table, (a = [1, 2],))
-        @test_throws ArgumentError r"Column 1 of the data, a, is not a vector" rowsof(HDU{Table}(getfield(hdu, :cards), (a = [1 2; 3 4],)))
+        @testthrows ArgumentError r"Column 1 of the data, a, is not a vector" rowsof(HDU{Table}(getfield(hdu, :cards), (a = [1 2; 3 4],)))
         #  the cards TFIELDS and TTYPEn that are not the number and the names of the fields of the data are set to what the data have, with a
         #  warning, since the data are matched to the fields by name
         for count in (1, 5)
@@ -468,16 +468,16 @@
             Card("TBCOL1", 1), Card("TTYPE1", "x")])
         #  a column that has missing values has the TNULLn of the cards, which is in the header with the other cards of the fields
         hdu = HDU(Table, (a = [1, missing],), Card{<:Any}[Card("TNULL1", "-9"), Card("TUNIT1", "m")])
-        @test_throws ArgumentError r"TNULL1, \"-9\", is longer than the 1 characters of its field" rowsof(hdu)
+        @testthrows ArgumentError r"TNULL1, \"-9\", is longer than the 1 characters of its field" rowsof(hdu)
         hdu = HDU(Table, (a = [1, missing],), Card{<:Any}[Card("TFORM1", "I3"), Card("TNULL1", "-9"), Card("TUNIT1", "m")])
         @test rowsof(hdu)[1:6] == "  1-9 " && getfield(hdu, :cards)["TUNIT1"] == "m"
         #  the data and the cards must have the same number of fields and of rows
         hdu = HDU(Table, columns)
-        @test_throws ArgumentError r"The data have 2 columns, but the table has TFIELDS = 3 fields" rowsof(HDU{Table}(
+        @testthrows ArgumentError r"The data have 2 columns, but the table has TFIELDS = 3 fields" rowsof(HDU{Table}(
             getfield(hdu, :cards), (a = [1, 22], b = [2.5, -3.25])))
-        @test_throws ArgumentError r"Column 2 of the data has 1 rows, but the table has NAXIS2 = 2" rowsof(HDU{Table}(
+        @testthrows ArgumentError r"Column 2 of the data has 1 rows, but the table has NAXIS2 = 2" rowsof(HDU{Table}(
             getfield(hdu, :cards), (a = [1, 22], b = [2.5], c = ["xy", "z"])))
-        @test_throws ArgumentError r"Record 2 of the data has 1 values, but the table has TFIELDS = 3 fields" rowsof(HDU{Table}(
+        @testthrows ArgumentError r"Record 2 of the data has 1 values, but the table has TFIELDS = 3 fields" rowsof(HDU{Table}(
             getfield(hdu, :cards), [(a = 1, b = 2.5, c = "x"), (a = 2,)]))
         #  a tuple of columns is named by TTYPEn or the number of the column
         hdu = HDU(Table, ([1, 2], ["x", "y"]), Card{<:Any}[Card("TTYPE2", "name")])
@@ -488,9 +488,9 @@
         hdu = HDU(Table, rows, Card{<:Any}[Card("TFIELDS", 2), Card("TFORM1", "I4"), Card("TBCOL1", 1), Card("TFORM2", "F5.1"), Card("TBCOL2", 5)])
         @test hdu.data == rows && rowsof(hdu)[1:18] == join(rows)
         @test roundtrip(hdu).data == (column1 = [1, 2], column2 = [1.5, 2.5])
-        @test_throws ArgumentError r"Row 1 of the data has 11 characters, but a row has NAXIS1 = 9" rowsof(HDU{Table}(getfield(hdu, :cards),
+        @testthrows ArgumentError r"Row 1 of the data has 11 characters, but a row has NAXIS1 = 9" rowsof(HDU{Table}(getfield(hdu, :cards),
             ["   1  1.5  ", "   2  2.5"]))
-        @test_throws ArgumentError r"TFORM1 is missing, but TFIELDS is 1" HDU(Table, rows, Card{<:Any}[Card("TFIELDS", 1)])
+        @testthrows ArgumentError r"TFORM1 is missing, but TFIELDS is 1" HDU(Table, rows, Card{<:Any}[Card("TFIELDS", 1)])
     end
 
     ####    Test the tables that have no data    ####
@@ -567,7 +567,7 @@
             ("E8.3", -Inf, "cannot be written in the format E8.3"), ("I4", 1.5, "is not an integer, but the field has the format I4"),
             ("I4", NaN, "is not an integer"), ("I4", "x", "is not a number"), ("F4.1", true, "is not a number"),
             ("A4", 1, "is not a string"), ("A3", "é", "not ASCII text characters, from 32 to 126"), ("A3", "a\tb", "not ASCII text characters")]
-            @test_throws ArgumentError Regex(message) row(form, value)
+            @testthrows ArgumentError Regex(message) row(form, value)
         end
         #  the integers that an Int64 does not hold are BigInt, which are written and read, with the integers of the other types
         for values in ([big(10)^30, 5], UInt64[18446744073709551615, 1], BigInt[-5, 7], Int128[2^100, -1])
@@ -578,7 +578,7 @@
         @test roundtrip(HDU(Table, (a = UInt64[18446744073709551615, 1],))).data.a isa Vector{BigInt}
         @test roundtrip(HDU(Table, (a = [1, 2],))).data.a isa Vector{Int64}
         @test row("I31", big(10)^30)[1:31] == lpad(string(big(10)^30), 31)
-        @test_throws ArgumentError r"has 31 characters, but the format I30 has 30" row("I30", big(10)^30)
+        @testthrows ArgumentError r"has 31 characters, but the format I30 has 30" row("I30", big(10)^30)
         #  fields that overlap are written at their columns, and the characters between the fields are spaces
         hdu = HDU(Table, (a = [1], b = [2]), Card{<:Any}[Card("TFORM1", "I4"), Card("TBCOL1", 1), Card("TFORM2", "I4"), Card("TBCOL2", 3)])
         @test rowsof(hdu)[1:6] == "     2"
@@ -593,7 +593,7 @@
         #  a format that is not one of Table 15 is an error, since the field cannot be read, which names TFORMn
         for form in ["i4", "Z4", "I", "A", "F6", "E8", "D8", "A4.2", "I4.1", "F4.1x", " I4", "I0", "A0", "F4.0.1", "E8.1.2", "I4.", "L1", "B8",
             "X1", "G8.3", "I-4", "F6.-2", "4I", "F.2", "AI4", "", "I99999999999999999999"]
-            @test_throws ArgumentError r"TFORM1 must be a format of Table 15, Aw, Iw, Fw.d, Ew.d, or Dw.d, in upper case, with a width of at least 1 \(Sect. 7.2.1\)" reread(
+            @testthrows ArgumentError r"TFORM1 must be a format of Table 15, Aw, Iw, Fw.d, Ew.d, or Dw.d, in upper case, with a width of at least 1 \(Sect. 7.2.1\)" reread(
                 tablebytes(header(form), ["   1"]))
         end
         @test_throws ArgumentError("TFORM1 must be a character string, but its value is 5.") reread(tablebytes(
@@ -605,9 +605,9 @@
         end
         #  the field is within the NAXIS1 characters of a row, which the TBCOLn of the first column does not leave, and a field is not read from the
         #  next row
-        @test_throws ArgumentError r"Field 2, whose TFORM2 is \"I4\" and TBCOL2 is 9, ends in column 12, but a row has NAXIS1 = 8 characters \(Sects. 7.2.1 and 7.2.4\)" reread(
+        @testthrows ArgumentError r"Field 2, whose TFORM2 is \"I4\" and TBCOL2 is 9, ends in column 12, but a row has NAXIS1 = 8 characters \(Sects. 7.2.1 and 7.2.4\)" reread(
             tablebytes(fieldcards(["I4", "I4"], [1, 9]), ["   1   2", "   3   4"]))
-        @test_throws ArgumentError r"Field 1, whose TFORM1 is \"I4\" and TBCOL1 is 6, ends in column 9, but a row has NAXIS1 = 8 characters" reread(
+        @testthrows ArgumentError r"Field 1, whose TFORM1 is \"I4\" and TBCOL1 is 6, ends in column 9, but a row has NAXIS1 = 8 characters" reread(
             tablebytes(fieldcards(["I4"], [6]), ["   1   2", "   3   4"]; rowlen = 8))
         @test reread(tablebytes(fieldcards(["I4", "I4"], [1, 5]), ["   1   2", "   3   4"])).data == (column1 = [1, 3], column2 = [2, 4])
         @test reread(tablebytes(fieldcards(["I4"], [1]), ["   1    ", "   3    "])).data == (column1 = [1, 3],)
@@ -617,8 +617,8 @@
         @test reread(tablebytes(fields, rows)).data.column1 == [1, 2]
         @test_throws ArgumentError("TFORM2 is missing, but TFIELDS is 2.") reread(tablebytes(fields[1:3], rows))
         @test_throws ArgumentError("TBCOL2 is missing, but TFIELDS is 2.") reread(tablebytes(fields[1:4], rows))
-        @test_throws ArgumentError r"TBCOL1 must be at least 1" reread(tablebytes([fields[1:2]; kw("TBCOL1", 0); fields[4:5]], rows))
-        @test_throws ArgumentError r"TFIELDS must be an integer" reread(tablebytes([[kw("TFIELDS", "2.0")]; fields[2:5]], rows))
+        @testthrows ArgumentError r"TBCOL1 must be at least 1" reread(tablebytes([fields[1:2]; kw("TBCOL1", 0); fields[4:5]], rows))
+        @testthrows ArgumentError r"TFIELDS must be an integer" reread(tablebytes([[kw("TFIELDS", "2.0")]; fields[2:5]], rows))
         #  fields that overlap are a warning, and are read as they are
         @test_logs (:warn, r"Fields 1 and 2 overlap, but the fields of a row should not overlap \(Sect. 7.2.4\)") @test reread(tablebytes(
             fieldcards(["I4", "I4"], [1, 3]), ["   1  "])).data == (column1 = [1], column2 = [1])
@@ -765,7 +765,7 @@
         @test_throws ArgumentError("The table is too large: NAXIS1 × NAXIS2, 4611686018427387904 × 4 bytes, is more than $(typemax(Int)) bytes.") HDU(
             Table, missing, Card{<:Any}[Card("NAXIS", 2), Card("NAXIS1", 2^62), Card("NAXIS2", 4), Card("TFIELDS", 0)])
         #  a table that is as large as that is read until the file is short
-        @test_throws ArgumentError r"The data of the HDU is 9000000000000000000 bytes, as its header says, but the file has only 0 of them" reread(
+        @testthrows ArgumentError r"The data of the HDU is 9000000000000000000 bytes, as its header says, but the file has only 0 of them" reread(
             tablebytes([kw("TFIELDS", 0)], String[]; rowlen = 3*10^9, nrows = 3*10^9))
         #  the keywords of the primary header and of the physical blocks are not in an extension
         @test_logs (:warn, r"SIMPLE must not appear in an extension header \(Sect. 4.4.1.1\)") reread(tablebytes([fields; kw("SIMPLE", "T")], ["   1"]))
@@ -790,14 +790,14 @@
         @test_logs @test names([sk("TTYPE1", ""), sk("TTYPE3", "z")]) == (:column1, :column2, :z)
         #  the name of a field of the data has a character and no space at its end, since the data are matched to the fields by name
         for name in ("", " ", "a ", "ab  ")
-            @test_throws ArgumentError Regex("The name of field 1 of the data, $(repr(name)), is empty or has a space at its end") HDU(
+            @testthrows ArgumentError Regex("The name of field 1 of the data, $(repr(name)), is empty or has a space at its end") HDU(
                 Table, NamedTuple{(Symbol(name),)}(([1],)))
         end
-        @test_throws ArgumentError r"The name of field 2 of the data, \"\", is empty" HDU(Table, [(a = 1, var"" = 2)])
+        @testthrows ArgumentError r"The name of field 2 of the data, \"\", is empty" HDU(Table, [(a = 1, var"" = 2)])
         @test HDU(Table, NamedTuple{(Symbol(" a"),)}(([1],))) isa HDU
         #  a name has at most 68 characters, which is the most that a string of a card has, and has the characters that are recommended for a name
         @test HDU(Table, NamedTuple{(Symbol(repeat("x", 68)),)}(([1],))) isa HDU
-        @test_throws ArgumentError r"The name of field 1, \"xxxxxxxxxxxxxxxxxxxx\"\.\.\., has 69 characters, but the value of a TTYPEn keyword has at most 68 \(Sect. 4.2.1.1\)" HDU(
+        @testthrows ArgumentError r"The name of field 1, \"xxxxxxxxxxxxxxxxxxxx\"\.\.\., has 69 characters, but the value of a TTYPEn keyword has at most 68 \(Sect. 4.2.1.1\)" HDU(
             Table, NamedTuple{(Symbol(repeat("x", 69)),)}(([1],)))
         for name in ["a b", "a-b", "a+b", " ab", "a*b", "a.b"]
             @test_logs (:warn, Regex("TTYPE1, $(replace(repr(name), r"([.+*])" => s"\\\1")), has characters other than letters, digits, and the underscore, which a name should have")) names(
@@ -808,7 +808,7 @@
         #  the characters are read as they are and are not written
         bytes = tablebytes(fieldcards(["A4"], [1]), ["ab\tc", "efgh"])
         @test_logs (:warn, r"The characters of field column1 are not all ASCII text characters, from 32 to 126 \(Sect. 7.2.5\)") @test reread(bytes).data.column1 == ["ab\tc", "efgh"]
-        @test_throws ArgumentError r"The string \"ab\\tc\" of field column1 has characters that are not ASCII text characters" written(bytes)
+        @testthrows ArgumentError r"The string \"ab\\tc\" of field column1 has characters that are not ASCII text characters" written(bytes)
         @test_logs reread(tablebytes(fieldcards(["A4"], [1]), ["abcd", "e g "]))
         #  unless the check is turned off, where the bytes of the characters are written, so the data that are read are written with the bytes that they were
         #  read with, and the width of a field, and of a row, is its bytes
@@ -822,10 +822,10 @@
         end
         #  (the string of the bytes has a space more than the three blocks, since `rpad` gives a tab no width)
         @test_logs (:warn, r"The characters of field column1 are not all ASCII text characters") @test lenient(bytes) == first(bytes, 3 * 2880)
-        @test_throws ArgumentError r"Use check = false to write the bytes of the string" written(bytes)
+        @testthrows ArgumentError r"Use check = false to write the bytes of the string" written(bytes)
         hdu = HDU(Table, (a = ["é", "abc"], n = [1, 2]))
         @test getfield(hdu, :cards)["TFORM1"] == "A3" && getfield(hdu, :cards)["NAXIS1"] == 5
-        @test_throws ArgumentError r"The string \"é\" of field a has characters that are not ASCII text characters" write(IOBuffer(), hdu)
+        @testthrows ArgumentError r"The string \"é\" of field a has characters that are not ASCII text characters" write(IOBuffer(), hdu)
         io = IOBuffer()
         write(io, [HDU(Primary), hdu]; check = false)
         out = take!(io)
@@ -836,7 +836,7 @@
         io = IOBuffer()
         write(io, rows; check = false)
         @test length(take!(io)) == 2880 + 2880
-        @test_throws ArgumentError r"has 3 characters, but the format A2 has 2" write(IOBuffer(), HDU(Table, (a = ["é1"],), Card{<:Any}[Card("TFORM1", "A2")]); check = false)
+        @testthrows ArgumentError r"has 3 characters, but the format A2 has 2" write(IOBuffer(), HDU(Table, (a = ["é1"],), Card{<:Any}[Card("TFORM1", "A2")]); check = false)
         #  the characters of a row that are not in a field are not read, and are written as spaces, which a warning says if they are not spaces
         bytes = tablebytes(fieldcards(["I4"], [1]), ["   1xyz", "   2   "])
         @test_logs (:warn, r"The character 'x' of row 1, column 5, is not in a field and is not a space, but the characters of a row that are not in a field are not read, and are written as spaces \(Sect. 7.2.4\)") @test reread(

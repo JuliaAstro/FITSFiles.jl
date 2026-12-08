@@ -722,8 +722,9 @@
         @test_throws ArgumentError("NaN cannot be written as integer data that does not have a BLANK keyword.") written(hdu)
 
         #  an array that has no axes has a value that the HDU would lose, and an array has at most 999 axes
-        @test_throws ArgumentError r"The data are an array that has no axes, which has a value" HDU(Primary, fill(Int16(3)))
-        @test_throws ArgumentError("The data have 1000 axes, but an array of an HDU has from 0 to 999 axes (Sects. 3.3.2 and 4.4.1.1).") HDU(Primary, zeros(Int16, ones(Int, 1000)...))
+        @testthrows ArgumentError r"The data are an array that has no axes, which has a value" HDU(Primary, fill(Int16(3)))
+        #  a view that is reshaped, since an Array of 1000 axes cannot be made by Julia 1.10
+        @test_throws ArgumentError("The data have 1000 axes, but an array of an HDU has from 0 to 999 axes (Sects. 3.3.2 and 4.4.1.1).") HDU(Primary, reshape(view(Int16[0], 1:1), ntuple(_ -> 1, 1000)))
 
         #  a value that is not undefined is not the stored value of BLANK, which is read as missing, so the value would be lost (Sect. 4.4.2.5)
         hdu = HDU(Primary, Union{Int16, Missing}[1, missing, 5], Card{<:Any}[Card("BLANK", 5)])

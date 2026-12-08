@@ -133,7 +133,7 @@
 
     #  the keywords are strings
     cards = Card{<:Any}[Card("CHECKSUM", 12), Card("DATASUM", true)]
-    @test_logs (:warn, r"CHECKSUM must be a character string") (:warn, r"DATASUM must be a character string") HDU(
+    @test_logs (:warn, r"CHECKSUM must be a character string") (:warn, r"DATASUM must be a character string") match_mode = :any HDU(
         Primary, missing, cards)
 
     ####    A file of HDUs

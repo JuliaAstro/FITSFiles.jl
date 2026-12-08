@@ -145,14 +145,14 @@
         @test mapdata(hdu) == data
         sleep(0.05)
         touch(path)
-        @test_throws ArgumentError r"has been modified since the HDU was read" mapdata(hdu)
+        @testthrows ArgumentError r"has been modified since the HDU was read" mapdata(hdu)
         rm(path)
-        @test_throws ArgumentError r"does not exist" mapdata(hdu)
+        @testthrows ArgumentError r"does not exist" mapdata(hdu)
         path = newfile("short.fits", [HDU(Primary, zeros(Int16, 1000))])
         open(path, "r+") do io
             truncate(io, 2880 + 500)
         end
-        @test_throws ArgumentError r"The data of the HDU are 2000 bytes, as its header says, but the file has only 500 of them" mapdata(fits(path)[1])
+        @testthrows ArgumentError r"The data of the HDU are 2000 bytes, as its header says, but the file has only 500 of them" mapdata(fits(path)[1])
         #  the array that is mapped is valid when the file that it is read from is closed and the other HDUs of the file are mapped
         path = newfile("many.fits", [HDU(Primary, data), HDU(Image, Float32[1 2; 3 4]), HDU(Image, Int32[5 6; 7 8])])
         hdus = fits(path)
@@ -209,7 +209,7 @@
         #  and the access is a symbol of the three, or an error, and the data of a stream that is not a file cannot be mapped
         @test_throws ArgumentError("The access of the data is :memory, :lazy, or :mapped, but it is :other.") fits(path; access = :other)
         @test_throws ArgumentError("The access of the data is :memory, :lazy, or :mapped, but it is \"lazy\".") fits(path; access = "lazy")
-        @test_throws ArgumentError r"The data of an HDU can only be mapped from a file, and not from IOBuffer" fits(IOBuffer(original); access = :mapped)
+        @testthrows ArgumentError r"The data of an HDU can only be mapped from a file, and not from IOBuffer" fits(IOBuffer(original); access = :mapped)
         @test fits(IOBuffer(original); access = :memory)[1].data == data && fits(IOBuffer(original); access = :lazy)[1].data == data
         @test open(io -> read(io, HDU; access = :mapped), path).data isa FITSFiles.MappedArray
 
@@ -224,21 +224,21 @@
         #  but not the type and the size of the data, which are those of the file, and not to the file that the data are mapped from
         cards = copy(getfield(mapped[1], :cards))
         cards["NAXIS1"] = 4
-        @test_throws ArgumentError r"The header of the HDU has a data format that is not that of the data of the file that were not read" bytesof(
+        @testthrows ArgumentError r"The header of the HDU has a data format that is not that of the data of the file that were not read" bytesof(
             [HDU{Primary}(cards, mapped[1].data)])
-        @test_throws ArgumentError r"The data of HDU 1 are not read, and are read from .*access\.fits, which opening it for writing empties" write(path, mapped)
-        @test_throws ArgumentError r"The data of HDU 2 are not read" write(path, [HDU(Primary), mapped[2]])
+        @testthrows ArgumentError r"The data of HDU 1 are not read, and are read from .*access\.fits, which opening it for writing empties" write(path, mapped)
+        @testthrows ArgumentError r"The data of HDU 2 are not read" write(path, [HDU(Primary), mapped[2]])
         @test read(path) == original
         #  the file that was modified after the HDU was read is an error when the data are written, but the array is the data that were mapped
         sleep(0.05)
         touch(path)
-        @test_throws ArgumentError r"has been modified since the HDU was read" bytesof(mapped)
-        @test_throws ArgumentError r"has been modified since the HDU was read" mapdata(lazy[1])
+        @testthrows ArgumentError r"has been modified since the HDU was read" bytesof(mapped)
+        @testthrows ArgumentError r"has been modified since the HDU was read" mapdata(lazy[1])
         #  the array is read-only, which is an error that says how to change the values
         array = mapdata(fits(newfile("readonly.fits", [HDU(Primary, data)]))[1])
-        @test_throws ArgumentError r"A mapped array of the data of an HDU is read-only" array[1] = 5
-        @test_throws ArgumentError r"is read-only" array[1, 2, 3] = Int16(0)
-        @test_throws ArgumentError r"is read-only" array[:, 1, 1] .= 0
+        @testthrows ArgumentError r"A mapped array of the data of an HDU is read-only" array[1] = 5
+        @testthrows ArgumentError r"is read-only" array[1, 2, 3] = Int16(0)
+        @testthrows ArgumentError r"is read-only" array[:, 1, 1] .= 0
         changed = collect(array)
         changed[1] = 99
         @test changed[1] == 99 && array[1] == 1
@@ -330,8 +330,8 @@
         @test_throws BoundsError mapped.data[1:4, 1, 1]
         @test_throws BoundsError mapped.UU[0]
         @test_throws BoundsError mapped.DATE[1, 3]
-        @test_throws ArgumentError r"A mapped field of the data of an HDU is read-only" mapped.UU[1] = 0
-        @test_throws ArgumentError r"The mapped parameters of the data of an HDU are read-only" mapped.DATE[1, 1] = 0
+        @testthrows ArgumentError r"A mapped field of the data of an HDU is read-only" mapped.UU[1] = 0
+        @testthrows ArgumentError r"The mapped parameters of the data of an HDU are read-only" mapped.DATE[1, 1] = 0
 
         #  the access :mapped maps the groups, and is written as the file is, but the records cannot be mapped, and are lazy
         path = newfile("access_groups.fits", [HDU(Random, plain, cards)])
@@ -340,7 +340,7 @@
         hdus = fits(path; access = :mapped)
         @test hdus[1].data isa NamedTuple && hdus[1].data.data isa FITSFiles.ScaledArray && hdus[1].data === hdus[1].data
         @test bytesof(hdus) == original && bytesof(hdus; checksum = true) == bytesof(fits(path; access = :memory); checksum = true)
-        @test_throws ArgumentError r"The data of HDU 1 are not read, and are read from .*access_groups\.fits" write(path, hdus)
+        @testthrows ArgumentError r"The data of HDU 1 are not read, and are read from .*access_groups\.fits" write(path, hdus)
         @test read(path) == original
         @test getfield(fits(path; access = :mapped, record = true)[1], :data) isa FITSFiles.LazyArray
         @test_throws ArgumentError("The data of random groups that are records cannot be mapped.") mapdata(fits(path; record = true)[1])
@@ -357,7 +357,7 @@
         #  the file that was modified after the HDU was read is an error
         sleep(0.05)
         touch(path)
-        @test_throws ArgumentError r"has been modified since the HDU was read" bytesof([mapped])
+        @testthrows ArgumentError r"has been modified since the HDU was read" bytesof([mapped])
     end
 
     ####    The binary tables, whose fields of numbers of a fixed number of elements are mapped    ####
@@ -392,7 +392,7 @@
         hdus = fits(path; access = :mapped)
         @test bytesof(hdus) == read(path) && bytesof(hdus; checksum = true) == bytesof(fits(path; access = :memory); checksum = true)
         @test FITSFiles.lazysource(hdus[2].data) isa FITSFiles.LazyArray
-        @test_throws ArgumentError r"The data of HDU 2 are not read, and are read from .*rawtable\.fits" write(path, hdus)
+        @testthrows ArgumentError r"The data of HDU 2 are not read, and are read from .*rawtable\.fits" write(path, hdus)
         @test read(path) == bytesof(hdus)
         #  the scale, the offsets of Table 19, and the undefined values
         cards = Card{<:Any}[Card("TZERO1", 32768), Card("TSCAL2", 0.5), Card("TZERO2", 1.0), Card("TNULL3", -1), Card("TSCAL4", 2.5), Card("TZERO4", 10.0),
@@ -419,7 +419,7 @@
         hdus = fits(path; access = :mapped)
         @test isnothing(FITSFiles.lazysource(hdus[2].data)) && FITSFiles.filesource(hdus[2].data) isa FITSFiles.LazyArray
         @test bytesof(hdus) == bytesof(fits(path; access = :memory))
-        @test_throws ArgumentError r"The data of HDU 2 are not read, and are read from .*mixed\.fits" write(path, hdus)
+        @testthrows ArgumentError r"The data of HDU 2 are not read, and are read from .*mixed\.fits" write(path, hdus)
         other = joinpath(dir, "mixed2.fits")
         write(other, hdus)
         @test bytesof(fits(other; access = :memory)) == bytesof(fits(path; access = :memory))
@@ -470,7 +470,7 @@
         @test_throws BoundsError mapped.a[1, 4]
         @test_throws BoundsError mapped.a[0]
         @test_throws BoundsError mapped.a[1:5, 1]
-        @test_throws ArgumentError r"A mapped field of the data of an HDU is read-only" mapped.a[1] = 0
+        @testthrows ArgumentError r"A mapped field of the data of an HDU is read-only" mapped.a[1] = 0
         @test copy(mapped.a) isa Matrix{Int16} && copy(mapped.a) == collect(mapped.a) && mapped.a[2] === Int16(2)
         @test getfield(fits(path; access = :mapped, record = true)[2], :data) isa FITSFiles.LazyArray
         @test_throws ArgumentError("The data of a binary table that are records cannot be mapped.") mapdata(fits(path; record = true)[2])
@@ -484,7 +484,7 @@
         #  the file that was modified after the HDU was read is an error
         sleep(0.05)
         touch(path)
-        @test_throws ArgumentError r"has been modified since the HDU was read" bytesof(hdus)
+        @testthrows ArgumentError r"has been modified since the HDU was read" bytesof(hdus)
     end
 
 end

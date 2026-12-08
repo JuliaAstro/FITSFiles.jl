@@ -46,7 +46,7 @@
         #  a header that has an alternative description without the primary description is a warning, and an error to write
         alone = @test_logs (:warn, r"alternative description must not be specified unless the primary") HDU(Image, ones(Int16, 3, 3), cards("CTYPE1A" => "FREQ", "CRVAL1B" => 1.0))
         @test wcsversions(alone) == ['A', 'B']
-        @test_throws ArgumentError r"The header has the WCS of version 'A' and 'B', but an alternative description must not be specified unless the primary description is also specified \(Sect. 8.2.1\)\. Use check = false" write(IOBuffer(), alone)
+        @testthrows ArgumentError r"The header has the WCS of version 'A' and 'B', but an alternative description must not be specified unless the primary description is also specified \(Sect. 8.2.1\)\. Use check = false" write(IOBuffer(), alone)
         #  and the primary description without the alternative is not
         @test @test_logs(HDU(Image, ones(Int16, 3, 3), cards("CTYPE1" => "FREQ", "CTYPE1A" => "WAVE"))) isa HDU
         #  the keywords that are not the WCS keywords, i.e., the axes that have a leading zero or more than 2 digits, are not read
@@ -202,7 +202,7 @@
             data = ones(Int16, 2, 2)
             @test_logs (:warn, r"CDELT1 must not be zero") match_mode = :any HDU(type, data, cards("CDELT1" => 0.0, "CTYPE1" => "RA---TAN"))
             hdu = @test_logs (:warn, r"CDELT1 must not be zero") match_mode = :any HDU(type, data, cards("CDELT1" => 0.0))
-            @test_throws ArgumentError r"CDELT1 must not be zero \(Sect. 8.2\)\. Use check = false to write it as it is\.$" write(IOBuffer(), hdu)
+            @testthrows ArgumentError r"CDELT1 must not be zero \(Sect. 8.2\)\. Use check = false to write it as it is\.$" write(IOBuffer(), hdu)
             io = IOBuffer()
             @test_logs (:warn, r"CDELT1 must not be zero") match_mode = :any write(io, hdu; check = false)
             again = @test_logs (:warn, r"CDELT1 must not be zero") match_mode = :any read(IOBuffer(take!(io)), HDU)
