@@ -496,6 +496,7 @@
         @test FITSFiles.unsetmissing(data[[1, 3]], nothing, Int16) == Int16[1, 3]
         @test FITSFiles.unsetmissing(Int16[1, 2], nothing, Int16) == Int16[1, 2]
         @test FITSFiles.unsetmissing(missing, -1, Int16) === Int16(-1)
+        @test FITSFiles.unsetmissing(fill(missing, 2), -1, Int16) == Int16[-1, -1]
         @test isequal(FITSFiles.unsetmissing(Union{Float32, Missing}[1, missing], nothing, Float32), Float32[1, NaN])
         @test_throws ArgumentError FITSFiles.unsetmissing(data, nothing, Int16)
 

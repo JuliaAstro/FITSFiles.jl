@@ -85,7 +85,7 @@ function specialrecords(io::IO, n::Integer)
 	nbytes = unreadbytes(io)
 	nbytes == typemax(Int) && (nbytes = length(read(io)); seek(io, pos))
 	@warn "The $nbytes bytes after HDU $n of the file are special records (Sect. 3.5 of the standard), because they do not " *
-		"begin with XTENSION. They are not read."
+		"begin with XTENSION. They are not read, and are not written."
 	seekend(io)
 	true
 end
@@ -96,7 +96,7 @@ end
 
 Open and read a FITS file, returning a vector of header-data units (HDUs). The first HDU is the primary HDU and the
 others are extensions (Sect. 3.1 of the standard), and a file whose HDUs are not in this order is read with a warning.
-The special records after the last HDU (Sect. 3.5) are not read, with a warning.
+The special records after the last HDU (Sect. 3.5), whose use is restricted, are not read, and are not written, with a warning.
 
 An extension whose header has `INHERIT = T` inherits the keywords of the primary header (Appendix K), which are not added to its header, but are looked up with
 `hdus[j, key]`, `get(hdus, j, key, default)`, and `haskey(hdus, j, key)` (see [`Base.get(hdus::AbstractVector{<:HDU}, j::Integer, key::AbstractString, default)`](@ref)), so that a file is written as it was read. INHERIT should only be used with a null primary array (NAXIS = 0), so that the keywords of an array are not inherited by mistake (Appendix K), which is a warning when the file is read or written.

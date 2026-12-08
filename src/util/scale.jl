@@ -77,7 +77,7 @@ value is `NaN` (Sect. 4.4.2.5). It is an `ArgumentError` if `data` has a `missin
 is given for an integer `type`.
 """
 unsetmissing(data, miss, type::Type) = data
-function unsetmissing(data::AbstractArray{Union{T, Missing}}, miss, type::Type) where T
+function unsetmissing(data::AbstractArray{>:Missing}, miss, type::Type)
 	any(ismissing, data) || return type.(data)
 	type.(coalesce.(data, undefinedvalue(type, miss)))
 end
