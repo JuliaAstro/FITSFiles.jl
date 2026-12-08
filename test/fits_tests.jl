@@ -405,7 +405,7 @@
         for (key, value) in ("NAXIS2" => 1, "NAXIS1" => 40)
             cards = copy(getfield(lazy[2], :cards))
             cards[key] = value
-            @test_throws ArgumentError r"The header of the HDU has a data format that is not that of the data of the file that were not read" bytesof(
+            @testthrows ArgumentError r"The header of the HDU has a data format that is not that of the data of the file that were not read" bytesof(
                 [lazy[1], HDU{Table}(cards, getfield(lazy[2], :data))])
         end
 
@@ -414,12 +414,12 @@
         lazy = fits(path)
         sleep(0.05)
         touch(path)
-        @test_throws ArgumentError r"has been modified since the HDU was read, so the data are not those that the header describes" bytesof(lazy)
-        @test_throws ArgumentError r"has been modified since the HDU was read" lazy[2].data
-        @test_throws ArgumentError r"has been modified since the HDU was read" write(joinpath(dir, "h.fits"), lazy)
+        @testthrows ArgumentError r"has been modified since the HDU was read, so the data are not those that the header describes" bytesof(lazy)
+        @testthrows ArgumentError r"has been modified since the HDU was read" lazy[2].data
+        @testthrows ArgumentError r"has been modified since the HDU was read" write(joinpath(dir, "h.fits"), lazy)
         rm(path)
-        @test_throws ArgumentError r"which the data of the HDU are read from, does not exist" bytesof(lazy)
-        @test_throws ArgumentError r"does not exist" lazy[2].data
+        @testthrows ArgumentError r"which the data of the HDU are read from, does not exist" bytesof(lazy)
+        @testthrows ArgumentError r"does not exist" lazy[2].data
         #  the HDU that has no lazy data is written, and so is a file that has no data
         @test bytesof([HDU(Primary)]) == bytesof(fits(IOBuffer(bytesof([HDU(Primary)]))))
 
@@ -427,8 +427,8 @@
         path = newfile("i.fits", [primary, image, table])
         original = read(path)
         lazy = fits(path)
-        @test_throws ArgumentError r"The data of HDU 1 are not read, and are read from .*i\.fits, which opening it for writing empties\. Write to another file\." write(path, lazy)
-        @test_throws ArgumentError r"The data of HDU 2 are not read" write(path, [HDU(Primary), lazy[2]])
+        @testthrows ArgumentError r"The data of HDU 1 are not read, and are read from .*i\.fits, which opening it for writing empties\. Write to another file\." write(path, lazy)
+        @testthrows ArgumentError r"The data of HDU 2 are not read" write(path, [HDU(Primary), lazy[2]])
         @test read(path) == original && bytesof(fits(path)) == original
         #  but is to another file, and the file is written with the HDUs that have no lazy data, which modifies the file that the data of the others
         #  are read from
@@ -437,7 +437,7 @@
         @test read(other) == original
         write(path, [primary, image])
         @test fits(path)[2].data == image.data
-        @test_throws ArgumentError r"has been modified since the HDU was read" bytesof(lazy)
+        @testthrows ArgumentError r"has been modified since the HDU was read" bytesof(lazy)
 
         #  the data that are not in the file are an error, which says how many bytes the file has
         path = newfile("k.fits", [HDU(Primary, zeros(Int16, 1000))])
@@ -445,7 +445,7 @@
             truncate(io, 2880 + 500)
         end
         lazy = fits(path)
-        @test_throws ArgumentError r"The data of the HDU are 2000 bytes, as its header says, but the file has only 500 of them" bytesof(lazy)
+        @testthrows ArgumentError r"The data of the HDU are 2000 bytes, as its header says, but the file has only 500 of them" bytesof(lazy)
 
         #  the file is found when the directory is changed, since the name of the file is its absolute path
         path = newfile("l.fits", [primary, image])
@@ -464,7 +464,7 @@
         #  the order of the HDUs is an error when they are written, before anything is written, unless the check is turned off
         for hdus in ([image, primary], [primary, primary])
             io = IOBuffer()
-            @test_throws ArgumentError r"of a FITS file .*Use check = false to write it as it is\.$" write(io, hdus)
+            @testthrows ArgumentError r"of a FITS file .*Use check = false to write it as it is\.$" write(io, hdus)
             @test isempty(take!(io))
             @test_logs (:warn, r"of a FITS file") (:warn, r"of a FITS file") match_mode = :any write(io, hdus; check = false)
             @test length(take!(io)) == 4 * 2880
@@ -474,9 +474,9 @@
             path = joinpath(dir, "file.fits")
             write(path, [primary, image])
             before = read(path)
-            @test_throws ArgumentError r"The first HDU of a FITS file must be the primary HDU" write(path, [image, primary])
+            @testthrows ArgumentError r"The first HDU of a FITS file must be the primary HDU" write(path, [image, primary])
             @test read(path) == before && readdir(dir) == ["file.fits"]
-            @test_throws ArgumentError r"The first HDU of a FITS file must be the primary HDU" write(joinpath(dir, "new.fits"), [image])
+            @testthrows ArgumentError r"The first HDU of a FITS file must be the primary HDU" write(joinpath(dir, "new.fits"), [image])
             @test readdir(dir) == ["file.fits"]
             @test_logs (:warn, r"The first HDU of a FITS file must be the primary HDU") write(joinpath(dir, "new.fits"), [image]; check = false)
             @test readdir(dir) == ["file.fits", "new.fits"] && length(@test_logs((:warn, r"The first HDU"), fits(joinpath(dir, "new.fits")))) == 1

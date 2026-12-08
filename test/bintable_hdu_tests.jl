@@ -1031,7 +1031,7 @@
         #  the fields and the heap are verified when an HDU is read (Sects. 7.3.1 and 7.3.2)
         @test_throws ArgumentError("TFORM2 is missing, but TFIELDS is 2.") reread(
             bintablebytes(["TFIELDS =                    2"; cards[2:3]], 1, 2, UInt8[T, F]))
-        @test_throws ArgumentError r"TFIELDS must be an integer" reread(
+        @testthrows ArgumentError r"TFIELDS must be an integer" reread(
             bintablebytes(["TFIELDS =                  1.0"; cards[2:3]], 1, 2, UInt8[T, F]))
         @test_logs (:warn, r"THEAP 1 is less than NAXIS1\*NAXIS2, 2") reread(
             bintablebytes([cards; "THEAP   =                    1"], 1, 2, UInt8[T, F, 0, 0, 0, 0]; pcount = 4))
@@ -2356,7 +2356,7 @@
         @test mapped.v == data.v && collect(mapped.a) == data.a && collect(mapped.c) == data.c
         #  and its arrays have no elements, so data that have elements are an error
         wrong = HDU{Bintable}(getfield(hdus[2], :cards), (a = Int16[1, 2, 3], v = [Int16[1], Int16[], Int16[]], c = Int32[10, 20, 30]))
-        @test_throws ArgumentError r"Field v has the repeat count 0" write(IOBuffer(), wrong)
+        @testthrows ArgumentError r"Field v has the repeat count 0" write(IOBuffer(), wrong)
 
         #  the heap is not read: the stream is at the end of the data, and the arrays are the memory that the data have, and not the heap and
         #  copies of it
@@ -2403,11 +2403,11 @@
         @test fits(IOBuffer(bytesof([HDU(Primary), HDU(Bintable, records; variable = (v = 'P',))])))[2].data.v == [Int16[1, 2], Int16[3, 4]]
         #  the names and the descriptors are checked, and a table of strings has no variable-length arrays of arrays of strings
         @test_throws ArgumentError("The keyword variable names the field :w, but the data have the fields :v, :a.") HDU(Bintable, equal; variable = (w = 'P',))
-        @test_throws ArgumentError r"names the field 3, but the data have the fields" HDU(Bintable, equal; variable = Dict(3 => 'P'))
-        @test_throws ArgumentError r"The descriptor of a variable-length field is 'P' or 'Q', but the keyword variable has 'X'" HDU(Bintable, equal; variable = (v = 'X',))
-        @test_throws ArgumentError r"An array of strings cannot be a variable-length field" HDU(Bintable, (t = ["a" "b"; "c" "d"],); variable = (t = 'P',))
+        @testthrows ArgumentError r"names the field 3, but the data have the fields" HDU(Bintable, equal; variable = Dict(3 => 'P'))
+        @testthrows ArgumentError r"The descriptor of a variable-length field is 'P' or 'Q', but the keyword variable has 'X'" HDU(Bintable, equal; variable = (v = 'X',))
+        @testthrows ArgumentError r"An array of strings cannot be a variable-length field" HDU(Bintable, (t = ["a" "b"; "c" "d"],); variable = (t = 'P',))
         #  a P descriptor is 32-bit, so the arrays have at most the bytes of a 32-bit integer, and a Q descriptor is 64-bit
-        @test_throws ArgumentError r"Use the 64-bit descriptor, Q" FITSFiles.variabledescriptor((1:2^31,), Int32)
+        @testthrows ArgumentError r"Use the 64-bit descriptor, Q" FITSFiles.variabledescriptor((1:2^31,), Int32)
         @test FITSFiles.variabledescriptor((1:2^31,), Int64)[[2, 3, 4, 5, 6]] == (1, 16, Int64, "2147483648", 2^34)
         #  the type of a column that has no array is that of its elements, and the cells that are missing have no storage
         @test FITSFiles.variabledescriptor(Vector{Int16}[], Int32)[1] == Int16 && FITSFiles.variabledescriptor(Int16[], Int32)[1] == Int16
@@ -2451,10 +2451,10 @@
         @test_throws ArgumentError(
             "The array of row 1 of field v is at the offset 0 in the heap and has 2147483648 elements, which a 32-bit array descriptor (P) cannot " *
             "address (Sect. 7.3.5). Use the 64-bit descriptor, Q, with the keyword variable or in TFORM1.") write(IOBuffer(), huge)
-        @test_throws ArgumentError r"The array of row 3 of field v is at the offset 2147483648 in the heap" write(IOBuffer(), HDU{Bintable}(
+        @testthrows ArgumentError r"The array of row 3 of field v is at the offset 2147483648 in the heap" write(IOBuffer(), HDU{Bintable}(
             getfield(HDU(Bintable, (v = [1:2, 1:3, 1:4, 1:5],); variable = (v = 'P',)), :cards), (v = [1:2^27, 1:2^27, 1:2^27, 1:2],)))
         quad = HDU(Bintable, (v = [1:2, 1:3],); variable = (v = 'Q',))
-        @test_throws ArgumentError r"PCOUNT" write(IOBuffer(), HDU{Bintable}(getfield(quad, :cards), (v = [1:2^31, 1:2],)))
+        @testthrows ArgumentError r"PCOUNT" write(IOBuffer(), HDU{Bintable}(getfield(quad, :cards), (v = [1:2^31, 1:2],)))
     end
 
     @testset "data and cards" begin
@@ -2463,7 +2463,7 @@
         #  every field has an entry in each of the NAXIS2 rows, so the columns of the data have the same number of rows (Sects. 7.3.1 and 7.3.3.1)
         @test_throws ArgumentError("The columns of the data have different numbers of rows, but every field of a binary table has an entry in " *
             "each of the NAXIS2 rows (Sects. 7.3.1 and 7.3.3.1): a has 2, b has 3.") HDU(Bintable, (a = [1, 2], b = [1, 2, 3]))
-        @test_throws ArgumentError r"column1 has 2, column2 has 3, column3 has 2" HDU(Bintable, ([1, 2], [1, 2, 3], ["a", "b"]))
+        @testthrows ArgumentError r"column1 has 2, column2 has 3, column3 has 2" HDU(Bintable, ([1, 2], [1, 2, 3], ["a", "b"]))
         @test getfield(HDU(Bintable, (a = [1, 2], b = [1.5 2.5; 3.5 4.5])), :cards)["NAXIS2"] == 2
 
         #  the columns of a tuple, and the records of tuples, are named by the fields, as the columns and the records of the header are, and are written
@@ -2545,7 +2545,7 @@
         variable = bytesof([HDU(Primary), HDU(Bintable, (s = ["abc", "de"],); variable = (s = 'P',))])
         @test_logs (:warn, r"Field s has 1 strings with characters that are not ASCII") fits(IOBuffer(change(variable, "abc", 1, 0xff)))
         #  the data that are read are not written, since the standard has only the characters 32 to 126, but a file that is not read is written as it is
-        @test_throws ArgumentError r"has characters that are not ASCII, but the characters of a field of a binary table" bytesof(
+        @testthrows ArgumentError r"has characters that are not ASCII, but the characters of a field of a binary table" bytesof(
             @test_logs((:warn, r"not ASCII text characters"), fits(IOBuffer(bad))))
         path = joinpath(mktempdir(), "ascii.fits")
         write(path, bad)
@@ -2562,7 +2562,7 @@
         #  a string is not missing, since the strings have no undefined value, and its null string, which begins with a NUL, is the empty string
         @test_throws ArgumentError("Field s has a missing string, but the strings of a binary table have no undefined value: a null string, " *
             "which begins with a NUL, is read as the empty string (Sect. 7.3.3.1). Use the empty string.") bytesof([HDU(Primary), HDU(Bintable, (s = ["a", missing],))])
-        @test_throws ArgumentError r"The array of strings has a missing string, but the strings of a binary table have no undefined value" HDU(
+        @testthrows ArgumentError r"The array of strings has a missing string, but the strings of a binary table have no undefined value" HDU(
             Bintable, (s = ["a" missing; "b" "c"],))
         @test reread((s = ["a", "b"],)).data.s == ["a", "b"]
         nul = change(change(raw, "abc", 0, 0x00), "def", 1, 0x00)
@@ -2576,11 +2576,11 @@
         hdu = HDU(Bintable, (t = ["ab" "cd"; "ef" "gh"],))
         cards = copy(getfield(hdu, :cards))
         cards["TDIM1"] = "(0,2)"
-        @test_throws ArgumentError r"needs the dimensions of TDIM, whose first dimension is the number of characters of a string \(Sect. 7.3.2\), but 0 × 2 cannot be used" bytesof(
+        @testthrows ArgumentError r"needs the dimensions of TDIM, whose first dimension is the number of characters of a string \(Sect. 7.3.2\), but 0 × 2 cannot be used" bytesof(
             [HDU(Primary), HDU{Bintable}(cards, hdu.data)])
         cards = copy(getfield(hdu, :cards))
         popat!(cards, "TDIM1")
-        @test_throws ArgumentError r"but the field has none" bytesof([HDU(Primary), HDU{Bintable}(cards, hdu.data)])
+        @testthrows ArgumentError r"but the field has none" bytesof([HDU(Primary), HDU{Bintable}(cards, hdu.data)])
 
         #  a table that has no fields has no rows and no data, whether it is made without data or from data that have no fields, and is read as the same
         for hdu in (HDU(Bintable), HDU(Bintable, NamedTuple()), HDU(Bintable, ()))
@@ -2603,7 +2603,7 @@
         #  a field of bits has no scale and zero (Sect. 7.3.2), which is an error when the table is written, unless the check is turned off
         cards = Card{<:Any}[Card("TSCAL1", 2.0)]
         hdu = HDU(Bintable, (b = [BitVector([1, 0, 1])],), cards)
-        @test_throws ArgumentError r"TSCAL1 and TZERO1 must not be used for a field of type X \(Sect. 7.3.2\)\. They are not used\. Use check = false to write it as it is\.$" bytesof(
+        @testthrows ArgumentError r"TSCAL1 and TZERO1 must not be used for a field of type X \(Sect. 7.3.2\)\. They are not used\. Use check = false to write it as it is\.$" bytesof(
             [HDU(Primary), hdu])
         written = @test_logs (:warn, r"TSCAL1 and TZERO1 must not be used") match_mode = :any bytesof([HDU(Primary), hdu]; check = false)
         @test @test_logs((:warn, r"TSCAL1 and TZERO1 must not be used"), match_mode = :any, fits(IOBuffer(written)))[2].data.b == [BitVector([1, 0, 1])]
@@ -2632,7 +2632,7 @@
         repeat2[first(j)] = UInt8('2')
         wide = @test_logs (:warn, r"TFORM1 has the repeat count 2, but the only permitted repeat counts of an array descriptor are 0 and 1") match_mode = :any fits(IOBuffer(repeat2); access = :memory)
         @test wide[2].data.v == [Int16[1, 2, 3], Int16[4]]
-        @test_throws ArgumentError r"TFORM1 has the repeat count 2.*Use check = false to write it as it is\.$" bytesof(wide)
+        @testthrows ArgumentError r"TFORM1 has the repeat count 2.*Use check = false to write it as it is\.$" bytesof(wide)
         #  an emax of a variable-length field that is less than its arrays is corrected in the header that is written, and the bytes of the file that is
         #  not read are copied as they are
         i = findfirst(b"1PI(3)", small)
