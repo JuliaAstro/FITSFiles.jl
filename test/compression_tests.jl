@@ -385,7 +385,7 @@ end
         end
         @test fits(open(gz)).|> FITSFiles.typeofhdu == [Primary, Bintable] && fits(IOBuffer(gzipped(raw))).|> FITSFiles.typeofhdu == [Primary, Bintable]
         @test fits(gz; checksum = true) isa Vector
-        @testthrows ArgumentError "gzip-compressed" fits(gz; access = :mapped)
+        @testthrows ArgumentError "compressed (gzip)" fits(gz; access = :mapped)
         #  the file is written uncompressed, and is the same as the one that was read
         out = joinpath(dir, "out.fits")
         write(out, fits(gz))

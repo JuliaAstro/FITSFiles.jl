@@ -41,6 +41,7 @@ FITSFiles.HCompressError
 FITSFiles.encode
 FITSFiles.decode
 FITSFiles.gunzip
+FITSFiles.uncompress
 ```
 
 The encoders work in one pass, for speed: the bits are put in an array of the largest size that they can have (a little more than the bytes of the integers for `Rice`, 3 codes a pixel for `PLIO`, and the

@@ -25,6 +25,7 @@ using Polynomials: Polynomials
 using SOFA: SOFA
 using SpecialPolynomials: SpecialPolynomials
 using WorldCoordinates: WorldCoordinates, inverse
+using Downloads: Downloads
 using Mmap: Mmap
 using Printf, Unitful, UnitfulAngles, UnitfulAstro, UnitfulAtomic
 
@@ -57,6 +58,7 @@ include("util/scale.jl")
 include("util/checksum.jl")
 include("compression/compression.jl")
 include("util/display.jl")
+include("util/wholefile.jl")
 include("wcs/wcs.jl")
 include("wcs/world.jl")
 include("wcs/spatial.jl")

@@ -205,14 +205,6 @@ const GZIPMAGIC = UInt8[0x1f, 0x8b]
 #  The most bytes that zlib is given or gives in a call, which its counts of bytes, 32-bit integers, allow
 const ZLIBMAX = 1 << 30
 
-#  Is the file, from its position, a gzip stream? The position is not changed.
-function isgzip(io::Union{IOStream, IOBuffer})
-    pos = position(io)
-    magic = read(io, 2)
-    seek(io, pos)
-    magic == GZIPMAGIC
-end
-
 """
     gunzip(bytes::AbstractVector{UInt8}) -> Vector{UInt8}
 
