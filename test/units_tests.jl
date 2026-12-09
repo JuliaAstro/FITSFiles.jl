@@ -107,7 +107,7 @@
     @test FITSFiles.parseunit("m (2)") === nothing
 
     #  a string that is not a unit string, or has an unknown unit, is nothing.
-    for text in ("", " ", "foo", "m/", "/", "m**", "m-", "m 2", "m s-", "log(m)", "ln(m)", "exp(m)", "c", "%", "m/s2/", "m**(1/", "m**(a)", "(m", "m)", "m s)", "10", "10**", "10**3", "m,s",
+    for text in ("", " ", "foo", "m/", "/", "m**", "m-", "m 2", "m s-", "log(m)/s", "log(log(m))", "log()", "log(foo)", "2 log(m)", "exp(m)", "c", "%", "m/s2/", "m**(1/", "m**(a)", "(m", "m)", "m s)", "10", "10**", "10**3", "m,s",
                  "m[s]", "m_s", "1 m", "m\$s", "m;s", "pc.", ".pc", "Mpc/", "m s -1", "k", "mmm", "dd", "ZYeV")
         @test FITSFiles.parseunit(text) === nothing
     end
@@ -166,7 +166,7 @@
     #  text in the brackets that is not a unit string is a comment, and so is a scale factor.
     for img in ("K       = 5 / [see note] c", "K       = 5 / [foo] c", "K       = 5 / [] c", "K       = 5 / [ ] c",
                 "K       = 5 / [10**3 m] c", "K       = 5 / [m c", "K       = 5 / m c", "K       = 5 / c [m]",
-                "K       = 5 / [Suns] c", "K       = 5 / [mags] c", "K       = 5 / [log(m)] c")
+                "K       = 5 / [Suns] c", "K       = 5 / [mags] c", "K       = 5 / [exp(m)] c", "K       = 5 / [log(10**3 m)] c")
         card = parse(Card, rpad(img, 80))
         @test card.value === 5
         @test card.comment == strip(split(img, "/ ")[2])
@@ -366,6 +366,30 @@
         end
         for text in ("ZYeV", "kkm", "mum", "daks", "Pyr2x")
             @test parse_(text) === nothing
+        end
+    end
+
+    #  log(x) and ln(x) of Table 6 are logarithmic units whose reference is x, whatever the dimension of x is
+    @testset "logarithms of units" begin
+        for (text, base) in (("log", 10), ("ln", ℯ)), unit in ("Hz", "m", "K", "solMass", "ct", "m/s", "erg.cm-2.s-1", "V")
+            card = Card("A", 2.5, "[$text($unit)] c")
+            @test card.comment == "c" && occursin("[$text($unit)] c", repr(card))
+            level = card.value * units(card)
+            @test Unitful.linear(level) ≈ base^2.5 * FITSFiles.parseunit(unit)
+            @test ustrip(level) ≈ 2.5 && ustrip.([1.0, 2.0] .* units(card)) ≈ [1.0, 2.0]
+            #  a level is a value with its unit, and the card that is read is written as it was
+            made = Card("A", level, "c")
+            @test made.value ≈ 2.5 && units(made) === units(card)
+            @test repr(parse(Card, repr(card))) == repr(card) && units(parse(Card, repr(card))) === units(card)
+        end
+        #  a logarithm of a unit that has a scale factor is a units string, but not the units of a card
+        @test Unitful.linear(1.0 * FITSFiles.parseunit("log(10+3 Jy)")) ≈ 1.0e4u"Jy"
+        #  and the units strings of the keywords of the units, which exp(x) is too
+        for string in ("log(Hz)", "ln(Jy)", "exp(m)")
+            @test_logs HDU(Primary, Float32[1], Card{<:Any}[Card("BUNIT", string)])
+        end
+        for string in ("log(foo)", "exp(foo)")
+            @test_logs (:warn, r"BUNIT must be a units string") HDU(Primary, Float32[1], Card{<:Any}[Card("BUNIT", string)])
         end
     end
 

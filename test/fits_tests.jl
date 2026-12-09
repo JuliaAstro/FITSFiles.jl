@@ -383,15 +383,26 @@
         path = newfile("d.fits", [primary, HDU(Image, reshape(Float32[1:6;], 3, 2))])
         lazy = fits(path)
         @test islazy(lazy[2]) && size(lazy[2]) == (3, 2)
-        #  the fill after the data is that of the type of HDU, whatever the fill of the file is, with a warning that the fill is not
-        for (hdus, fill) in (([primary], 0x00), ([HDU(Primary), table], 0x20))
+        #  the fill after data that are not read is that of the file, whatever it is, with a warning, so the file is written as it was read,
+        #  but data that are read at once are written with the fill of the type of HDU
+        for hdus in ([primary], [HDU(Primary), table]), access in (:lazy, :mapped, :memory)
             path = newfile("e.fits", hdus)
             bytes = read(path)
             correct = copy(bytes)
             bytes[end] = 0x55
+            bytes[end-7] = 0xaa
             write(path, bytes)
-            lazy = @test_logs (:warn, r"The fill of the last data block of the HDU is not all") fits(path)
-            @test bytesof(lazy) == correct && bytesof(lazy)[end] == fill
+            kept = access != :memory
+            file = @test_logs (:warn, kept ? r"and the fill is written as it is\." : r"and the fill is not kept") fits(path; access)
+            @test bytesof(file) == (kept ? bytes : correct)
+        end
+
+        #  a file that ends in the fill is filled with that of the type of HDU
+        for (hdus, fill) in (([primary], 0x00), ([HDU(Primary), table], 0x20))
+            path = newfile("e2.fits", hdus)
+            bytes = read(path)
+            write(path, bytes[1:end-10])
+            @test bytesof(fits(path)) == bytes && bytes[end] == fill
         end
 
         #  the header may be changed, but not the size and the type of the data
@@ -486,6 +497,44 @@
         #  the names of the HDUs that are the same are a recommendation, which is a warning
         named = HDU(Image, Float32[1 2], Card{<:Any}[Card("EXTNAME", "SCI")])
         @test_logs (:warn, r"HDU 3 of a FITS file has the same type IMAGE, EXTNAME \"SCI\"") write(IOBuffer(), [primary, named, named])
+    end
+
+    ####    Test the conforming extensions that have no axes, whose bytes PCOUNT counts (Eq. 2)    ####
+
+    @testset "extensions with no axes" begin
+        header(cards) = (text = join(rpad.([cards; "END"], 80)); rpad(text, 2880 * cld(length(text), 2880)))
+        block(bytes) = [bytes; zeros(UInt8, 2880 * cld(length(bytes), 2880) - length(bytes))]
+        value(key, n) = rpad(key, 8) * "= " * lpad(n, 20)
+        foreign(n) = ["XTENSION= 'FOREIGN '", value("BITPIX", 8), value("NAXIS", 0), value("PCOUNT", n), value("GCOUNT", 1)]
+        image = HDU(Image, Int16[1 2; 3 4])
+        buffer = IOBuffer()
+        write(buffer, [HDU(Primary), image])
+        #  a file of one byte, which is a vector and not an array of no axes, and one of more than a block, with the HDU after them
+        files = [UInt8['x'], rand(UInt8, 3000)]
+        bytes = take!(buffer)
+        content = [bytes[1:2880]; reduce(vcat, [[codeunits(header(foreign(length(file)))); block(file)] for file in files]); bytes[2881:end]]
+        check(hdus) = length(hdus) == 4 && all(hdus[j + 1].data == files[j] && size(hdus[j + 1]) == () for j in 1:2) &&
+            hdus[4].data == image.data
+        written(hdus) = (io = IOBuffer(); write(io, hdus); take!(io))
+        hdus = @test_logs fits(IOBuffer(content))
+        @test check(hdus) && hdus[2].data isa Vector{UInt8} && written(hdus) == content
+        mktemp() do path, io
+            write(io, content); close(io)
+            for access in (:lazy, :memory, :mapped)
+                hdus = @test_logs fits(path; access)
+                @test check(hdus) && written(hdus) == content
+            end
+        end
+        #  an HDU that is made from the cards of an extension has its mandatory keywords in order (Sect. 4.4.1.2), and no SIMPLE, and the
+        #  data that its header counts, which are read as they are written
+        made = [HDU(Card[Card("EXTNAME", "a.txt"), Card("PCOUNT", 5), Card("NAXIS", 0), Card("BITPIX", 8), Card("XTENSION", "FOREIGN")]),
+            HDU(Card[Card("XTENSION", "DUMP"), Card("BITPIX", 16), Card("NAXIS", 1), Card("NAXIS1", 3)])]
+        @test [card.key for card in made[1].cards] == ["XTENSION", "BITPIX", "NAXIS", "PCOUNT", "GCOUNT", "EXTNAME"]
+        @test [card.key for card in made[2].cards] == ["XTENSION", "BITPIX", "NAXIS", "NAXIS1", "PCOUNT", "GCOUNT"]
+        @test made[1].data == zeros(UInt8, 5) && made[2].data == zeros(Int16, 3)
+        file = @test_logs written([HDU(Primary); made])
+        hdus = @test_logs fits(IOBuffer(file))
+        @test hdus[2].data == made[1].data && hdus[3].data == made[2].data && written(hdus) == file
     end
 
 end

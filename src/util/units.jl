@@ -43,9 +43,30 @@ formunit(unit::Unitful.AffineUnits, ufmt::AbstractString = "") =
 
 formunit(::Nothing, ufmt::AbstractString = "") = ""
 
+#  The common and natural logarithms of a unit, log(x) and ln(x) of Table 6, are levels of Unitful whose reference is x, e.g., 2.5 [log(Hz)] is
+#  2.5 dex relative to 1 Hz, i.e., 10^2.5 Hz. The reference is declared a ratio of powers, so that Unitful applies no factor of a quantity that
+#  is the root of a power, and takes any dimension. exp(x) has no unit: it is not a level.
+const LOGSCALES = (log = Unitful.LogInfo{:Dex, 10, 1}, ln = Unitful.LogInfo{:Lne, ℯ, 1})
+const LogScales = Union{Unitful.LogInfo{:Dex, 10, 1}, Unitful.LogInfo{:Lne, ℯ, 1}}
+
+#  The unit of the logarithm of the scale `scale` of the unit `argument`, or nothing for a backend that has none
+levelunit(::Val, scale, argument) = nothing
+function levelunit(::Val{:Unitful}, scale, argument::Union{Unitful.Units, Unitful.Quantity})
+	reference = Unitful.IsRootPowerRatio{false}(argument isa Unitful.Units ? 1 * argument : argument)
+	Unitful.MixedUnits{Unitful.Level{scale, reference}}()
+end
+
+formunit(::Unitful.MixedUnits{Unitful.Level{L, S}, typeof(Unitful.NoUnits)}, ufmt::AbstractString = "") where {L <: LogScales, S} =
+	(L === LOGSCALES.log ? "log(" : "ln(") * formunit(Unitful.unit(Unitful.unwrap(S)), ufmt) * ")"
+
+#  A level of the logarithm of a unit is its logarithm, with the unit log(x) or ln(x)
+splitunits(value::Unitful.Level{L, S}) where {L <: LogScales, S} = (Unitful.ustrip(value), Unitful.MixedUnits{Unitful.Level{L, S}}())
+
 #  A parsed unit is a unit of a backend. The extension of a backend adds the methods for its units.
 isunit(::Any) = false
 isunit(::Unitful.Units) = true
+#  A logarithm of a unit that has a scale factor is not a unit of a card, as the unit itself is not
+isunit(::Unitful.MixedUnits{Unitful.Level{L, S}}) where {L <: LogScales, S} = isone(Unitful.ustrip(Unitful.unwrap(S)))
 
 #  The backend of the `units` keyword of the parsers, which is `true` for Unitful, `false` for no units,
 #  or the module of a backend.
@@ -107,6 +128,11 @@ using Unitful
 #  The rayleigh is 10^10/(4π) photons m^-2 s^-1 sr^-1 and the debye is 10^-29/3 C m (Table 4).
 @unit    R     "R"     Rayleigh (1e10/(4π))*ph/(Unitful.m^2*Unitful.s*Unitful.sr) true
 @unit    D     "D"     Debye   (1e-29/3)*Unitful.C*Unitful.m false
+
+#  The scales of the common and natural logarithms, log(x) and ln(x) of Table 6, which are the exponents of 10 and of e (not decibels or
+#  nepers, which have other factors)
+@logscale dex "dex" Dex 10 1 false
+@logscale lne "lne" Lne ℯ 1 false
 
 function __init__()
 	Unitful.register(FITSUnits)
@@ -205,8 +231,15 @@ function parseunit(backend::Val, str::AbstractString)
 	key = cachekey(backend, str)
 	cached = @lock PARSEUNIT_LOCK get(PARSEUNIT_CACHE, key, missing)
 	ismissing(cached) || return cached
-	unit, i = parseunits(backend, str, firstindex(str))
-	unit = isnothing(unit) || i <= lastindex(str) ? nothing : unit
+	#  log(x) and ln(x) are the whole of a unit string, since a logarithm is not a factor of a unit
+	m = match(r"^(log|ln) *\((.*)\)$", str)
+	if isnothing(m)
+		unit, i = parseunits(backend, str, firstindex(str))
+		unit = isnothing(unit) || i <= lastindex(str) ? nothing : unit
+	else
+		argument = parseunit(backend, m[2])
+		unit = argument isa Union{Nothing, Unitful.MixedUnits} ? nothing : levelunit(backend, LOGSCALES[Symbol(m[1])], argument)
+	end
 	@lock PARSEUNIT_LOCK begin
 		length(PARSEUNIT_CACHE) >= PARSEUNIT_CACHE_SIZE && empty!(PARSEUNIT_CACHE)
 		PARSEUNIT_CACHE[key] = unit
