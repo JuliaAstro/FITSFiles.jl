@@ -1224,6 +1224,27 @@
         @test_throws ArgumentError wcscards(reframe(w, "LSRK"))
     end
 
+    @testset "time scales of the alternative descriptions" begin
+        #  TDB and TCB cannot be combined with the other time scales, and LOCAL is by itself, in the descriptions of an image (Sect. 9.8.2)
+        timecards(scales...; timesys = nothing) = vcat(Card{<:Any}[Card("CTYPE1" * strip(string(v)), t) for (v, t) in zip(" ABC", scales)],
+            isnothing(timesys) ? Card{<:Any}[] : Card{<:Any}[Card("TIMESYS", timesys)])
+        made(scales...; kwds...) = HDU(Image, zeros(Float32, 3), timecards(scales...; kwds...))
+        for scales in (("TT", "TDB"), ("UTC", "TCB"), ("TT(TAI)", "TDB"), ("TT", "LOCAL"), ("TDB", "LOCAL"), ("TIME", "TDB"))
+            @test_logs (:warn, r"cannot be combined with the others, and LOCAL is by itself, in the alternative descriptions of an image \(Sect\. 9\.8\.2\)") made(scales...)
+        end
+        #  (TIME has the scale of TIMESYS)
+        @test_logs (:warn, r"has the time scale TDB, and that of version 'A' has TT") made("TIME", "TT"; timesys = "TDB")
+        @test_logs made("TIME", "TT"; timesys = "UTC")
+        #  the others are not in conflict: TDB with TCB or ET, TT with the others, a scale with itself, and LOCAL with LOCAL
+        for scales in (("TDB", "TCB"), ("TDB", "ET"), ("TT", "UTC", "TCG"), ("TT", "TT(TAI)"), ("LOCAL", "LOCAL"), ("TT", "ET"))
+            @test_logs made(scales...)
+        end
+        #  it is an error to write them, unless the check is turned off
+        hdu = @test_logs (:warn, r"cannot be combined") made("TT", "TDB")
+        @testthrows ArgumentError r"cannot be combined with the others" write(IOBuffer(), hdu; check = true)
+        @test_logs (:warn, r"cannot be combined") write(IOBuffer(), hdu; check = false)
+    end
+
     @testset "time scales and units of time axes" begin
         #  the world coordinate of a time axis is the time since the reference time, which is the same number of days in every scale, so the coordinate in another scale is the time of the
         #  same instant since it: UTC has the leap seconds, TAI is 37 s ahead of it in 2020, TT is 32.184 s ahead of TAI, and GPS is 19 s behind TAI
@@ -1233,6 +1254,12 @@
         @test elapsed(retime(utc; scale = "TAI"), 0.0) ≈ 37.0 atol = 1.0e-6
         @test elapsed(retime(utc; scale = "TT"), 0.0) ≈ 69.184 atol = 1.0e-6
         @test elapsed(retime(utc; scale = "GPS"), 0.0) ≈ 18.0 atol = 1.0e-6
+        #  UTC is defined by SOFA from 1960-01-01, so the time before it cannot be converted, which is an error, and not the failed assertion of SOFA
+        for scale in ("TAI", "TT", "UT1")
+            @testthrows ArgumentError r"The Modified Julian Date 30000\.0\d* is before 1960-01-01 \(36934\), from which the UTC of SOFA is defined" retime(series(; mjdref = 30000.0); scale, dut1 = 0.1)([1.0])
+        end
+        @testthrows ArgumentError r"before 1960-01-01" retime(series("TAI"; mjdref = 30000.0); scale = "UTC")([1.0])
+        @test 0.9 < elapsed(retime(series(; mjdref = 36934.0); scale = "TAI"), 0.0) < 1.5
         @test elapsed(retime(utc; scale = "TAI"), 100.0) ≈ 137.0 atol = 1.0e-6
         #  (the synonyms, the realizations, and the scale of TIMESYS are the same scales)
         for (name, canonical) in (("IAT", "TAI"), ("TDT", "TT"), ("ET", "TT"), ("tt(TAI)", "TT"), ("TT(BIPM08)", "TT"))

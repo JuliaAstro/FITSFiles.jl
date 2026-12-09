@@ -48,7 +48,7 @@ function framedates(keywords)
     scale in ("UTC", "TAI", "TT", "TDT", "TDB") || throw(ArgumentError("The date of the observation is in the time scale $(repr(scale)), but the velocity of the frames needs UTC, TAI, TT, or TDB."))
     utc = (2400000.5, mjd)
     tt = if scale == "UTC"
-        tai = SOFA.utctai(utc...)
+        tai = utctotai(utc)
         t = SOFA.taitt(tai.day, tai.fraction)
         (t.day, t.fraction)
     elseif scale == "TAI"

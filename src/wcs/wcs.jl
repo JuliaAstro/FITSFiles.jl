@@ -423,14 +423,35 @@ function datetomjd(text::AbstractString)
     Float64(jdn - 2400001) + fraction
 end
 
+#  The time scales that cannot be in the alternative descriptions of one image (Sect. 9.8.2): TDB and TCB, which are not linear in the others, cannot be combined with TAI, TT, UT1,
+#  UTC, GPS, and their synonyms (the first nine of Table 30, except ET, which the standard says may be specified with TDB, and TCG, which is linear in TT), and LOCAL is by itself
+const WCSTIMETERRESTRIAL = ["TAI", "IAT", "TT", "TDT", "UT1", "UTC", "GMT", "GPS", "TCG"]
+const WCSTIMEDYNAMICAL = ["TDB", "TCB"]
+
+function verifytimescales(scales::AbstractVector{<:Pair{Char, String}})
+    conflict(a, b) = a != b && (a == "LOCAL" || b == "LOCAL" || (a in WCSTIMEDYNAMICAL && b in WCSTIMETERRESTRIAL) || (b in WCSTIMEDYNAMICAL && a in WCSTIMETERRESTRIAL))
+    for (j, (version, scale)) in enumerate(scales), (other, otherscale) in scales[j+1:end]
+        conflict(scale, otherscale) && @problem "The WCS of version $(repr(version)) has the time scale $scale, and that of version $(repr(other)) has $otherscale, but the time scales " *
+            "TDB and TCB cannot be combined with the others, and LOCAL is by itself, in the alternative descriptions of an image (Sect. 9.8.2). It is read as it is."
+    end
+    nothing
+end
+
 #  The WCS keywords of a header are verified when the header is read, which warns, and written, which is an error unless the check is turned off (see `problem`).
 #  A description that is an alternative to the primary description is specified only if the primary description is (Sect. 8.2.1).
 function verifywcs(cards::Cards)
     versions = wcsversions(cards)
     isempty(versions) && return cards
+    scales = Pair{Char, String}[]
     for version in versions
-        wcskeywords(cards, version)
+        keywords = wcskeywords(cards, version)
+        for i in timeaxes((; keywords.ctype))
+            scale = timescale(keywords.ctype[i])
+            scale == "TIME" && (scale = timescale(get(keywords.time, "TIMESYS", "UTC")))
+            isnothing(scale) || push!(scales, version => scale)
+        end
     end
+    verifytimescales(scales)
     if ' ' ∉ versions
         @problem "The header has the WCS of version $(join(repr.(versions), ", ", " and ")), but an alternative description must not be specified unless " *
             "the primary description is also specified (Sect. 8.2.1). It is read as it is."

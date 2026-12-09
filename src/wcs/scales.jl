@@ -68,12 +68,25 @@ function positionvector(name::AbstractString, tt, ut, context::TimeContext)
     earth + first(observatorystate(context.observatory, tt, ut))
 end
 
+#  The first day of the UTC of SOFA, which has no leap seconds, or drift seconds, before 1960-01-01 (JD 2436934.5)
+const WCSUTCSTART = 2436934.5
+
+#  The conversions of UTC and TAI of SOFA, whose two-part Julian dates are those of the instants, which are an error before the UTC has a definition, instead of the
+#  failed assertion of SOFA
+function checkutc(jd)
+    sum(jd) >= WCSUTCSTART || throw(ArgumentError("The Modified Julian Date $(sum(jd) - 2400000.5) is before 1960-01-01 (36934), from which the UTC of SOFA is defined, " *
+        "so it cannot be converted to or from another time scale."))
+    jd
+end
+utctotai(jd) = SOFA.utctai(checkutc(jd)...)
+taitoutc(jd) = SOFA.taiutc(checkutc(jd)...)
+
 #  The instant of the scale in TAI, and the instant of TAI in the scale, as the two-part Julian date
 function totai(scale::AbstractString, jd, context::TimeContext)
     scale == "TAI" && return jd
     scale == "TT" && return instant(SOFA.tttai(jd...))
     scale == "GPS" && return (jd[1], jd[2] + 19 / 86400)
-    scale == "UTC" && return instant(SOFA.utctai(jd...))
+    scale == "UTC" && return instant(utctotai(jd))
     if scale == "UT1"
         isnothing(context.dut1) && throw(ArgumentError("The conversion of UT1 needs UT1 − UTC in seconds, dut1, which the keywords of the WCS do not have."))
         return totai("UTC", instant(SOFA.ut1utc(jd..., context.dut1)), context)
@@ -90,7 +103,7 @@ function fromtai(scale::AbstractString, jd, context::TimeContext)
     scale == "TAI" && return jd
     scale == "TT" && return instant(SOFA.taitt(jd...))
     scale == "GPS" && return (jd[1], jd[2] - 19 / 86400)
-    scale == "UTC" && return instant(SOFA.taiutc(jd...))
+    scale == "UTC" && return instant(taitoutc(jd))
     if scale == "UT1"
         isnothing(context.dut1) && throw(ArgumentError("The conversion of UT1 needs UT1 − UTC in seconds, dut1, which the keywords of the WCS do not have."))
         return instant(SOFA.utcut1(fromtai("UTC", jd, context)..., context.dut1))

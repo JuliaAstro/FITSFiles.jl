@@ -184,7 +184,8 @@ reframed WCS cannot be given to an HDU.
 ## Time
 
 A time axis (Sect. 9 of the standard, and Paper VII) is an axis whose `CTYPE` is `TIME`, or one of the time scales of Table 30 (`TAI`, `TT`, `TDT`, `ET`, `IAT`, `UT1`, `UTC`, `GMT`, `GPS`,
-`TCG`, `TCB`, `TDB`, and `LOCAL`), which may have a realization, e.g., `TT(TAI)`; an image has at most one of them in a description. The axis is linear: its world coordinate is the
+`TCG`, `TCB`, `TDB`, and `LOCAL`), which may have a realization, e.g., `TT(TAI)`; an image has at most one of them in a description, and the descriptions of an image cannot have both a time scale of `TDB` or `TCB` and one of the others (`TAI`, `TT`, `UT1`, `UTC`,
+`GPS`, and their synonyms, and `TCG`), nor `LOCAL` with any other (Sect. 9.8.2), which is a warning when the header is read, and an error when it is written, unless `check = false`. The axis is linear: its world coordinate is the
 elapsed time since the reference time, in `CUNIT` or, if the header has none, `TIMEUNIT` (default `s`), so `CRVAL` is not an ISO-8601 time, even if the reference time is `DATEREF`.
 [`timeaxes`](@ref) gives the time axes of a WCS. The coordinates `PHASE`, `TIMELAG`, and `FREQUENCY` (Sect. 9.6) are linear as well, and a phase axis has its zero point `CZPHSia` and its period
 `CPERIia` in the `phase` of the WCS.
@@ -225,7 +226,7 @@ julia> retime(w; scale = "TDB", unit = "d")([1.0, 1.0, 1.0])[3]    # the same in
 
 The scales are `TAI` (`IAT`), `TT` (`TDT`, `ET`), `GPS`, `UTC` (`GMT`), `UT1`, `TCG`, `TDB`, and `TCB`, with the conversions of SOFA through TAI, and the units are those of Table 34. The
 leap seconds are those of the release of SOFA, the difference of TDB and TT is the SOFA model for the observatory (`OBSGEO-X`, `-Y`, and `-Z`) or the geocenter, and the UT1 needs UT1 − UTC
-(`dut1`, in seconds). `LOCAL`, which has no relation to the others, is an error.
+(`dut1`, in seconds). `LOCAL`, which has no relation to the others, is an error, and so is a time before 1960-01-01, from which the UTC of SOFA is defined.
 
 The reference position of the time (`TREFPOS`, Table 3 of Paper VII) is where the time is valid, and the time at another position is the time plus the light time between the two along the
 reference direction: `retime(w; position = "BARYCENTER", direction = (ra, dec))` is the time at the barycenter, for `TOPOCENTER` (the default), `GEOCENTER`, `BARYCENTER`, `HELIOCENTER`, or
@@ -352,8 +353,8 @@ julia> fits("spectrum.fits")[2].wcs.default([2.5])
 ```
 
 A table that the file does not have, or has more than once, a column that the table does not have, a `PVi_3` that are not the `M` axes of the array, and
-a coordinate array that does not have the dimensions of the axes, are warnings when the HDU is read, and the WCS is not used, and they are errors for the constructor of a `WCS`. The axes of
-a binary table or of a pixel list that have their own table-lookup keywords (Sect. 6.1.4) are not implemented yet.
+a coordinate array that does not have the dimensions of the axes, are warnings when the HDU is read, and the WCS is not used, and they are errors for the constructor of a `WCS`. The `-TAB` axes of
+a binary table or of a pixel list have their own table-lookup keywords (Sect. 6.1.4), which are made the same way.
 
 ## Distortions
 
