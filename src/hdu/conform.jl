@@ -30,6 +30,8 @@ datashape(format::DataFormat) = !isempty(format.shape) && format.leng == prod(fo
 Base.read(io::IO, ::Type{Conform}, format::DataFormat, fields::ConformField; kwds...) =
     reshape(readarray(io, format.type, (format.leng,)), datashape(format))
 
+verifydata(::Type{Conform}, data::Union{Missing, AbstractArray}, format::DataFormat, fields) = verifylength(data, format)
+
 function Base.write(io::IO, ::Type{Conform}, data::Missing, format::DataFormat,
     fields::ConformField; kwds...)
 end
@@ -77,7 +79,7 @@ end
 function createdata(::Type{Conform}, format::DataFormat, fields::ConformField;
     kwds...)
     #  The values that the header counts are written, so they include those of a heap, of groups, and of PCOUNT when there are no axes
-    format.leng > 0 ? zeros(format.type, datashape(format)) : zerosarray(format)
+    format.leng > 0 ? zeros(format.type, datashape(format)) : emptydata(Conform, format, fields; kwds...)
 end
 
 #  The data of an array that has an axis of length 0, which has no data blocks, are an empty array of the axes, and the data of an
@@ -110,6 +112,9 @@ function verifyarray(::Type{Conform}, mankeys::AbstractDict, reskeys::AbstractDi
     verifybitpix(mankeys)
     verifyvalue(mankeys, "NAXIS", 0:MAXAXES, "an integer from 0 to $MAXAXES")
     verifyaxes(mankeys)
+    #  The size of the data of an extension cannot be determined from a negative PCOUNT or GCOUNT (Eq. 2)
+    verifyvalue(mankeys, "PCOUNT", 0:typemax(Int), "non-negative")
+    verifyvalue(mankeys, "GCOUNT", 0:typemax(Int), "non-negative")
     verifysize(Conform, mankeys)
     verifyarraykeys(Conform, mankeys, reskeys)
 end

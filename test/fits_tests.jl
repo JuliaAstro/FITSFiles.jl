@@ -397,6 +397,76 @@
             @test bytesof(file) == (kept ? bytes : correct)
         end
 
+        #  the data that are accessed are read once, and are kept, so that a change to them is not lost, and is written from memory, with the other
+        #  HDUs, that are not accessed, copied from the file
+        kept = newfile("kept.fits", [primary, image, table])
+        original = read(kept)
+        file = fits(kept)
+        @test file[1].data === file[1].data && file[3].data.a === file[3].data.a
+        @test islazy(file[1]) && bytesof(file) == original
+        file[1].data[1, 2] = 99
+        file[3].data.a[1] = 7
+        changed = fits(IOBuffer(bytesof(file)))
+        @test changed[1].data == [1 99 3; 4 5 6] && changed[3].data.a == [7, 22]
+        @test changed[2].data == image.data && changed[3].data.b == table.data.b
+        #  (the data of random groups are kept too)
+        file = fits(newfile("kept_groups.fits", [groups]))
+        @test file[1].data.data === file[1].data.data
+        file[1].data.data[1, 2] = 0
+        @test fits(IOBuffer(bytesof(file)))[1].data.data[1, 2] == 0
+        file = fits(kept)
+        file[1].data[1, 2] = 99
+        #  (the file that is written is of the data that were changed, and the HDU is read from the file that was written, whatever access)
+        other = joinpath(dir, "kept_copy.fits")
+        write(other, file)
+        @test read(other) == bytesof(file) && fits(other)[1].data == changed[1].data
+        #  the file is written again with the data that were changed, which are not read again, and the changes can be made again
+        file[1].data[1, 2] = 2
+        @test bytesof(file[1:1]) == bytesof([primary])
+        #  data that are accessed and are not changed are copied from the file as they are, with the fill that the file has, and the data that are
+        #  accessed with a changed header are written from memory
+        for hdus in ([primary], [HDU(Primary), table])
+            path = newfile("fill.fits", hdus)
+            bytes = read(path)
+            bytes[end] = 0x55
+            write(path, bytes)
+            file = @test_logs (:warn, r"and the fill is written as it is\.") fits(path)
+            @test file[end].data == fits(IOBuffer(bytes))[end].data && bytesof(file) == bytes
+            data = file[end].data
+            data isa AbstractArray ? (data[1] = 0) : (data.a[1] = 5)
+            @test bytesof(file) != bytes && bytes[end] == 0x55 && bytesof(file)[end] == (file[end] isa HDU{Primary} ? 0x00 : 0x20)
+        end
+        path = newfile("fill.fits", [primary])
+        file = fits(path)
+        @test file[1].data == primary.data
+        file[1].cards["BITPIX"] = 32
+        written = fits(IOBuffer(bytesof(file)))
+        @test written[1].data == primary.data && eltype(written[1].data) == Int32
+        #  a compressed image and table that are changed are compressed again, and are copied as they are if they are not
+        zpath = newfile("zkept.fits", [HDU(Primary), HDU(ZImage, Int16[1 2 3; 4 5 6]), HDU(ZTable, (a = Int32[1, 2, 3],))])
+        original = read(zpath)
+        file = fits(zpath)
+        file[2].data, file[3].data
+        @test bytesof(file) == original
+        file[2].data[1, 1] = 9
+        file[3].data.a[2] = 20
+        changed = fits(IOBuffer(bytesof(file)))
+        @test typeof.(changed) == [HDU{Primary}, HDU{ZImage}, HDU{ZTable}] && changed[2].data == [9 2 3; 4 5 6] && changed[3].data.a == [1, 20, 3]
+        #  the data of an HDU that was changed are written to the file that they were read from, since they are not read from it
+        path = newfile("same.fits", [primary])
+        file = fits(path)
+        file[1].data[1] = 42
+        write(path, file)
+        @test fits(path)[1].data[1] == 42
+        #  but the data that are accessed and are not changed are, as the data that are not read are
+        file = fits(path)
+        file[1].data
+        @testthrows ArgumentError r"are not read, or are not changed since they were read" write(path, file)
+        #  the data are changed, and are not those that the header describes, in which an HDU that is resized is an error
+        file = fits(newfile("resize.fits", [HDU(Primary, Int16[1, 2, 3])]))
+        push!(file[1].data, 4)
+        @testthrows ArgumentError "4 values, but the header counts 3" write(IOBuffer(), file[1])
+
         #  a file that ends in the fill is filled with that of the type of HDU
         for (hdus, fill) in (([primary], 0x00), ([HDU(Primary), table], 0x20))
             path = newfile("e2.fits", hdus)
@@ -438,7 +508,7 @@
         path = newfile("i.fits", [primary, image, table])
         original = read(path)
         lazy = fits(path)
-        @testthrows ArgumentError r"The data of HDU 1 are not read, and are read from .*i\.fits, which opening it for writing empties\. Write to another file\." write(path, lazy)
+        @testthrows ArgumentError r"The data of HDU 1 are not read, or are not changed since they were read, and are read from .*i\.fits, which opening it for writing empties\. Write to another file\." write(path, lazy)
         @testthrows ArgumentError r"The data of HDU 2 are not read" write(path, [HDU(Primary), lazy[2]])
         @test read(path) == original && bytesof(fits(path)) == original
         #  but is to another file, and the file is written with the HDUs that have no lazy data, which modifies the file that the data of the others
@@ -535,6 +605,45 @@
         file = @test_logs written([HDU(Primary); made])
         hdus = @test_logs fits(IOBuffer(file))
         @test hdus[2].data == made[1].data && hdus[3].data == made[2].data && written(hdus) == file
+    end
+
+    ####    Test data whose size is not that of the header    ####
+
+    @testset "resized data" begin
+        columns = (a = Int32[1, 2], b = [1.5, 2.5])
+        made = [HDU(Primary, Int16[1, 2, 3]), HDU(Image, Float32[1, 2, 3]), HDU(Bintable, columns)]
+        buffer = IOBuffer()
+        write(buffer, made)
+        file = take!(buffer)
+        #  the data of the HDUs that are read into memory, or are made, can be resized, but their headers say what their size is, so they
+        #  are not written, even if the check is turned off
+        for hdus in (fits(IOBuffer(file)), made)
+            push!(hdus[1].data, 4)
+            pop!(hdus[2].data)
+            push!(hdus[3].data.a, 3)
+            for (hdu, message) in zip(hdus, ("4 values, but the header counts 3", "2 values, but the header counts 3",
+                    "3 and 2 rows, but the table has NAXIS2 = 2"))
+                for check in (true, false)
+                    io = IOBuffer()
+                    @testthrows ArgumentError message write(io, hdu; check)
+                    @test isempty(take!(io))
+                end
+            end
+            push!(hdus[3].data.b, 3.5)
+            @testthrows ArgumentError "3 rows, but the table has NAXIS2 = 2" write(IOBuffer(), hdus[3])
+        end
+        #  and so are the records of a table, and the data of a conforming HDU
+        records = fits(IOBuffer(file); record = true)[3]
+        pop!(records.data)
+        @testthrows ArgumentError "1 rows, but the table has NAXIS2 = 2" write(IOBuffer(), records)
+        conform = HDU(Card[Card("XTENSION", "DUMP"), Card("BITPIX", 8), Card("NAXIS", 1), Card("NAXIS1", 3)])
+        push!(conform.data, 0x01)
+        @testthrows ArgumentError "4 values, but the header counts 3" write(IOBuffer(), conform)
+        #  an extension that has no groups has no data, and is written as it is made
+        empty = HDU(Card[Card("XTENSION", "DUMP"), Card("BITPIX", 8), Card("NAXIS", 1), Card("NAXIS1", 3), Card("PCOUNT", 0), Card("GCOUNT", 0)])
+        io = IOBuffer()
+        write(io, empty)
+        @test ismissing(empty.data) && length(take!(io)) == 2880
     end
 
 end

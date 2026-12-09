@@ -390,19 +390,42 @@ function filesource(data::NamedTuple)
 	nothing
 end
 
+#  The data of an HDU that are not read, read from the file
+function readlazy(type::Type{<:AbstractHDU}, desc::LazyArray)
+	io = openlazy(desc)
+	try
+		read(io, type, desc.format, desc.fields; desc.keywds...)
+	finally
+		close(io)
+	end
+end
+
+#  The data of an HDU that are read from a file are read when they are first accessed, and are kept, so that the array that is accessed again is the one
+#  that was read, and the changes that were made to it are not lost
 function Base.getproperty(hdu::HDU, name::Symbol)
-	if name === :data && getfield(hdu, :data) isa LazyArray
-		desc = getfield(hdu, :data)
-		io = openlazy(desc)
-		field = try
-			read(io, typeofhdu(hdu), desc.format, desc.fields; desc.keywds...)
-		finally
-			close(io)
-		end
-	else
-		field = getfield(hdu, name)
+	field = getfield(hdu, name)
+	if name === :data && field isa LazyArray
+		isnothing(field.cache[]) && (field.cache[] = readlazy(typeofhdu(hdu), field))
+		field = field.cache[]
 	end
 	field
+end
+
+"""
+	changeddata(hdu::HDU)
+
+The HDU that is written in place of `hdu`: `hdu`, if its data are not read from the file that they are in, or are read and are not changed, nor is
+the data format of its header, so that they are copied from the file as they are, with the fill after them; or the HDU of the data that were read, which are
+written from memory, if they were changed, e.g., `hdu.data[1] = 99`, or the header says another format of the data.
+"""
+function changeddata(hdu::HDU{T}) where T<:AbstractHDU
+	desc = getfield(hdu, :data)
+	desc isa LazyArray || return hdu
+	data = desc.cache[]
+	isnothing(data) && return hdu
+	mankeys, _ = getreservedkeys(getfield(hdu, :cards))
+	DataFormat(T, missing, mankeys) == desc.format && isequal(data, readlazy(T, desc)) && return hdu
+	HDU{T}(getfield(hdu, :cards), data, getfield(hdu, :wcs))
 end
 
 """
@@ -417,7 +440,8 @@ only if the data are not read (`access = :lazy` or `:mapped`).
 # Keywords
 
 - `access::Symbol=:lazy`: how the data of an HDU that is read from a file are accessed. `:lazy` is the default: the file is scanned without reading
-  the data, which are read when `hdu.data` is accessed, as an ordinary array that can be changed. `:memory` reads the data at once. `:mapped` maps
+  the data, which are read when `hdu.data` is first accessed, as an ordinary array that can be changed, and is kept, so the changes are written (see
+  [`Base.write(io::IO, hdu::HDU)`](@ref)). `:memory` reads the data at once. `:mapped` maps
   the data of the primary HDU, an IMAGE extension, a conforming HDU, and random groups that are not records in memory (see [`mapdata`](@ref)), so that
   `hdu.data` is a read-only array (for random groups and binary tables, of arrays) that reads only the values that are indexed from the file, and the
   data of the other types of HDU are lazy. The fields of arrays of variable length of a binary table are read at once. The file must not be modified while
@@ -470,6 +494,14 @@ end
 
 #  Verify the data against the header before the header is written. A type of HDU whose header does not have what the data need defines its own
 verifydata(::Type{<:AbstractHDU}, data, format::DataFormat, fields) = nothing
+
+#  The data of an array have the number of values that the header counts, which an array that is resized does not, so that the header,
+#  which is written before them, is right. The types of HDU whose data are an array use it in their `verifydata`.
+function verifylength(data::Union{Missing, AbstractArray}, format::DataFormat)
+	n = ismissing(data) ? 0 : length(data)
+	n == format.leng || throw(ArgumentError("The data have $n values, but the header counts $(format.leng). Make an HDU of the " *
+		"array to change its size."))
+end
 
 #  The data of an HDU that has no data blocks are missing. A type of HDU whose data are an array that can have an axis of length 0, i.e.,
 #  an array of no values, defines its own
@@ -555,11 +587,18 @@ physical values of floating-point stored values that were read with a BSCALE and
 with that scale and zero, and the stored values, `(value - BZERO)/BSCALE`, are written. The BSCALE and BZERO of the header of an HDU that
 is made from such data are those of the data.
 
+The data have the size that the header says, so it is an `ArgumentError`, whatever `check` is, to write an HDU whose array, or the columns
+of whose table, were resized; make an HDU of the data to change their size. (A compressed table is compressed from its columns, with the rows that
+they have.)
+
 The data of an HDU that is read from a file are not read until they are accessed (see [`fits`](@ref)), or are mapped (`access = :mapped`),
 and are written as they are, with the fill after them, by copying their bytes from the file, so a file is written as it is read,
 and the data are not decoded. The header
 may be changed, e.g., a card is added, but not the size and the type of the data, which is an `ArgumentError`, and the file must not have been modified
-since the HDU was read, which is an `ArgumentError` too. Read the data (`hdu.data`) to change them.
+since the HDU was read, which is an `ArgumentError` too. The data that are accessed (`hdu.data`) are read once, and are kept, so a change to the
+array, e.g., `hdu.data[1] = 99`, is written, as is the data of a header that says another size or type of the data, from memory; the data that are
+accessed and are not changed are copied from the file as they are, as the data that are not read are. A copy of the file that is read when the HDU is written
+is what the changed data are compared with.
 
 # Keywords
 
@@ -580,6 +619,7 @@ since the HDU was read, which is an `ArgumentError` too. Read the data (`hdu.dat
   (Sect. 4.4.2.7 of the standard), which replace the keywords of the header, if it has them
 """
 function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwds...)
+	hdu = changeddata(hdu)
 	check = get(kwds, :check, true)
 	mode = check ? (isnothing(lazysource(getfield(hdu, :data))) ? :eager : :raw) : nothing
 	task_local_storage(STRICTWRITE, mode) do

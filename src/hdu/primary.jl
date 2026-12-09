@@ -244,6 +244,8 @@ end
 #  by a BSCALE of 1 and a BZERO of 0.
 physicalfloat(fields::PrimaryField) = fields.type <: AbstractFloat && !(fields.scale == 1 && fields.zero == 0)
 
+verifydata(::Type{Primary}, data::Union{Missing, AbstractArray}, format::DataFormat, fields) = verifylength(data, format)
+
 function Base.write(io::IO, ::Type{Primary}, data::Missing, format::DataFormat,
     fields::PrimaryField; kwds...)
 end

@@ -215,12 +215,16 @@ function writearray(io::IO, heap::IOBuffer, field::BinaryField, cell; check::Boo
     end
 end
 
-#  The bytes of the variable-length arrays of the rows of the data fit in the heap of the header, whose PCOUNT bytes follow the table
+#  The data have the rows of the header, and the bytes of the variable-length arrays of the rows of the data fit in the heap of the header, whose PCOUNT bytes follow the table
 #  and the gap that THEAP leaves, so the header that is written before the data is right
 function verifydata(::Type{Bintable}, data::Union{NamedTuple, AbstractVector{<:NamedTuple}}, format::DataFormat,
     fields::Vector{BinaryField})
 
     M, N = format.shape[1], format.shape[2]
+    #  The data have the NAXIS2 rows of the header, so that no row of a column that is resized is left out
+    rows = data isa NamedTuple ? [size(column, 1) for column in data if column isa AbstractArray] : [length(data)]
+    all(==(N), rows) || throw(ArgumentError("The data have $(join(unique(rows), " and ")) rows, but the table has NAXIS2 = $N " *
+        "(Sect. 7.3.1). Make an HDU of the data to change the number of rows."))
     variable = [field for field in fields if !isnothing(field.pntr)]
     isempty(variable) && return
     #  The largest number of elements of the arrays of a field is at most the emax of its TFORMn, which is guaranteed to be the

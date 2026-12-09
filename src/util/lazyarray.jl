@@ -7,7 +7,8 @@ The lazy array file descriptor of the data of an HDU, which is read from the fil
 accessed. It is the place of the data of an HDU that a file is scanned for, so that the HDUs of the file are read
 without reading their data, which `filnam` is the absolute path of, and `mtime` is the modification time of when the HDU was read.
 The data are read from the file, or are copied as they are when the HDU is written, only if the file has not changed (see
-[`verifylazy`](@ref)).
+[`verifylazy`](@ref)). The data that are read, the first time that `hdu.data` is accessed, are kept in `cache`, so that the array that is accessed
+again is the same array, whose changes are the data that are written (see [`changeddata`](@ref)).
 """
 struct LazyArray
 	"File name"
@@ -22,7 +23,11 @@ struct LazyArray
 	fields::Union{AbstractField, AbstractVector{<:AbstractField}}
 	"HDU keywords"
 	keywds::NamedTuple
+	"The data that were read, or `nothing` if they are not"
+	cache::Base.RefValue{Any}
 end
+
+LazyArray(filnam, mtime, begpos, format, fields, keywds) = LazyArray(filnam, mtime, begpos, format, fields, keywds, Ref{Any}(nothing))
 
 """
 	verifylazy(data::LazyArray)

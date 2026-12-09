@@ -244,6 +244,8 @@ end
 #  by a BSCALE of 1 and a BZERO of 0.
 physicalfloat(fields::ImageField) = fields.type <: AbstractFloat && !(fields.scale == 1 && fields.zero == 0)
 
+verifydata(::Type{Image}, data::Union{Missing, AbstractArray}, format::DataFormat, fields) = verifylength(data, format)
+
 function Base.write(io::IO, ::Type{Image}, data::Missing, format::DataFormat,
     fields::ImageField; kwds...)
 end

@@ -118,9 +118,9 @@ an ASCII table too.
 A string cannot be `missing`.
 
 The data of the HDUs of a file are not read until they are accessed (`hdu.data`), so that a file is scanned quickly, e.g., to
-[`info`](@ref) its HDUs, and `size(hdu)` is the size of the data from the header. They are read from the file each time they are accessed,
-so the file must not have been modified since it was read, which is an `ArgumentError`, and an HDU that is written is written with the data
-as they are in the file (see [`Base.write(io::IO, hdu::HDU)`](@ref)). The keyword `access` chooses how the data of a file are accessed: `:lazy`
+[`info`](@ref) its HDUs, and `size(hdu)` is the size of the data from the header. They are read from the file when they are first accessed, and are kept, so a change to the array is
+not lost, and the file must not have been modified since it was read, which is an `ArgumentError`. An HDU that is written is written with the data
+as they are in the file, unless they were accessed and were changed, which are written from memory (see [`Base.write(io::IO, hdu::HDU)`](@ref)). The keyword `access` chooses how the data of a file are accessed: `:lazy`
 is this default, `:memory` reads all of the data at once, and `:mapped` maps the data of the primary HDU, the IMAGE extensions, the conforming
 HDUs, random groups, and the fixed-width fields of binary tables, so that `hdu.data` is a read-only array that reads only the values that are indexed (see [`mapdata`](@ref) and [`Base.read(io::IO, ::Type{HDU})`](@ref)).
 
@@ -200,8 +200,9 @@ function Base.write(file::AbstractString, hdus::AbstractVector{<:HDU}; kwds...)
     #  The data that are not read are read from their file when they are written, which opening the file for writing empties
     for (j, hdu) in enumerate(hdus)
         source = filesource(getfield(hdu, :data))
-        !isnothing(source) && isfile(file) && isfile(source.filnam) && samefile(file, source.filnam) && throw(ArgumentError(
-            "The data of HDU $j are not read, and are read from $(source.filnam), which opening it for writing empties. Write to another file."))
+        #  (the data that were read and changed are written from memory, and not from the file)
+        !isnothing(source) && !isnothing(filesource(getfield(changeddata(hdu), :data))) && isfile(file) && isfile(source.filnam) && samefile(file, source.filnam) && throw(ArgumentError(
+            "The data of HDU $j are not read, or are not changed since they were read, and are read from $(source.filnam), which opening it for writing empties. Write to another file."))
     end
     #  The HDUs are written to a file next to the file, which replaces it when they are written, so that a problem of an HDU, which is an error unless the
     #  check is turned off (see `problem`), does not leave the file empty or with some of the HDUs
