@@ -55,6 +55,7 @@ function verify!(::Type{Conform}, cards::Cards, mankeys::AbstractDict, reskeys::
             "Standard (Sect. 4.4.1.1). The primary HDU is read as a Conform HDU, and its data are not scaled."
         cards = verifyconform(cards, mankeys)
     end
+    haskey(mankeys, "XTENSION") && verifyextension(cards, mankeys)
     cards
 end
 
@@ -72,7 +73,11 @@ function createcards!(::Type{Conform}, format::DataFormat,
 
     #  A conforming extension, whose cards have its XTENSION, begins with XTENSION, BITPIX, NAXIS, the NAXISn, PCOUNT, and GCOUNT
     #  (Sect. 4.4.1.2), and has no SIMPLE
-    haskey(cards, "XTENSION") || return arrangecards!(cards, ["SIMPLE" => true; shapekeys(Conform, format)])
+    #  A header of a Conform HDU has SIMPLE = F or an XTENSION, which is how it is told from the other types when it is read, so a header with
+    #  neither is a header of a Primary HDU (SIMPLE = T) that reads back as one
+    haskey(cards, "XTENSION") || get(cards, "SIMPLE", true) === false || throw(ArgumentError("The cards of a Conform HDU have SIMPLE = F, or an " *
+        "XTENSION that is not one of the Standard, since a header with neither is read as another type of HDU."))
+    haskey(cards, "XTENSION") || return arrangecards!(cards, ["SIMPLE" => cards["SIMPLE"]; shapekeys(Conform, format)])
     arrangecards!(cards, ["XTENSION" => cards["XTENSION"]; shapekeys(Conform, format); "PCOUNT" => format.param; "GCOUNT" => format.group])
 end
 
@@ -101,6 +106,27 @@ function verifyconform(cards::Cards, mankeys::AbstractDict)
 	haskey(mankeys, "SIMPLE") || return cards
 	required = vcat(["SIMPLE", "BITPIX", "NAXIS"], ["NAXIS$j" for j = 1:get(mankeys, "NAXIS", 0)])
 	verifyorder(cards, required)
+	verifyfixed(cards, required)
+end
+
+"""
+	verifyextension(cards, mankeys)
+
+Warn if the header of a conforming extension does not begin with XTENSION, BITPIX, NAXIS, the NAXISn, PCOUNT, and GCOUNT, in that order and with
+no other keyword between them (Sect. 4.4.1.2 of the standard), if the values of these keywords are not in fixed format (Sect. 4.4.1), or if PCOUNT or
+GCOUNT is missing, which are 0 and 1 then, and return the cards unchanged. The file is read and written as it is, so the cards are not reordered or
+reformatted. The NAXIS value of `mankeys` must be valid, as `verifyarray` checks.
+"""
+function verifyextension(cards::Cards, mankeys::AbstractDict)
+	#  The values of PCOUNT and GCOUNT are those that the data are read with if they are missing
+	for (key, value) in ("PCOUNT" => 0, "GCOUNT" => 1)
+		haskey(mankeys, key) || @problem "$key is missing, but it is a mandatory keyword of an extension (Sect. 4.4.1.2), and has the value " *
+			"$value. It is read as $value."
+	end
+	#  A keyword that is missing is warned about above, and is not in the order
+	required = filter(key -> haskey(mankeys, key), vcat(["XTENSION", "BITPIX", "NAXIS"], ["NAXIS$j" for j = 1:get(mankeys, "NAXIS", 0)],
+		["PCOUNT", "GCOUNT"]))
+	verifyorder(cards, required; section = "Sect. 4.4.1.2", names = "XTENSION, BITPIX, NAXIS, the NAXISn, PCOUNT, and GCOUNT")
 	verifyfixed(cards, required)
 end
 

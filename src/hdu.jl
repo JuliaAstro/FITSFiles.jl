@@ -29,7 +29,10 @@ Tuple or NamedTuple as a Bintable. If mandatory cards are provided, then
 they are used to determine the HDU type. Otherwise, the HDU type must be
 specified.
 
-HDU types are: Primary, Random, Image, Table, Bintable, and Conform.
+HDU types are: Primary, Random, Image, Table, Bintable, and Conform. The cards of a
+Conform HDU, the HDU of a header that no other type has, are given: `SIMPLE = F`, or
+an `XTENSION` that is not one of the Standard, since a header with neither is read as
+another type, so `HDU(Conform)` is an error.
 
 # Arguments
 
