@@ -287,6 +287,14 @@
         nogroups = ["XTENSION= 'FOREIGN '", kw("BITPIX", 16), kw("NAXIS", 1), kw("NAXIS1", 3), kw("PCOUNT", 0), kw("GCOUNT", 0)]
         @test ismissing(reading(filebytes(nogroups, UInt8[])).data)
 
+        #  a negative PCOUNT or GCOUNT, which the size of the data cannot be determined from, is an error, e.g., of an IMAGE
+        #  extension, which is read as a Conform HDU
+        negative(type, pcount, gcount) = filebytes(["XTENSION= '$type'", bitpix, naxis, naxis1, kw("PCOUNT", pcount), kw("GCOUNT", gcount)], data)
+        @test_throws ArgumentError("PCOUNT must be non-negative, but its value is -3.") reading(negative("FOREIGN ", -3, 1))
+        @test_throws ArgumentError("GCOUNT must be non-negative, but its value is -1.") reading(negative("DUMP    ", 0, -1))
+        @test_logs (:warn, r"XTENSION is IMAGE") @test_throws ArgumentError("PCOUNT must be non-negative, but its value is -3.") reading(
+            negative("IMAGE   ", -3, 1))
+
         #  but the other mandatory keywords must conform
         @test_throws ArgumentError("BITPIX must be one of 8, 16, 32, 64, -32, or -64, but its value is 12.") reading(
             filebytes([simplef, kw("BITPIX", 12), naxis, naxis1], data))

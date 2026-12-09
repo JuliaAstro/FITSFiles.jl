@@ -190,10 +190,10 @@
         path = newfile("access.fits", [HDU(Primary, data), HDU(Image, fdata, Card{<:Any}[Card("BSCALE", 2.0), Card("BZERO", 10.0)]), table])
         original = read(path)
         bytesof(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
-        #  the data are lazy by default, as they were, and are all lazy if they are, which are read each time that they are accessed
+        #  the data are lazy by default, as they were, and are all lazy if they are, which are read when they are first accessed, and are kept
         lazy = fits(path)
         @test all(hdu -> getfield(hdu, :data) isa FITSFiles.LazyArray, lazy) && fits(path; access = :lazy)[1].data == data
-        @test lazy[1].data isa Array && lazy[1].data !== lazy[1].data
+        @test lazy[1].data isa Array && lazy[1].data === lazy[1].data
         #  the data are read at once if the access is :memory, and are those that are read from a buffer
         memory = fits(path; access = :memory)
         @test !any(hdu -> getfield(hdu, :data) isa FITSFiles.LazyArray, memory) && memory[1].data == data && memory[1].data isa Array
@@ -226,7 +226,7 @@
         cards["NAXIS1"] = 4
         @testthrows ArgumentError r"The header of the HDU has a data format that is not that of the data of the file that were not read" bytesof(
             [HDU{Primary}(cards, mapped[1].data)])
-        @testthrows ArgumentError r"The data of HDU 1 are not read, and are read from .*access\.fits, which opening it for writing empties" write(path, mapped)
+        @testthrows ArgumentError r"The data of HDU 1 are not read, or are not changed since they were read, and are read from .*access\.fits, which opening it for writing empties" write(path, mapped)
         @testthrows ArgumentError r"The data of HDU 2 are not read" write(path, [HDU(Primary), mapped[2]])
         @test read(path) == original
         #  the file that was modified after the HDU was read is an error when the data are written, but the array is the data that were mapped
@@ -340,7 +340,7 @@
         hdus = fits(path; access = :mapped)
         @test hdus[1].data isa NamedTuple && hdus[1].data.data isa FITSFiles.ScaledArray && hdus[1].data === hdus[1].data
         @test bytesof(hdus) == original && bytesof(hdus; checksum = true) == bytesof(fits(path; access = :memory); checksum = true)
-        @testthrows ArgumentError r"The data of HDU 1 are not read, and are read from .*access_groups\.fits" write(path, hdus)
+        @testthrows ArgumentError r"The data of HDU 1 are not read, or are not changed since they were read, and are read from .*access_groups\.fits" write(path, hdus)
         @test read(path) == original
         @test getfield(fits(path; access = :mapped, record = true)[1], :data) isa FITSFiles.LazyArray
         @test_throws ArgumentError("The data of random groups that are records cannot be mapped.") mapdata(fits(path; record = true)[1])
@@ -392,7 +392,7 @@
         hdus = fits(path; access = :mapped)
         @test bytesof(hdus) == read(path) && bytesof(hdus; checksum = true) == bytesof(fits(path; access = :memory); checksum = true)
         @test FITSFiles.lazysource(hdus[2].data) isa FITSFiles.LazyArray
-        @testthrows ArgumentError r"The data of HDU 2 are not read, and are read from .*rawtable\.fits" write(path, hdus)
+        @testthrows ArgumentError r"The data of HDU 2 are not read, or are not changed since they were read, and are read from .*rawtable\.fits" write(path, hdus)
         @test read(path) == bytesof(hdus)
         #  the scale, the offsets of Table 19, and the undefined values
         cards = Card{<:Any}[Card("TZERO1", 32768), Card("TSCAL2", 0.5), Card("TZERO2", 1.0), Card("TNULL3", -1), Card("TSCAL4", 2.5), Card("TZERO4", 10.0),
@@ -419,7 +419,7 @@
         hdus = fits(path; access = :mapped)
         @test isnothing(FITSFiles.lazysource(hdus[2].data)) && FITSFiles.filesource(hdus[2].data) isa FITSFiles.LazyArray
         @test bytesof(hdus) == bytesof(fits(path; access = :memory))
-        @testthrows ArgumentError r"The data of HDU 2 are not read, and are read from .*mixed\.fits" write(path, hdus)
+        @testthrows ArgumentError r"The data of HDU 2 are not read, or are not changed since they were read, and are read from .*mixed\.fits" write(path, hdus)
         other = joinpath(dir, "mixed2.fits")
         write(other, hdus)
         @test bytesof(fits(other; access = :memory)) == bytesof(fits(path; access = :memory))
