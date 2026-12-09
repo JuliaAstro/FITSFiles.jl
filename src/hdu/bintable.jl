@@ -93,12 +93,15 @@ unchanged.
 function parsedims(value::Union{AbstractString, Nothing}, j::Integer)
     isnothing(value) && return nothing
     isempty(strip(value)) && return nothing
+    dims = tdimshape(value)
+    isnothing(dims) && @problem "TDIM$j is not of the form (l,m,n...), so it is ignored: $(repr(value))"
+    dims
+end
+
+#  The dimensions of a value of the form `(l,m,n...)`, or nothing if it is not of this form (see `parsedims`)
+function tdimshape(value::AbstractString)
     m = match(r"^\s*\(\s*(\d+(?:\s*,\s*\d+)*)\s*\)\s*$", value)
-    if isnothing(m)
-        @problem "TDIM$j is not of the form (l,m,n...), so it is ignored: $(repr(value))"
-        return nothing
-    end
-    Tuple(parse.(Int, split(m[1], ",")))
+    isnothing(m) ? nothing : Tuple(parse.(Int, split(m[1], ",")))
 end
 parsedims(value, j::Integer) = (@problem "TDIM$j is not a string, so it is ignored: $(repr(value))"; nothing)
 
@@ -1090,7 +1093,6 @@ function mappedcolumn(bytes::Vector{UInt8}, field::BinaryField, format::DataForm
         #  The bits of a row are a vector, or an array of the dimensions TDIMn if there are two or more and they have no more elements
         dims = field.dims
         n = isnothing(dims) || length(dims) < 2 ? nothing : prod(dims)
-        !isnothing(n) && leng > 0 && warnshortarrays(field, dims, n > leng ? N : 0)
         cell(bits) = isnothing(n) || n > length(bits) ? bits : reshape(bits[1:n], dims)
         column = MappedColumn(bytes, format.shape[1], offset, (N,), leng, sizeofbitvector(leng), raw -> map(cell, raw), cell,
             [falses(leng)], source)
@@ -1273,7 +1275,7 @@ function applydims(column, field::BinaryField)
         #  The cells of a variable-length array, or of a bit array, are the elements of the arrays that are the rows. An array has at least the
         #  elements that the dimensions have (Sect. 7.3.2), and is not reshaped if it has fewer, which is a warning, but not for an array of no
         #  elements, which TDIMn is not applicable to.
-        isnothing(field.pntr) && !(field.type <: BitVector) || warnshortarrays(field, dims, count(cell -> 0 < length(cell) < n, column))
+        isnothing(field.pntr) || warnshortarrays(field, dims, count(cell -> 0 < length(cell) < n, column))
         return map(cell -> n <= length(cell) ? reshape(cell[1:n], dims) : cell, column)
     end
     isnothing(arraydims(field)) && return column
@@ -1287,15 +1289,10 @@ function warnshortarrays(field::BinaryField, dims, short::Integer)
 end
 
 #  The dimensions TDIMn of the array of each row of a field of numbers, if they are used: there are two or more, and they have no more elements than
-#  the field has, which is a warning if they have more (Sect. 7.3.2). They are nothing if they are not used.
+#  the field has (Sect. 7.3.2), which `verifydims` checks. They are nothing if they are not used.
 function arraydims(field::BinaryField)
     dims = field.dims
-    (isnothing(dims) || length(dims) < 2) && return nothing
-    if prod(dims) > field.leng
-        @warn "TDIM of field $(field.name), $(join(dims, " × ")), has $(prod(dims)) elements, more than the $(field.leng) of its TFORM " *
-            "(Sect. 7.3.2), so it is not used."
-        return nothing
-    end
+    (isnothing(dims) || length(dims) < 2 || prod(dims) > field.leng) && return nothing
     dims
 end
 
@@ -1637,6 +1634,7 @@ function verifyfieldkeys(::Type{Bintable}, mankeys::AbstractDict, reskeys::Abstr
             "is not a value of the $nulltype of its field, from $(typemin(nulltype)) to $(typemax(nulltype)) (Sect. 7.3.2), so no " *
             "value is undefined. The undefined values cannot be written."
         verifyextremes(reskeys, j, type)
+        verifydims(reskeys, j, form)
         disp = get(reskeys, "TDISP$j", nothing)
         if disp isa AbstractString && !occursin(TDISPFORM, strip(disp))
             @problem "TDISP$j must be a display format of Table 20 (Sect. 7.3.2), but its value is $(repr(disp)). It is read as it is."
@@ -1659,6 +1657,22 @@ function verifyfieldkeys(::Type{Bintable}, mankeys::AbstractDict, reskeys::Abstr
         end
     end
     nothing
+end
+
+#  The dimensions of TDIMn have no more elements than the field has, whose repeat count is that of its TFORMn (Sect. 7.3.2). An array of a
+#  variable-length field has as many elements as its row says, a field of one dimension or of no elements has no use of the dimensions, so they are
+#  not checked here. The bits of a field of type X are elements too, and the repeat count is the number of bits. A malformed value is not checked either, since `parsedims` says that it is not read.
+function verifydims(reskeys::AbstractDict, j::Integer, form::AbstractString)
+    value = get(reskeys, "TDIM$j", nothing)
+    value isa AbstractString || return
+    dims = tdimshape(value)
+    (isnothing(dims) || length(dims) < 2) && return
+    count, pointer = match(TFORMFORM, rstrip(form))
+    isempty(pointer) || return
+    leng = isempty(count) ? 1 : parse(Int, count)
+    #  a field of no elements has no use of the dimensions either
+    0 < leng < prod(dims) && @problem "TDIM$j, $(join(dims, " × ")), has $(prod(dims)) elements, more than the $leng of TFORM$j " *
+        "(Sect. 7.3.2). It is read as it is, so TDIM$j is not used."
 end
 
 #  The minimum and maximum values of a column, TDMINn and TDMAXn, and the minimum and maximum valid values, TLMINn and TLMAXn, have the data

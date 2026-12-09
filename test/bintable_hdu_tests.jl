@@ -1557,10 +1557,22 @@
         bytes = tablebytes(["TFORM1  = '4I      '", "TDIM1   = '(3,1)   '"], 8, 2, data)
         hdu = read(IOBuffer(bytes), HDU)
         @test hdu.data.column1 == reshape(Int16[1, 5, 2, 6, 3, 7], 2, 3, 1)
-        #  and more elements than TFORMn has are ignored with a warning
+        #  and more elements than TFORMn has are ignored with a warning, once, and are an error when the HDU is written, unless the check is turned off
         bytes = tablebytes(["TFORM1  = '4I      '", "TDIM1   = '(3,2)   '"], 8, 2, data)
-        hdu = @test_logs (:warn, r"TDIM of field column1, 3 × 2, has 6 elements, more than the 4 of its TFORM") read(IOBuffer(bytes), HDU)
+        hdu = @test_logs (:warn, r"TDIM1, 3 × 2, has 6 elements, more than the 4 of TFORM1 \(Sect. 7.3.2\). It is read as it is, so TDIM1 is not used") read(IOBuffer(bytes), HDU)
         @test hdu.data.column1 == Int16[1 2 3 4; 5 6 7 8]
+        @testthrows ArgumentError r"TDIM1, 3 × 2, has 6 elements, more than the 4 of TFORM1 .* Use check = false to write it" write(IOBuffer(), hdu)
+        lenient = IOBuffer()
+        @test_logs (:warn, r"TDIM1, 3 × 2, has 6 elements") write(lenient, hdu; check = false)
+        @test take!(lenient) == bytes
+        #  the same for the data that are made, whose TDIM1 is a card, but not for dimensions that the field holds, for an array of variable length,
+        #  whose rows have as many elements as their descriptors say, or for a field of one dimension
+        hdu = HDU(Bintable, (a = Int16[1 2 3 4; 5 6 7 8],), Card{<:Any}[Card("TDIM1", "(3,2)")])
+        @testthrows ArgumentError r"TDIM1, 3 × 2, has 6 elements, more than the 4 of TFORM1" write(IOBuffer(), hdu)
+        for (column, dims) in ((Int16[1 2 3 4; 5 6 7 8], "(2,2)"), (Int16[1 2 3 4; 5 6 7 8], "(4)"), ([Int16[1, 2, 3, 4], Int16[5, 6]], "(2,2)"))
+            hdu = HDU(Bintable, (a = column,), Card{<:Any}[Card("TDIM1", dims)])
+            @test_logs write(IOBuffer(), hdu)
+        end
 
         #  arrays of strings, whose first dimension is the number of characters of a string
         text = collect(codeunits("abcdef" * "ghijkl"))
@@ -2427,10 +2439,14 @@
         #  and the bit arrays, which are all of the repeat count of the field, whether they are read, or mapped
         bits = (b = [BitVector([1, 0, 1]), BitVector([0, 1, 1])],)
         path = joinpath(mktempdir(), "bits.fits")
-        write(path, [HDU(Primary), HDU(Bintable, bits, Card{<:Any}[Card("TDIM1", "(2,3)")])])
-        @test_logs (:warn, r"TDIM of field b, 2 × 3, has 6 elements, but 2 of its arrays have fewer") fits(path; access = :memory)
-        @test_logs (:warn, r"TDIM of field b, 2 × 3, has 6 elements, but 2 of its arrays have fewer") fits(path; access = :mapped)
-        @test_logs fits(path)
+        short = HDU(Bintable, bits, Card{<:Any}[Card("TDIM1", "(2,3)")])
+        @testthrows ArgumentError r"TDIM1, 2 × 3, has 6 elements, more than the 3 of TFORM1 .* Use check = false to write it" write(path, [HDU(Primary), short])
+        @test_logs (:warn, r"TDIM1, 2 × 3, has 6 elements, more than the 3 of TFORM1") write(path, [HDU(Primary), short]; check = false)
+        #  which is a warning of the header, once, and the bits are not reshaped, whether they are read, or mapped
+        for access in (:memory, :mapped)
+            @test_logs (:warn, r"TDIM1, 2 × 3, has 6 elements, more than the 3 of TFORM1 \(Sect. 7.3.2\). It is read as it is, so TDIM1 is not used") fits(path; access)
+        end
+        @test (@test_logs (:warn, r"TDIM1, 2 × 3") fits(path; access = :memory))[2].data.b == bits.b
         write(path, [HDU(Primary), HDU(Bintable, (b = [BitVector([1, 0, 1, 1, 0, 0]), BitVector([0, 1, 1, 0, 0, 1])],), Card{<:Any}[Card("TDIM1", "(2,3)")])])
         @test_logs fits(path; access = :memory)
         @test_logs fits(path; access = :mapped)

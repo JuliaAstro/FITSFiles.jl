@@ -382,10 +382,13 @@
         for (type, field, first) in ((Primary, FITSFiles.PrimaryField(Int16, 0f0, 1f0, nothing, nothing, nothing), "SIMPLE"),
             (Image, FITSFiles.ImageField(Int16, 0f0, 1f0, nothing, nothing, nothing), "XTENSION"),
             (FITSFiles.Conform, FITSFiles.ConformField(), "SIMPLE"))
-            kards = FITSFiles.createcards!(type, fmt, field, Card{<:Any}[])
+            #  the header of a Conform HDU has SIMPLE = F, since one that has neither it nor an XTENSION is read as another type of HDU
+            given = type === FITSFiles.Conform ? Card{<:Any}[Card("SIMPLE", false)] : Card{<:Any}[]
+            kards = FITSFiles.createcards!(type, fmt, field, given)
             #  an IMAGE header has PCOUNT of 0 and GCOUNT of 1 (Sect. 7.1.1)
             @test [c.key for c in kards] == [first, "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", (type === Image ? ["PCOUNT", "GCOUNT"] : [])...]
         end
+        @testthrows ArgumentError r"have SIMPLE = F, or an XTENSION" FITSFiles.createcards!(FITSFiles.Conform, fmt, FITSFiles.ConformField(), Card{<:Any}[])
     end
 
     ####    Test the padding of the XTENSION value    ####
@@ -830,9 +833,23 @@
         @test length(take!(io)) == 2880 * 2
     end
 
+    @testset "Conform cards" begin
+        #  the cards of a Conform HDU have SIMPLE = F or an XTENSION, since a header with neither is read as a primary HDU
+        @testthrows ArgumentError r"have SIMPLE = F, or an XTENSION" HDU(FITSFiles.Conform)
+        @testthrows ArgumentError r"have SIMPLE = F, or an XTENSION" HDU(FITSFiles.Conform, missing, Card{<:Any}[Card("BITPIX", 8)])
+        @testthrows ArgumentError r"have SIMPLE = F, or an XTENSION" HDU(FITSFiles.Conform, missing, Card{<:Any}[Card("SIMPLE", true)])
+        hdu = @test_logs (:warn, r"SIMPLE is F") (:warn, r"Keyword 2 of the header is END") HDU(FITSFiles.Conform, missing, Card{<:Any}[Card("SIMPLE", false)])
+        @test hdu.cards["SIMPLE"] === false && hdu.cards["BITPIX"] == 32
+        #  and one with an XTENSION is arranged with its mandatory keywords
+        hdu = @test_logs (:warn, r"PCOUNT is missing") (:warn, r"GCOUNT is missing") HDU(FITSFiles.Conform, missing,
+            Card{<:Any}[Card("XTENSION", "FOREIGN"), Card("BITPIX", 8)])
+        @test [card.key for card in hdu.cards[1:5]] == ["XTENSION", "BITPIX", "NAXIS", "PCOUNT", "GCOUNT"]
+    end
+
     @testset "Conform without data" begin
         #  a Conform HDU that has no data is written as its header, with the checksum too, which writes the data that are missing
-        hdu = HDU(FITSFiles.Conform, missing)
+        hdu = HDU(FITSFiles.Conform, missing, Card{<:Any}[Card("XTENSION", "FOREIGN"), Card("BITPIX", 8), Card("NAXIS", 0), Card("PCOUNT", 0),
+            Card("GCOUNT", 1)])
         @test ismissing(hdu.data)
         plain, summed = IOBuffer(), IOBuffer()
         write(plain, hdu)

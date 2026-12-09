@@ -287,6 +287,24 @@
         nogroups = ["XTENSION= 'FOREIGN '", kw("BITPIX", 16), kw("NAXIS", 1), kw("NAXIS1", 3), kw("PCOUNT", 0), kw("GCOUNT", 0)]
         @test ismissing(reading(filebytes(nogroups, UInt8[])).data)
 
+        #  the mandatory keywords of an extension are the first keywords, in order and in fixed format (Sect. 4.4.1.2), and a PCOUNT or GCOUNT that is missing
+        #  is read as 0 or 1, which is an error when the HDU is written, unless the check is turned off
+        xtension, pcount, gcount = "XTENSION= 'FOREIGN '", kw("PCOUNT", 0), kw("GCOUNT", 1)
+        ordered = [xtension, kw("BITPIX", 16), kw("NAXIS", 0), pcount, gcount]
+        @test_logs written(reading(filebytes(ordered, UInt8[])))
+        for (cards, pattern) in (
+            ([xtension, kw("BITPIX", 16), kw("NAXIS", 0), gcount], r"PCOUNT is missing, but it is a mandatory keyword of an extension \(Sect. 4.4.1.2\), and has the value 0"),
+            ([xtension, kw("BITPIX", 16), kw("NAXIS", 0), pcount], r"GCOUNT is missing, but it is a mandatory keyword of an extension \(Sect. 4.4.1.2\), and has the value 1"),
+            ([xtension, "OBJECT  = 'x'", kw("BITPIX", 16), kw("NAXIS", 0), pcount, gcount], r"Keyword 2 of the header is OBJECT, but the Standard requires BITPIX \(Sect. 4.4.1.2\)"),
+            ([xtension, kw("BITPIX", 16), kw("NAXIS", 0), gcount, pcount], r"Keyword 4 of the header is GCOUNT, but the Standard requires PCOUNT \(Sect. 4.4.1.2\)"),
+            ([xtension, "BITPIX  = 16", kw("NAXIS", 0), pcount, gcount], r"The value of BITPIX is not in fixed format \(Sect. 4.4.1\)"))
+            bytes = filebytes(cards, UInt8[])
+            hdu = @test_logs (:warn, pattern) reading(bytes)
+            @test hdu isa HDU{Conform}
+            @testthrows ArgumentError pattern written(hdu; check = true)
+            @test @test_logs((:warn, pattern), written(hdu)) == codeunits(bytes)
+        end
+
         #  a negative PCOUNT or GCOUNT, which the size of the data cannot be determined from, is an error, e.g., of an IMAGE
         #  extension, which is read as a Conform HDU
         negative(type, pcount, gcount) = filebytes(["XTENSION= '$type'", bitpix, naxis, naxis1, kw("PCOUNT", pcount), kw("GCOUNT", gcount)], data)
