@@ -1,0 +1,44 @@
+# Changelog
+
+## v0.4.0 (2026-12-09)
+
+Changes since v0.3.2. The numbers are those of the pull requests.
+
+### Breaking changes
+
+- **Writing is strict.** `write` raises an error for a problem that `read` only warns about (e.g., HDUs that are not in order, or a value that does not fit its field), unless `check = false` is given (#113). The data of a Table or a Bintable win over the cards that describe them (#99, #110).
+- **The lowest Julia version is 1.10** (it was 1.8), and it is tested in CI (#165).
+- An `HDU` has a third field, `wcs`, which holds its world-coordinate systems (#118), and `size(hdu)` is the size from the cards for every type of HDU, which for a Table or a Bintable is `(NAXIS1, NAXIS2)` (#100).
+- The compression algorithms are compression types (`Rice`, `Gzip`, `PLIO`, `HCompress`, `NoCompression`) with two-argument `encode(type, data)` and `decode(type, bytes)` methods, and the type piracy of the earlier byte codecs is removed (#139, #164).
+- `CardType` and `CommentCard` are no longer exported.
+
+### Added
+
+- **Tile-compressed images and tables:** `ZImage` and `ZTable` read and write Rice, GZIP_1, GZIP_2, PLIO, and H-compress tiles, with quantization of floating-point values, subtractive dithering, `NULL_PIXEL_MASK`, and the restored header of the compressed HDU. The encoders work in one pass and are byte-identical to those of cfitsio (#141 to #152; see `docs/src/compression.md`).
+- **World-coordinate systems:** `hdu.wcs` reads, checks, and writes the WCSs of an HDU, including the celestial projections, the spectral axes (and their frames), the time axes and the time scales, the table-lookup (`-TAB`) axes, the SIP, TPV, TNX, ZPX, and Paper IV distortions, the WCSs of the columns of a table, and the plate solution of the Digitized Sky Survey. They use the registered WorldCoordinates.jl (#116 to #137, #153, #155, #168).
+- **Lazy and mapped data:** the data of an HDU are read when `hdu.data` is accessed, are written by copying when they are not changed, and `access = :mapped` maps the array, the random groups, and the fixed-width fields of a binary table (#82, #101 to #106, #114).
+- **INHERIT:** `hdus[j, key]` looks in the primary header if an extension has `INHERIT = T` (#163).
+- **Units:** a backend for DynamicQuantities.jl (a package extension), and logarithmic units (#59, #60, #166).
+- **Display formats:** `TDISPn` is applied by `show`, which shows the first rows of a Table, Bintable, or ZTable, and `DisplayFormat` and `encode` give the text of a value (#166, #171).
+- **Files:** a file that is compressed as a whole is uncompressed when it is read, by its first bytes: gzip and `compress` (`.Z`), and bzip2, xz, and zip through the packages CodecBzip2, CodecXz, and ZipArchives, which are loaded by the user. A URL (`http`, `https`, `ftp`, and `file`) is downloaded and read (#171, #172).
+- **Random groups,** the **IMAGE** extension, and the **Conform** extension are created, verified, written, and tested against Sects. 4 to 6 of the standard, with the checksums (#62 to #81, #169).
+- The `exponent` keyword of `Card` (#107), vectors of one type of HDU (#100), and the `heapoffset` keyword of a Bintable, which writes the gap before its heap (`THEAP`, #152).
+- The scale and the offset of the data are applied in at least double precision (#58).
+
+### Fixed and checked
+
+- **Bintable:** the bit order, the widths of fields, strings, variable-length arrays, the heap and its gap, scaled floats, `TNULLn`, `TDIMn`, `TLMINn`, and `TDISPn` are read and checked against Sect. 7.3 (#90 to #94, #108 to #111, #152, #157, #158, #159, #169).
+- **Table (ASCII):** the review of Sect. 7.2: matching the data to the fields by name, exact integers, `BigInt`, the digits of reals, and the limits of the size (#95 to #99, #112).
+- **Image and Primary:** integer data are read exactly, and the unsigned types of Table 11, the empty arrays, BLANK, and the verification of the keywords are fixed (#65, #66, #89, #114, #115).
+- **Header and cards:** the keyword lookup, `CONTINUE` cards, `END`, typed lists of cards, and the digits of the real values (#97, #156, #160, #161, #162).
+- **Verification:** the mandatory keywords of each HDU, the order of the HDUs, the CHECKSUM and DATASUM keywords, the names and versions of extensions, and the fill of the last block (#56, #61 to #72, #80, #85 to #87, #168, #169).
+- **Writes:** the data of a resized array, negative counts, and lazy data that were edited (#167).
+
+### Performance
+
+- A binary table is written a column at a time: 1e6 rows of 4 numeric columns takes 11 ms where it took 2039 ms, and cfitsio takes 137 ms (#170).
+- The fixed-width columns of a Bintable are read a chunk of rows at a time, and the keywords are looked up without making strings (#102, #162).
+
+### Documentation and infrastructure
+
+- The docs site covers cards, compression, and world coordinates; the tests run from Julia 1.10 to nightly in CI (#52, #53, #54, #57, #83, #88, #165).
