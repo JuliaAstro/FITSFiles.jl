@@ -87,6 +87,10 @@ end
     narrow = sprint(show, MIME"text/plain"(), wide; context = :displaysize => (24, 40))
     @test occursin("column1", narrow) && !occursin("column8", narrow) && occursin("more field", narrow)
 
+    #  a compressed table is shown as the table that it is
+    ztable = HDU(ZTable, (a = [1.5, 2.25], b = ["x", "yz"]), [Card("TDISP1", "F6.1")]; compression = "GZIP_1")
+    @test split(shown(ztable), '\n')[2:end] == ["        a   b", "      1.5   x", "      2.2  yz"]
+
     #  records are shown as the columns are, a table that has no rows has its names, and an HDU that is not a table has only its summary
     records = HDU(Bintable, [(a = 1, b = "x"), (a = 2, b = "y")]; )
     @test split(shown(records), '\n')[2:end] == ["      a  b", "      1  x", "      2  y"]

@@ -108,7 +108,7 @@ The cards of the extension are not changed, and a file is written as it was read
 A file that is gzip-compressed, e.g., `image.fits.gz`, is uncompressed when it is read, whatever its name is, since it is known by the two bytes that begin a gzip stream (RFC 1952). It is
 read from memory, so its HDUs are not lazy, and `access = :mapped`, which reads a file as it is, is an `ArgumentError` for it. The file is not changed, and an HDU that is written is
 written uncompressed. A file of several gzip streams is the bytes of all of them (see [`FITSFiles.gunzip`](@ref)). This is a compression of the whole file and not of the data of an HDU,
-which is [`ZImage`](@ref) and [`ZTable`](@ref) (Sect. 10 of the standard).
+which is `ZImage` and `ZTable` (Sect. 10 of the standard).
 
 The default data structure for Random and Bintable HDUs is a named tuple of arrays.
 
