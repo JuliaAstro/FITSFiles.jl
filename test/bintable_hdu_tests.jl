@@ -2686,4 +2686,50 @@
         @test_throws "the type of a field of missing values cannot be determined" FITSFiles.definedvalue(Union{Missing, Symbol}[missing])
     end
 
+    ####    Test that the columns of numbers are written a column at a time, with the bytes that the cells have
+
+    @testset "table written by columns" begin
+        written(hdu; kwds...) = (io = IOBuffer(); write(io, hdu; kwds...); take!(io))
+        #  the columns of numbers of the type of their field, of one value or of many in a row, are written as the cells are, whether the data are columns or records
+        n = 37
+        columns = (b = UInt8.(1:n), i = Int16.(-n:-1), j = Int32.(1:n) .* 100_000, k = Int64.(1:n) .* 10^12, e = Float32.(1:n) ./ 7, d = collect(1:n) ./ 3,
+            m = Int32[10i + k for i in 1:n, k in 1:3], x = Float32[i + 100k for i in 1:n, k in 1:2, l in 1:2])
+        records = [NamedTuple{keys(columns)}(Tuple(ndims(column) == 1 ? column[r] : copy(selectdim(column, 1, r)) for column in values(columns))) for r in 1:n]
+        by_columns, by_records = HDU(Bintable, columns), HDU(Bintable, records)
+        @test written(by_columns) == written(by_records)
+        @test length(written(by_columns)) == 2880 * 2 && by_columns.cards["TDIM8"] == "(2,2)"
+        again = read(IOBuffer(written(by_columns)), HDU).data
+        @test all(key -> again[key] == columns[key], keys(columns))
+        #  and with the fields that are written a cell at a time between them, and the bytes of a row that no field has
+        mixed = (s = ["a$j" for j in 1:n], i = columns.i, v = [Int16.(1:rem(j, 4)) for j in 1:n], u = UInt16.(1:n), l = iseven.(1:n), d = columns.d)
+        cards = Card{<:Any}[Card("TFORM1", "4A"), Card("TFORM2", "1I"), Card("TFORM6", "1D"), Card("TFORM7", "3B")]
+        hdu = HDU(Bintable, (; mixed..., pad = UInt8[j for j in 1:n, k in 1:3]), cards)
+        records = [NamedTuple{keys(hdu.data)}(Tuple(column isa AbstractMatrix ? column[r, :] : column[r] for column in values(hdu.data))) for r in 1:n]
+        @test written(hdu) == written(HDU(Bintable, records, cards))
+        again = read(IOBuffer(written(hdu)), HDU).data
+        @test again.s == mixed.s && again.i == mixed.i && again.v == mixed.v && again.u == mixed.u && again.l == mixed.l && again.d == mixed.d
+        #  the values that are scaled, or are undefined, are not written as they are: the values are the stored values, which are scaled when they are read
+        scaled = HDU(Bintable, (a = Int16[1, 2, 3],), Card{<:Any}[Card("TSCAL1", 2), Card("TZERO1", 10)])
+        @test read(IOBuffer(written(scaled)), HDU).data.a == Float32[12, 14, 16]
+        undefined = HDU(Bintable, (a = Union{Missing, Int16}[1, missing, 3],), Card{<:Any}[Card("TNULL1", -1)])
+        @test isequal(read(IOBuffer(written(undefined)), HDU).data.a, Union{Missing, Int16}[1, missing, 3])
+        #  the rows are made in blocks, so a table that has more rows than a block has is the same
+        width = 8 + 8 + 2
+        rows = FITSFiles.ROWBLOCKBYTES ÷ width * 2 + 5
+        big = (a = Int32.(1:rows) .% 1000, b = Float64.(1:rows), c = Int16.((1:rows) .% 100))
+        hdu = HDU(Bintable, big)
+        @test hdu.cards["NAXIS1"] == width
+        bytes = written(hdu)
+        @test length(bytes) == 2880 * (1 + cld(width * rows, 2880))
+        again = read(IOBuffer(bytes), HDU).data
+        @test again.a == big.a && again.b == big.b && again.c == big.c
+        #  the bytes of a field that its TFORMn does not say is an error, so that the fields after it are not shifted
+        mankeys, reskeys = FITSFiles.getreservedkeys(HDU(Bintable, (s = ["ab"],)).cards)
+        format = FITSFiles.DataFormat(Bintable, missing, mankeys)
+        field = only(FITSFiles.FieldFormat(Bintable, format, reskeys, missing))
+        short = FITSFiles.BinaryField(field.name, field.pntr, field.type, 1:1, field.leng, field.supp, field.unit, field.disp, field.dims,
+            field.zero, field.scale, field.null, field.dmin, field.dmax, field.lmin, field.lmax)
+        @testthrows ArgumentError r"Field s has 2 bytes in row 1, but its TFORMn has 1" write(IOBuffer(), Bintable, (s = ["ab"],), format, [short])
+    end
+
 end

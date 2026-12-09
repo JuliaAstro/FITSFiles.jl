@@ -161,19 +161,36 @@ function Base.write(io::IO, ::Type{Bintable}, data::Union{AbstractArray, NamedTu
     M, N = format.shape[1], format.shape[2]
     if N > 0
         heap = IOBuffer()
-        #  The bytes of a row that no field has are written as zeros
-        unused = zeros(UInt8, M - sum(length(field.slice) for field in fields; init = 0))
-        foreach(field -> checkcolumn(data, field, N; check = get(kwds, :check, true)), fields)
-        for j=1:N
-            for field in fields
-                cell = getcell(Bintable, data, field, j)
-                if isnothing(field.pntr)
-                    write(io, field, flatten(cell); physical = physicalscale(data, field), kwds...)
-                elseif field.leng > 0
-                    writearray(io, heap, field, cell; check = get(kwds, :check, true))
+        check = get(kwds, :check, true)
+        #  The columns of numbers of the type of their field, which are the stored values, are written as they are, a column at a time (see `fastcolumn`),
+        #  and the other fields a cell at a time. The rows are made in blocks of a few megabytes, and the bytes of a row that no field has are zeros.
+        fast = [fastcolumn(data, field, N) for field in fields]
+        foreach((field, column) -> isnothing(column) && checkcolumn(data, field, N; check), fields, fast)
+        cell = IOBuffer()
+        #  (rows of no bytes, whose fields have no elements, are all made at once)
+        rows = M == 0 ? N : max(1, ROWBLOCKBYTES ÷ M)
+        for top in 1:rows:N
+            bottom = min(top + rows - 1, N)
+            table = zeros(UInt8, M, bottom - top + 1)
+            for (field, column) in zip(fields, fast)
+                if !isnothing(column)
+                    storecolumn!(table, field, column, top:bottom)
+                    continue
+                end
+                for j = top:bottom
+                    value = getcell(Bintable, data, field, j)
+                    if isnothing(field.pntr)
+                        write(cell, field, flatten(value); physical = physicalscale(data, field), kwds...)
+                    elseif field.leng > 0
+                        writearray(cell, heap, field, value; check)
+                    end
+                    bytes = take!(cell)
+                    length(bytes) == length(field.slice) || throw(ArgumentError("Field $(field.name) has $(length(bytes)) bytes in row $j, but " *
+                        "its TFORMn has $(length(field.slice)) (Sect. 7.3.1)."))
+                    copyto!(table, (j - top) * M + first(field.slice), bytes, 1, length(bytes))
                 end
             end
-            write(io, unused)
+            write(io, table)
         end
         bytes = take!(heap)
         gap = max(format.heap - M*N, 0)
@@ -184,6 +201,32 @@ function Base.write(io::IO, ::Type{Bintable}, data::Union{AbstractArray, NamedTu
         #  A table that has no rows has no arrays, so its heap, and the gap before it, are zeros
         write(io, zeros(UInt8, format.param))
         padblock(io, format)
+    end
+end
+
+#  The number of bytes of the rows that are made at a time when the table is written
+const ROWBLOCKBYTES = 2^22
+
+#  The column of the data of a field whose values are written as they are, which are numbers of the type of the field, with no undefined values, and
+#  the scale of 1 and the zero of 0, so that they are the stored values, in an array of the rows of the data, or nothing if the cells of the field
+#  are written one by one. The elements of a row are the values of the other dimensions of the column, and are all the elements of the field.
+function fastcolumn(data, field::BinaryField, N::Integer)
+    data isa NamedTuple && isnothing(field.pntr) && field.type <: Union{UInt8, Int16, Int32, Int64, Float32, Float64} && field.leng > 0 &&
+        field.scale == 1 && field.zero == 0 || return nothing
+    column = get(data, Symbol(field.name), nothing)
+    column isa AbstractArray && !(column isa ScaledArray) && eltype(column) === field.type && ndims(column) >= 1 && size(column, 1) == N &&
+        length(column) == N * field.leng ? column : nothing
+end
+
+#  Put the big-endian bytes of the values of the rows `rows` of the column in the bytes of the field in the rows of the table, which has a column of bytes
+#  for each row
+function storecolumn!(table::Matrix{UInt8}, field::BinaryField, column::AbstractArray, rows::UnitRange{<:Integer})
+    width = sizeof(field.type)
+    values = hton.(view(reshape(column, size(column, 1), :), rows, :))
+    bytes = width == 1 ? reshape(values, 1, size(values)...) : reinterpret(reshape, UInt8, values)
+    offset = first(field.slice) - 1
+    for k in axes(values, 2), j in axes(values, 1), b = 1:width
+        table[offset + (k - 1) * width + b, j] = bytes[b, j, k]
     end
 end
 
