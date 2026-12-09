@@ -1751,3 +1751,6 @@ end
 
 #  The types of the stored values of the fields that have an integer TNULLn, B, I, J, and K
 const NULLTYPES = Dict("B" => UInt8, "I" => Int16, "J" => Int32, "K" => Int64)
+
+#  The first rows of the table are shown with the display formats of its fields (see `showtable`)
+showdata(io::IO, ::Type{Bintable}, hdu::HDU) = showtable(io, hdu)

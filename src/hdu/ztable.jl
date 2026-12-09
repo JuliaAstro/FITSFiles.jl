@@ -459,3 +459,6 @@ function HDU(::Type{Bintable}, hdu::HDU{ZTable}; kwds...)
     HDU(Bintable, hdu.data, kards; kwds...)
 end
 HDU(hdu::HDU{ZTable}; kwds...) = HDU(Bintable, hdu; kwds...)
+
+#  The first rows of the table are shown with the display formats of its fields (see `showtable`)
+showdata(io::IO, ::Type{ZTable}, hdu::HDU) = showtable(io, hdu)

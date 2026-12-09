@@ -195,3 +195,69 @@ function decode(gzip::Gzip{T}, bytes::AbstractVector{UInt8}) where T
     end
     out
 end
+
+
+####    A file that is gzip-compressed (e.g., `image.fits.gz`)
+
+#  The two bytes that begin a gzip stream (RFC 1952)
+const GZIPMAGIC = UInt8[0x1f, 0x8b]
+
+#  The most bytes that zlib is given or gives in a call, which its counts of bytes, 32-bit integers, allow
+const ZLIBMAX = 1 << 30
+
+#  Is the file, from its position, a gzip stream? The position is not changed.
+function isgzip(io::Union{IOStream, IOBuffer})
+    pos = position(io)
+    magic = read(io, 2)
+    seek(io, pos)
+    magic == GZIPMAGIC
+end
+
+"""
+    gunzip(bytes::AbstractVector{UInt8}) -> Vector{UInt8}
+
+The bytes of the gzip file `bytes` (RFC 1952), e.g., of `image.fits.gz`, uncompressed. A file of several gzip streams, which are joined, is
+the bytes of all of them, as `gunzip` does, and the bytes after the last stream, if they are not another stream, are ignored. It is an
+`ArgumentError` if the file is not a gzip file, is truncated, or is damaged, which the checksum of a stream says.
+"""
+function gunzip(bytes::AbstractVector{UInt8})
+    stream = bytes isa Vector{UInt8} ? bytes : Vector{UInt8}(bytes)
+    out = Vector{UInt8}(undef, max(4 * length(stream), 4096))
+    total, inpos = 0, 0
+    zs = ZStream()
+    zlibcheck(zs, ccall((:inflateInit2_, libz), Cint, (Ref{ZStream}, Cint, Ptr{UInt8}, Cint), zs, 31, zlibversion(), sizeof(ZStream)), Z_OK)
+    try
+        GC.@preserve stream begin
+            while true
+                if zs.avail_in == 0 && inpos < length(stream)
+                    n = min(length(stream) - inpos, ZLIBMAX)
+                    zs.next_in = pointer(stream) + inpos
+                    zs.avail_in = n
+                    inpos += n
+                end
+                total == length(out) && resize!(out, 2 * length(out))
+                GC.@preserve out begin
+                    zs.next_out = pointer(out) + total
+                    zs.avail_out = min(length(out) - total, ZLIBMAX)
+                    room = Int(zs.avail_out)
+                    code = zlibcheck(zs, ccall((:inflate, libz), Cint, (Ref{ZStream}, Cint), zs, Z_NO_FLUSH), Z_OK, Z_STREAM_END)
+                    total += room - Int(zs.avail_out)
+                end
+                finished = zs.avail_in == 0 && inpos == length(stream)
+                if code == Z_STREAM_END
+                    finished && break
+                    #  Another gzip stream follows, or the bytes after the last stream, which are ignored
+                    rest = Int(zs.avail_in) + length(stream) - inpos
+                    start = length(stream) - rest + 1
+                    (rest >= 2 && view(stream, start:start + 1) == GZIPMAGIC) || break
+                    ccall((:inflateReset, libz), Cint, (Ref{ZStream},), zs) == Z_OK || throw(ArgumentError("The gzip stream failed in zlib."))
+                elseif finished && zs.avail_out > 0
+                    throw(ArgumentError("The gzip file is truncated: it ends before the end of its stream."))
+                end
+            end
+        end
+    finally
+        ccall((:inflateEnd, libz), Cint, (Ref{ZStream},), zs)
+    end
+    resize!(out, total)
+end

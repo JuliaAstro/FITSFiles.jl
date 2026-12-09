@@ -323,6 +323,12 @@ function info(hdu::HDU, n::Integer = 0)
 	print(stdout, "$(n == 0 ? "   " : lpad(n, 3))   $typ  $nam  $ver  $crd  $eltype   $siz\n")
 end
 
+"""
+	Base.show(io::IO, ::MIME"text/plain", hdu::HDU)
+
+Show the type, the name, the version, the number of cards, the type of the data, and the shape of the header-data unit on a line. The HDU of a table (Table, Bintable,
+and ZTable) is followed by the names, the units, and the first rows of its fields, whose values are in their display formats (`TDISPn`, see [`FITSFiles.showtable`](@ref)).
+"""
 function Base.show(io::IO, ::MIME"text/plain", hdu::HDU)
 	cards = getfield(hdu, :cards)
 	N = cards["NAXIS"]
@@ -334,7 +340,11 @@ function Base.show(io::IO, ::MIME"text/plain", hdu::HDU)
 				for j ∈ firstaxis(typeofhdu(hdu)):N], " × ")
 	eltype = lpad(datatype(cards), INFOTYPELEN)
 	print(io, "      $typ  $nam  $ver  $crd  $eltype   $siz")
+	showdata(io, typeofhdu(hdu), hdu)
 end
+
+#  The data of an HDU that are shown after its summary, which a type of HDU whose data are a table defines (see `showtable`)
+showdata(io::IO, ::Type{<:AbstractHDU}, hdu::HDU) = nothing
 
 """
 	mapdata(hdu::HDU)
