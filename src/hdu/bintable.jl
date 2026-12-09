@@ -222,7 +222,10 @@ end
 #  for each row
 function storecolumn!(table::Matrix{UInt8}, field::BinaryField, column::AbstractArray, rows::UnitRange{<:Integer})
     width = sizeof(field.type)
-    values = hton.(view(reshape(column, size(column, 1), :), rows, :))
+    #  (the elements of a column that is a vector are a view that is reshaped, since reshaping the vector itself would share its data on Julia 1.10, which
+    #  would stop it being resized)
+    cells = ndims(column) == 1 ? reshape(view(column, rows), :, 1) : view(reshape(column, size(column, 1), :), rows, :)
+    values = hton.(cells)
     bytes = width == 1 ? reshape(values, 1, size(values)...) : reinterpret(reshape, UInt8, values)
     offset = first(field.slice) - 1
     for k in axes(values, 2), j in axes(values, 1), b = 1:width

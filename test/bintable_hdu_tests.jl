@@ -2700,6 +2700,11 @@
         @test length(written(by_columns)) == 2880 * 2 && by_columns.cards["TDIM8"] == "(2,2)"
         again = read(IOBuffer(written(by_columns)), HDU).data
         @test all(key -> again[key] == columns[key], keys(columns))
+        #  the columns can be resized after they are written, which a column that shares its data cannot be on Julia 1.10
+        resizable = (a = collect(Int32, 1:n), b = collect(1.0:n))
+        written(HDU(Bintable, resizable))
+        push!(resizable.a, 7); push!(resizable.b, 7.0)
+        @test length(resizable.a) == n + 1
         #  and with the fields that are written a cell at a time between them, and the bytes of a row that no field has
         mixed = (s = ["a$j" for j in 1:n], i = columns.i, v = [Int16.(1:rem(j, 4)) for j in 1:n], u = UInt16.(1:n), l = iseven.(1:n), d = columns.d)
         cards = Card{<:Any}[Card("TFORM1", "4A"), Card("TFORM2", "1I"), Card("TFORM6", "1D"), Card("TFORM7", "3B")]
