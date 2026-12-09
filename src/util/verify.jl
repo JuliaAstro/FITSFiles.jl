@@ -176,8 +176,10 @@ as it is.
 """
 function verifyunit(keys::AbstractDict, pattern::Regex)
 	for (key, value) in keys
-		occursin(pattern, key) && value isa AbstractString && !isempty(strip(value)) &&
-			isnothing(parseunit(Unitful, value)) &&
+		occursin(pattern, key) && value isa AbstractString && !isempty(strip(value)) || continue
+		#  exp(x) is a units string (Table 6), although it has no unit
+		argument = match(r"^exp *\((.*)\)$", strip(value))
+		isnothing(parseunit(Unitful, isnothing(argument) ? value : argument[1])) &&
 			@problem "$key must be a units string (Sect. 4.3), but its value is $(repr(value)). It is read as it is."
 	end
 	nothing
@@ -351,19 +353,20 @@ end
 fillrule(::Type{<:AbstractHDU}) = (0x00, "zeros", "Sect. 3.3.2")
 
 """
-	verifyfill(io, type, pos, nbytes)
+	verifyfill(io, type, pos, nbytes; kept = false)
 
 Warn if the fill of the last data block after the `nbytes` bytes of the data of an HDU of the type `type`, which begin at
 the position `pos` of `io`, is not what the standard says: all bits zero, or ASCII spaces for an ASCII table (Sects. 3.3.2,
-6.2, 7.2.3, and 7.3.3). The data are read as they are, but the fill is not kept, and is written as it should be. A last
-block that is not filled, which is a file that ends after the data, is not verified. The position of `io` is not kept.
+6.2, 7.2.3, and 7.3.3). The data are read as they are. The fill is `kept` if the data are not read, so that they are copied from the file with
+their fill when the HDU is written (see `rawcopy`), and otherwise it is written as it should be. A last block that is not filled, which is a file
+that ends after the data, is not verified. The position of `io` is not kept.
 """
-function verifyfill(io::IO, type::Type{<:AbstractHDU}, pos::Integer, nbytes::Integer)
+function verifyfill(io::IO, type::Type{<:AbstractHDU}, pos::Integer, nbytes::Integer; kept::Bool = false)
 	nfill = BLOCKLEN*cld(nbytes, BLOCKLEN) - nbytes
 	nfill == 0 && return nothing
 	byte, name, section = fillrule(type)
 	seek(io, pos + nbytes)
 	all(==(byte), read(io, nfill)) || @warn "The fill of the last data block of the HDU is not all $name ($section). The data are " *
-		"read as they are, and the fill is written as $name."
+		"read as they are, and the fill is $(kept ? "written as it is." : "not kept: it is written as $name.")"
 	nothing
 end

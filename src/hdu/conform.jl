@@ -23,11 +23,12 @@ end
 
 #  The data of a Conform HDU are the values of BITPIX, which are not scaled, since the standard does not
 #  describe their use. The data are an array of the shape of the NAXISn keywords, or a vector if the HDU has a
-#  heap or groups (PCOUNT and GCOUNT), so that the number of values is not the product of the NAXISn.
-function Base.read(io::IO, ::Type{Conform}, format::DataFormat, fields::ConformField; kwds...)
-    data = readarray(io, format.type, (format.leng,))
-    length(data) == prod(format.shape) ? reshape(data, format.shape) : data
-end
+#  heap or groups (PCOUNT and GCOUNT), so that the number of values is not the product of the NAXISn, or has no
+#  axes (NAXIS = 0), so that PCOUNT counts the values, e.g., the bytes of the file of a FOREIGN extension.
+datashape(format::DataFormat) = !isempty(format.shape) && format.leng == prod(format.shape) ? format.shape : (format.leng,)
+
+Base.read(io::IO, ::Type{Conform}, format::DataFormat, fields::ConformField; kwds...) =
+    reshape(readarray(io, format.type, (format.leng,)), datashape(format))
 
 function Base.write(io::IO, ::Type{Conform}, data::Missing, format::DataFormat,
     fields::ConformField; kwds...)
@@ -67,12 +68,16 @@ FieldFormat(::Type{Conform}, format::DataFormat, reskeys::AbstractDict, data::Un
 function createcards!(::Type{Conform}, format::DataFormat,
     fields::ConformField, cards::Cards; kwds...)
 
-    arrangecards!(cards, ["SIMPLE" => true; shapekeys(Conform, format)])
+    #  A conforming extension, whose cards have its XTENSION, begins with XTENSION, BITPIX, NAXIS, the NAXISn, PCOUNT, and GCOUNT
+    #  (Sect. 4.4.1.2), and has no SIMPLE
+    haskey(cards, "XTENSION") || return arrangecards!(cards, ["SIMPLE" => true; shapekeys(Conform, format)])
+    arrangecards!(cards, ["XTENSION" => cards["XTENSION"]; shapekeys(Conform, format); "PCOUNT" => format.param; "GCOUNT" => format.group])
 end
 
 function createdata(::Type{Conform}, format::DataFormat, fields::ConformField;
     kwds...)
-    zerosarray(format)
+    #  The values that the header counts are written, so they include those of a heap, of groups, and of PCOUNT when there are no axes
+    format.leng > 0 ? zeros(format.type, datashape(format)) : zerosarray(format)
 end
 
 #  The data of an array that has an axis of length 0, which has no data blocks, are an empty array of the axes, and the data of an
@@ -139,17 +144,16 @@ end
 	Base.size(hdu::HDU{Conform})
 
 The dimensions of the data array of a conforming HDU, which are the NAXISn of its header, so that the size of an HDU whose data are
-not read yet (see [`fits`](@ref)) is known without reading them. An HDU that has no data has no dimensions, `()`. The data of an HDU that
-has a heap or groups (PCOUNT and GCOUNT) are a vector, which does not have the size of the NAXISn.
+not read yet (see [`fits`](@ref)) is known without reading them. An HDU that has no axes has no dimensions, `()`. The data of an HDU that
+has a heap or groups (PCOUNT and GCOUNT), or has no axes and a PCOUNT, are a vector, which does not have the size of the NAXISn.
 """
 Base.size(hdu::HDU{Conform}) = datasize(getfield(hdu, :cards))
 
 #  The data array of a conforming HDU that is read from a file, memory-mapped (see `mapdata`), whose values are the values of the file, which are
-#  not scaled, as the array that is read is. The data are a vector if the HDU has a heap or groups.
+#  not scaled, as the array that is read is, and has the same shape (see `datashape`).
 mappable(::Type{Conform}) = true
 function mapdata(::Type{Conform}, data::LazyArray)
-	format = data.format
-	MappedArray(mappedvalues(data), format.leng == prod(format.shape) ? format.shape : (format.leng,), identity; value = identity, source = data)
+	MappedArray(mappedvalues(data), datashape(data.format), identity; value = identity, source = data)
 end
 
 #  The data format of the array from the mandatory keywords
@@ -160,7 +164,9 @@ function DataFormat(::Type{Conform}, data::Missing, mankeys::Dict{S, V}) where
     shape = datasize(mankeys, 1)
     param = get(mankeys, "PCOUNT", 0)
     group = get(mankeys, "GCOUNT", 1)
-    leng  = get(mankeys, "NAXIS", 0) > 0 ? group * (param + prod(shape)) : 0
+    #  The values are GCOUNT × (PCOUNT + NAXIS1 × ... × NAXISm) (Eq. 2 of the standard), where an HDU with no axes has no array, so
+    #  that its values are those that PCOUNT counts, e.g., of a FOREIGN extension
+    leng  = group * (param + (get(mankeys, "NAXIS", 0) > 0 ? prod(shape) : 0))
     heap  = param > 0 ? get(mankeys, "THEAP", 0) : 0
     DataFormat(type, leng, shape, param, group, heap)
 end

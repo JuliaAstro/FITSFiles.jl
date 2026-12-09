@@ -411,7 +411,8 @@ end
 Read the next header-data unit (HDU) from `io` and return it. The data of an HDU that is read
 from a file are by default a lazy array, which is read when the data are accessed (`access = :lazy`), and the data of an HDU that
 is read from another stream are read at once. The fill of the last data block is zeros, or ASCII spaces for an ASCII table,
-and a warning says if it is not (see [`verifyfill`](@ref)).
+and a warning says if it is not (see [`verifyfill`](@ref)). A fill that is not that of the standard is kept, and written as it is,
+only if the data are not read (`access = :lazy` or `:mapped`).
 
 # Keywords
 
@@ -457,7 +458,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, strict::Bool = true, uni
 			data = read(io, type_, format, fields; kwds...)
 		end
 		N = sizeof(format.type)*format.leng
-		verifyfill(io, type_, pos, N)
+		verifyfill(io, type_, pos, N; kept = !isnothing(lazysource(data)))
 		seek(io, pos + BLOCKLEN*div(N, BLOCKLEN, RoundUp))
 	else
 		#  There are no data blocks, so the data are missing, or the empty array that the axes describe
@@ -475,7 +476,8 @@ verifydata(::Type{<:AbstractHDU}, data, format::DataFormat, fields) = nothing
 emptydata(::Type{<:AbstractHDU}, format::DataFormat, fields; kwds...) = missing
 
 #  The data of an HDU that are not read, which are copied as they are from the file that they are read from, since the header describes them:
-#  the bytes are those of the file, and the fill after them is that of the type of HDU. The format of the header must be that of the data that
+#  the bytes are those of the file, and so is the fill after them, whatever it is. A file that ends before the end of the fill is filled with that of
+#  the type of HDU. The format of the header must be that of the data that
 #  were read, so that the data have the same type and size.
 function rawcopy(io::IO, ::Type{T}, data::LazyArray, format::DataFormat) where T<:AbstractHDU
 	format == data.format || throw(ArgumentError("The header of the HDU has a data format that is not that of the data of the file " *
@@ -489,10 +491,13 @@ function rawcopy(io::IO, ::Type{T}, data::LazyArray, format::DataFormat) where T
 		nbytes > unreadbytes(src) && throw(ArgumentError("The data of the HDU are $nbytes bytes, as its header says, but the file has " *
 			"only $(unreadbytes(src)) of them."))
 		copybytes(io, src, nbytes)
+		nfill = BLOCKLEN*cld(nbytes, BLOCKLEN) - nbytes
+		nkept = min(nfill, unreadbytes(src))
+		copybytes(io, src, nkept)
+		write(io, fill(fillrule(T)[1], nfill - nkept))
 	finally
 		close(src)
 	end
-	padblock(io, format, fillrule(T)[1])
 end
 
 #  The data of an HDU are written by the method of its type of HDU, or are copied from the file that they are read from if they are not read
@@ -551,7 +556,7 @@ with that scale and zero, and the stored values, `(value - BZERO)/BSCALE`, are w
 is made from such data are those of the data.
 
 The data of an HDU that is read from a file are not read until they are accessed (see [`fits`](@ref)), or are mapped (`access = :mapped`),
-and are written as they are, with the fill of the type of HDU after them, by copying their bytes from the file, so a file is written as it is read,
+and are written as they are, with the fill after them, by copying their bytes from the file, so a file is written as it is read,
 and the data are not decoded. The header
 may be changed, e.g., a card is added, but not the size and the type of the data, which is an `ArgumentError`, and the file must not have been modified
 since the HDU was read, which is an `ArgumentError` too. Read the data (`hdu.data`) to change them.

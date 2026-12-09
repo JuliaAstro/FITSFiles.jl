@@ -7,6 +7,8 @@
     end
 
     @testset "parse units" begin
+        #  DynamicQuantities has no logarithmic units
+        @test isnothing(parse_("log(Hz)")) && isnothing(parse_("ln(Jy)"))
         for (text, expected) in (("m", 1.0 * DQ.u"m"), ("km/s", 1e3 * DQ.u"m/s"),
             ("Mpc", 3.0856775814913673e22 * DQ.u"m"), ("uJy", 1e-32 * DQ.u"kg/s^2"),
             ("kg m2 s-2", 1.0 * DQ.u"J"), ("erg/(cm2 s)", 1e-3 * DQ.u"kg/s^3"),

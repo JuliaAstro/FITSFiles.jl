@@ -1657,7 +1657,6 @@ function verifyfieldkeys(::Type{Bintable}, mankeys::AbstractDict, reskeys::Abstr
     nothing
 end
 
-#  The display formats of Table 20: Aw, Lw, Iw.m, Bw.m, Ow.m, Zw.m, Fw.d, Ew.dEe, ENw.d, ESw.d, Gw.dEe, and Dw.dEe, in upper case
 #  The minimum and maximum values of a column, TDMINn and TDMAXn, and the minimum and maximum valid values, TLMINn and TLMAXn, have the data
 #  type of the physical values of the column, an integer or a floating-point number (Sect. 7.3.2). The physical values of a field of type B,
 #  I, J, or K are integers if TSCALn is 1 and TZEROn is an integer, and those of a field of type E or D are floating-point numbers.
@@ -1688,5 +1687,3 @@ end
 
 #  The types of the stored values of the fields that have an integer TNULLn, B, I, J, and K
 const NULLTYPES = Dict("B" => UInt8, "I" => Int16, "J" => Int32, "K" => Int64)
-
-const TDISPFORM = r"^(A\d+|L\d+|[IBOZ]\d+(\.\d+)?|F\d+\.\d+|(E|EN|ES|G|D)\d+\.\d+(E\d+)?)$"

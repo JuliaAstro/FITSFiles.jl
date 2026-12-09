@@ -593,7 +593,7 @@
         for (hdu, (name, section)) in hdus
             bytes = written(hdu)
             warning = "The fill of the last data block of the HDU is not all $name ($section). The data are read as they " *
-                "are, and the fill is written as $name."
+                "are, and the fill is not kept: it is written as $name."
             #  the fill is zeros, or spaces for an ASCII table, and the HDU is read without a warning
             original = @test_logs reading(bytes)
             #  a byte of the fill that is another is a warning, whichever it is, and the fill is written as it should be
@@ -610,7 +610,7 @@
         @test_logs (:warn, r"not all ASCII spaces \(Sect. 7.2.3\)") reading([tablebytes[1:end-1]; 0x00])
         primarybytes = written(HDU(Primary, Int16[1 2 3; 4 5 6]))
         @test_logs (:warn, r"not all zeros \(Sect. 3.3.2\)") reading([primarybytes[1:end-1]; 0x20])
-        #  the fill is written as it should be, so a file that is read and written has the fill of the standard
+        #  the data that are read at once do not keep the fill, so they are written with the fill of the standard
         changed = copy(primarybytes)
         changed[end] = 0x01
         @test @test_logs((:warn, r"not all zeros"), written(reading(changed))) == primarybytes

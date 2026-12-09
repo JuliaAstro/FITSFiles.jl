@@ -155,8 +155,22 @@ The units are written as the strings of the FITS Standard (Sect. 4.3), by `formu
 read by `parseunit`. All the units of Tables 3 and 4 of the Standard are read, with the prefixes of
 Table 5 for the units that take them, e.g., `a`, the Julian year, `Ma`, `R`, the rayleigh, `mag`,
 `D`, the debye, and `Sun`. A unit with a scale factor, e.g., `10**3 m`, or without a name in the
-Standard, e.g., a function such as `log(Hz)`, remains in the comment. The units of a card are
+Standard, remains in the comment. The units of a card are
 not read if the keyword `units = false` is given to `parse`.
+
+The common and natural logarithms of a unit, `log(x)` and `ln(x)` of Table 6, are logarithmic
+units of Unitful whose reference is `x`, e.g., 2.5 `[log(Hz)]` is 2.5 dex relative to 1 Hz,
+i.e., 10^2.5 Hz, which `Unitful.linear` gives.
+
+```julia
+julia> card = Card("FREQ", 2.5, "[log(Hz)] frequency");
+
+julia> Unitful.linear(card.value * card.units)
+316.22776601683796 Hz
+```
+
+A logarithm is the whole of a unit string, e.g., `log(m)/s` is not a unit, and `exp(x)`, which
+is a units string of the Standard, has no unit, so it remains in the comment.
 
 ### DynamicQuantities
 
@@ -165,7 +179,8 @@ default. The units can be [DynamicQuantities.jl](https://github.com/SymbolicML/D
 units instead, by the package extension `DynamicQuantitiesExt`, which is loaded when
 DynamicQuantities is loaded. It needs Julia 1.10 or later. The unit strings of the FITS Standard
 are the same for both packages. The examples are not run when the documentation is built, since
-DynamicQuantities is not a dependency of FITSFiles.
+DynamicQuantities is not a dependency of FITSFiles. DynamicQuantities has no logarithmic units, so
+`log(x)` and `ln(x)` remain in the comment.
 
 #### Reading units
 
