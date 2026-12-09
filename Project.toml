@@ -5,6 +5,7 @@ authors = ["Paul Barrett <pebarrett@gmail.com> and contributors"]
 repo = "https://github.com/JuliaAstro/FITSFiles.jl"
 
 [deps]
+Downloads = "f43a241f-c20a-4ad4-852c-f6b1247861c6"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 Mmap = "a63ad114-7e13-5084-954f-fe012c677804"
@@ -20,12 +21,21 @@ WorldCoordinates = "05d5a1b5-5c81-4474-ad68-7dcfd5a7f453"
 Zlib_jll = "83775a58-1f1d-513f-b197-d71354ab007a"
 
 [weakdeps]
+CodecBzip2 = "523fee87-0ab8-5b00-afb7-3ecf72e48cfd"
+CodecXz = "ba30903b-d9e8-5048-a5ec-d1f5b0d4b47b"
 DynamicQuantities = "06fc5a27-2a28-4c7c-a15d-362465fb6821"
+ZipArchives = "49080126-0e18-4c2a-b176-c102e4b3760c"
 
 [extensions]
+CodecBzip2Ext = "CodecBzip2"
+CodecXzExt = "CodecXz"
 DynamicQuantitiesExt = "DynamicQuantities"
+ZipArchivesExt = "ZipArchives"
 
 [compat]
+CodecBzip2 = "0.8"
+CodecXz = "0.7"
+Downloads = "1"
 DynamicQuantities = "1.13"
 LinearAlgebra = "1"
 Logging = "1"
@@ -39,13 +49,19 @@ UnitfulAngles = "0.7"
 UnitfulAstro = "1.2"
 UnitfulAtomic = "1.0"
 WorldCoordinates = "1"
+ZipArchives = "2"
 Zlib_jll = "1.2"
 julia = "1.10"
 
 [extras]
+Base64 = "2a0f44e3-6c83-55bd-87e4-b1978d98bd5f"
+CodecBzip2 = "523fee87-0ab8-5b00-afb7-3ecf72e48cfd"
+CodecXz = "ba30903b-d9e8-5048-a5ec-d1f5b0d4b47b"
 CodecZlib = "944b1d66-785c-5afd-91f1-9de20f533193"
 DynamicQuantities = "06fc5a27-2a28-4c7c-a15d-362465fb6821"
+Sockets = "6462fe0b-24de-5631-8697-dd941f90decc"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+ZipArchives = "49080126-0e18-4c2a-b176-c102e4b3760c"
 
 [targets]
-test = ["CodecZlib", "DynamicQuantities", "Test"]
+test = ["Base64", "CodecBzip2", "CodecXz", "CodecZlib", "DynamicQuantities", "Sockets", "Test", "ZipArchives"]

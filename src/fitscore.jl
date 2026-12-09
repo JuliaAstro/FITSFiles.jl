@@ -105,10 +105,17 @@ rest of the spectrum (EQUINOXa, RADESYSa, SPECSYSa, SSYSOBSa, SSYSSRCa, VELOSYSa
 DATE-AVG, MJD-AVG, and OBSGEO-X, -Y, and -Z), and the global keywords of the time (e.g., TIMESYS and MJDREF), but not the keywords of an axis, which are those of the array of the extension.
 The cards of the extension are not changed, and a file is written as it was read, but an extension that is written without its primary HDU has the cards of the keywords that its WCSs inherited.
 
-A file that is gzip-compressed, e.g., `image.fits.gz`, is uncompressed when it is read, whatever its name is, since it is known by the two bytes that begin a gzip stream (RFC 1952). It is
+A file that is compressed as a whole, e.g., `image.fits.gz`, is uncompressed when it is read, whatever its name is, since it is known by the first bytes of the file: those of a gzip stream (RFC 1952),
+a file that `compress` makes (`image.fits.Z`), bzip2 (`image.fits.bz2`), xz (`image.fits.xz`), or a zip file (`image.zip`). The
+files of gzip and `compress` are read by FITSFiles, and those of bzip2, xz, and zip are read when the package that uncompresses them is loaded (`using CodecBzip2`, `using CodecXz`, and `using ZipArchives`),
+which is an `ArgumentError` that says so if it is not. A zip file is read if it has one file, or one file that has a FITS name (`.fits`, `.fit`, or `.fts`). The file is
 read from memory, so its HDUs are not lazy, and `access = :mapped`, which reads a file as it is, is an `ArgumentError` for it. The file is not changed, and an HDU that is written is
-written uncompressed. A file of several gzip streams is the bytes of all of them (see [`FITSFiles.gunzip`](@ref)). This is a compression of the whole file and not of the data of an HDU,
+written uncompressed. A file of several gzip streams is the bytes of all of them (see [`FITSFiles.gunzip`](@ref) and [`FITSFiles.uncompress`](@ref)). This is a compression of the whole file and not of the data of an HDU,
 which is `ZImage` and `ZTable` (Sect. 10 of the standard).
+
+A file whose name is a URL of the scheme `http`, `https`, `ftp`, or `file` is downloaded (by the `Downloads` library, which follows redirects and uses the proxies of the environment) to a
+temporary file, which is read as a file is, so its data are lazy, or mapped, and the file is compressed or not. The temporary file is removed when Julia exits. It is an `ArgumentError` if the file cannot be
+downloaded. The whole file is downloaded, and the HDUs of a file are not read from the server as they are accessed.
 
 The default data structure for Random and Bintable HDUs is a named tuple of arrays.
 
@@ -146,11 +153,12 @@ HDUs, random groups, and the fixed-width fields of binary tables, so that `hdu.d
   false
 """
 function fits(io::IO; kwds...)
-	#  A gzip-compressed file is uncompressed, and read from memory
-	if io isa Union{IOStream, IOBuffer} && isgzip(io)
+	#  A file that is compressed as a whole is uncompressed, and read from memory
+	kind = io isa Union{IOStream, IOBuffer} ? wholecompression(io) : nothing
+	if !isnothing(kind)
 		get(kwds, :access, :lazy) == :mapped && throw(ArgumentError("The data of an HDU can only be mapped from a file that is not " *
-			"compressed, and the file is gzip-compressed. Uncompress it, or read it with `access = :lazy` or `:memory`, which read it from memory."))
-		return fits(IOBuffer(gunzip(read(io))); kwds...)
+			"compressed, and the file is compressed ($kind). Uncompress it, or read it with `access = :lazy` or `:memory`, which read it from memory."))
+		return fits(IOBuffer(wholefile(io, kind)); kwds...)
 	end
 	hdus = HDU{<:AbstractHDU}[]
 	#  The WCSs that have a -TAB axis are made when all of the HDUs are read, since the table of the axis is in another HDU, and may follow it
@@ -168,6 +176,8 @@ function fits(io::IO; kwds...)
 end
 
 function fits(file::AbstractString; kwds...)
+	#  A remote file is downloaded, and read from the file that it is downloaded to
+	isurl(file) && return fits(downloadfile(file); kwds...)
 	io = open(file)
 	hdus = fits(io; kwds...)
 	close(io)
