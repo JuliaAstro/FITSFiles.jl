@@ -963,3 +963,6 @@ end
 
 #  A table that has no data has no data blocks
 Base.write(io::IO, ::Type{Table}, data::Missing, format::DataFormat, fields::Vector{TableField}; kwds...) = nothing
+
+#  The first rows of the table are shown with the display formats of its fields (see `showtable`)
+showdata(io::IO, ::Type{Table}, hdu::HDU) = showtable(io, hdu)

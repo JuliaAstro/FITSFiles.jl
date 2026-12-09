@@ -136,3 +136,105 @@ function encodegeneral(format::DisplayFormat, value::Real)
     text = width < 1 ? "*" : fitwidth(fixedtext(value, d - k), width)
     startswith(text, '*') ? "*"^format.width : text * " "^(e + 2)
 end
+
+
+####    Showing a table with the display formats of its fields
+
+#  The most rows of a table that are shown, and the most elements of an array that is the value of a cell
+const SHOWROWS = 10
+const SHOWELEMENTS = 4
+
+#  The columns of the data of a table, which are named arrays, or a list of records, and the number of its rows
+shownames(data::NamedTuple) = collect(Symbol, keys(data))
+shownames(data::AbstractVector{<:NamedTuple}) = isempty(data) ? Symbol[] : collect(Symbol, keys(first(data)))
+shownrows(data::NamedTuple) = isempty(data) ? 0 : size(first(data), 1)
+shownrows(data::AbstractVector{<:NamedTuple}) = length(data)
+
+#  The value of a cell of a row of the table, which is an array for a field of an array
+function showncell(data::NamedTuple, name::Symbol, row::Integer)
+    column = data[name]
+    ndims(column) == 1 ? column[row] : collect(selectdim(column, 1, row))
+end
+showncell(data::AbstractVector{<:NamedTuple}, name::Symbol, row::Integer) = data[row][name]
+
+#  The text of a value in a display format, if it has a format that is for the value, and as Julia shows it if not. An undefined value is `missing`, and an
+#  array is its first elements in brackets.
+function displaytext(format::Union{DisplayFormat, Nothing}, value)
+    ismissing(value) && return "missing"
+    if value isa AbstractArray
+        shown = [displaytext(format, element) for element in Iterators.take(value, SHOWELEMENTS)]
+        return "[" * join(shown, " ") * (length(value) > SHOWELEMENTS ? " …" : "") * "]"
+    end
+    if !isnothing(format)
+        try
+            return strip(encode(format, value))
+        catch err
+            err isa ArgumentError || rethrow()
+        end
+    end
+    string(value)
+end
+
+#  The display format of the field `j` of a table, which is its TDISPn, or nothing if the field does not have one, or it is not a display format, which
+#  is read with a warning
+function tabledisplay(cards, j::Integer)
+    text = get(cards, "TDISP$j", nothing)
+    text isa AbstractString || return nothing
+    try
+        DisplayFormat(text)
+    catch err
+        err isa ArgumentError || rethrow()
+        nothing
+    end
+end
+
+#  The data of a table that are shown, which are the mapped data if they are not read, so that only the rows that are shown are read from the file
+function showndata(hdu::HDU)
+    data = getfield(hdu, :data)
+    if data isa LazyArray && isnothing(data.cache[]) && mappable(typeofhdu(hdu), data.keywds)
+        return mapdata(hdu)
+    end
+    hdu.data
+end
+
+"""
+    showtable(io, hdu)
+
+Show the first rows of the table of the header-data unit `hdu`, a Table, Bintable, or ZTable, under its summary, with the name and the unit (`TUNITn`) of each field,
+and its values in its display format (`TDISPn`, Sects. 7.2.2 and 7.3.4 of the standard) if it has one, or as Julia shows them if it does not. The values of a field
+of an array are its first elements in brackets, and an undefined value is `missing`. Only the first rows are read from a file whose data are not read, and the fields that do not fit in the
+width of the display are left out.
+"""
+function showtable(io::IO, hdu::HDU)
+    data = showndata(hdu)
+    ismissing(data) && return
+    names, N = shownames(data), shownrows(data)
+    isempty(names) && return
+    cards = getfield(hdu, :cards)
+    rows = min(N, SHOWROWS)
+    units = [string(get(cards, "TUNIT$j", "")) for j in eachindex(names)]
+    columns = map(eachindex(names)) do j
+        format = tabledisplay(cards, j)
+        texts = [displaytext(format, showncell(data, names[j], row)) for row in 1:rows]
+        header = string(names[j])
+        width = maximum(length, [header, units[j], texts...])
+        (header, units[j], texts, width)
+    end
+    #  The fields that fit in the width of the display
+    indent, width, shown = 6, last(displaysize(io)), 0
+    used = indent
+    for column in columns
+        used += column[4] + 2
+        used > width && shown > 0 && break
+        shown += 1
+    end
+    lines = [[column[1] for column in columns[1:shown]], [column[2] for column in columns[1:shown]],
+        [[column[3][row] for column in columns[1:shown]] for row in 1:rows]...]
+    all(isempty, units) && deleteat!(lines, 2)
+    for line in lines
+        print(io, "\n", " "^indent, rstrip(join([lpad(text, columns[j][4]) for (j, text) in enumerate(line)], "  ")))
+    end
+    N > rows && print(io, "\n", " "^indent, "… $(N - rows) more row", N - rows == 1 ? "" : "s")
+    shown < length(columns) && print(io, "\n", " "^indent, "… $(length(columns) - shown) more field", length(columns) - shown == 1 ? "" : "s")
+    nothing
+end

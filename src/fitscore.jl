@@ -105,6 +105,11 @@ rest of the spectrum (EQUINOXa, RADESYSa, SPECSYSa, SSYSOBSa, SSYSSRCa, VELOSYSa
 DATE-AVG, MJD-AVG, and OBSGEO-X, -Y, and -Z), and the global keywords of the time (e.g., TIMESYS and MJDREF), but not the keywords of an axis, which are those of the array of the extension.
 The cards of the extension are not changed, and a file is written as it was read, but an extension that is written without its primary HDU has the cards of the keywords that its WCSs inherited.
 
+A file that is gzip-compressed, e.g., `image.fits.gz`, is uncompressed when it is read, whatever its name is, since it is known by the two bytes that begin a gzip stream (RFC 1952). It is
+read from memory, so its HDUs are not lazy, and `access = :mapped`, which reads a file as it is, is an `ArgumentError` for it. The file is not changed, and an HDU that is written is
+written uncompressed. A file of several gzip streams is the bytes of all of them (see [`FITSFiles.gunzip`](@ref)). This is a compression of the whole file and not of the data of an HDU,
+which is `ZImage` and `ZTable` (Sect. 10 of the standard).
+
 The default data structure for Random and Bintable HDUs is a named tuple of arrays.
 
 A complex value of a binary table that has a NaN as its real or its imaginary part is undefined, and is `missing`. It is written as a NaN in both
@@ -141,6 +146,12 @@ HDUs, random groups, and the fixed-width fields of binary tables, so that `hdu.d
   false
 """
 function fits(io::IO; kwds...)
+	#  A gzip-compressed file is uncompressed, and read from memory
+	if io isa Union{IOStream, IOBuffer} && isgzip(io)
+		get(kwds, :access, :lazy) == :mapped && throw(ArgumentError("The data of an HDU can only be mapped from a file that is not " *
+			"compressed, and the file is gzip-compressed. Uncompress it, or read it with `access = :lazy` or `:memory`, which read it from memory."))
+		return fits(IOBuffer(gunzip(read(io))); kwds...)
+	end
 	hdus = HDU{<:AbstractHDU}[]
 	#  The WCSs that have a -TAB axis are made when all of the HDUs are read, since the table of the axis is in another HDU, and may follow it
 	task_local_storage(TABLATER, true) do

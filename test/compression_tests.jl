@@ -356,3 +356,39 @@ end
         end
     end
 end
+
+@testset "gzip-compressed files" begin
+    using CodecZlib: GzipCompressor
+    gzipped(bytes) = transcode(GzipCompressor, bytes)
+    hdus = [HDU(Primary, Int16[1 2; 3 4]), HDU(Bintable, (a = collect(1:3), b = ["x", "y", "z"]))]
+    buffer = IOBuffer(); write(buffer, hdus); raw = take!(buffer)
+
+    #  the bytes of a gzip stream, of several streams, with bytes after them, and of none
+    @test FITSFiles.gunzip(gzipped(raw)) == raw && FITSFiles.gunzip(gzipped(UInt8[])) == UInt8[]
+    half = length(raw) ÷ 2
+    two = vcat(gzipped(raw[1:half]), gzipped(raw[half + 1:end]))
+    @test FITSFiles.gunzip(two) == raw && FITSFiles.gunzip(vcat(two, zeros(UInt8, 7))) == raw && FITSFiles.gunzip(view(two, :)) == raw
+    big = rand(UInt8, 3_000_000)
+    @test FITSFiles.gunzip(gzipped(big)) == big
+    @testthrows ArgumentError "truncated" FITSFiles.gunzip(gzipped(raw)[1:end - 20])
+    @testthrows ArgumentError "failed in zlib" FITSFiles.gunzip(UInt8[1, 2, 3, 4])
+    damaged = gzipped(raw); damaged[end - 5] ⊻= 0xff
+    @testthrows ArgumentError "failed in zlib" FITSFiles.gunzip(damaged)
+
+    #  a file whose bytes are gzip-compressed is read by its content, and not by its name, from the file, and from a buffer, whatever the access
+    mktempdir() do dir
+        gz, plain = joinpath(dir, "image.fits.gz"), joinpath(dir, "image.fits")
+        write(gz, gzipped(raw)); write(plain, gzipped(raw))
+        for name in (gz, plain), access in (:lazy, :memory)
+            read_ = fits(name; access)
+            @test length(read_) == 2 && read_[1].data == Int16[1 2; 3 4] && read_[2].data == (a = [1, 2, 3], b = ["x", "y", "z"])
+        end
+        @test fits(open(gz)).|> FITSFiles.typeofhdu == [Primary, Bintable] && fits(IOBuffer(gzipped(raw))).|> FITSFiles.typeofhdu == [Primary, Bintable]
+        @test fits(gz; checksum = true) isa Vector
+        @testthrows ArgumentError "gzip-compressed" fits(gz; access = :mapped)
+        #  the file is written uncompressed, and is the same as the one that was read
+        out = joinpath(dir, "out.fits")
+        write(out, fits(gz))
+        @test read(out) == raw
+    end
+end
