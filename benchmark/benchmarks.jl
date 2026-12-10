@@ -1,5 +1,6 @@
-#  Compare the times of FITSFiles and cfitsio, which is called through the thin wrapper CFITSIO.jl.
-#  The tables of the Performance page of the documentation are the output of this script.
+#  Compare the times of FITSFiles with those of cfitsio, which is called through the thin wrapper CFITSIO.jl, and of astropy.io.fits, which
+#  is timed by astropyfits.py. The tables of the Performance page of the documentation are the output of this script. The Python that has astropy
+#  is `python3`, or the one of the environment variable PYTHON; the column of astropy is empty if it has none.
 #
 #      julia --project=benchmark -e 'using Pkg; Pkg.instantiate()'
 #      julia --project=benchmark -t 1 benchmark/benchmarks.jl
@@ -16,11 +17,35 @@ BenchmarkTools.DEFAULT_PARAMETERS.seconds = 10
 const DIR = mktempdir()
 path(name) = joinpath(DIR, name)
 
-function report(name, ours, theirs)
-    @printf("| %-58s | %8.2f | %8.2f | %5.2f |\n", name, 1e3ours, 1e3theirs, ours / theirs)
+#  The times are printed at the end, when those of astropy are known
+const results = Vector{Any}()
+
+section(title) = push!(results, title)
+report(name, key, ours, theirs) = push!(results, (; name, key, ours, theirs))
+
+function printresults(astropy)
+    for result in results
+        if result isa String
+            print("\n### $result\n\n| Operation | FITSFiles (ms) | cfitsio (ms) | astropy (ms) | / cfitsio | / astropy |\n|:--|--:|--:|--:|--:|--:|\n")
+        else
+            (; name, key, ours, theirs) = result
+            other = get(astropy, key, NaN)
+            @printf("| %-58s | %8.2f | %8.2f | %8.2f | %5.2f | %5.2f |\n", name, 1e3ours, 1e3theirs, 1e3other, ours / theirs, ours / other)
+        end
+    end
 end
 
-section(title) = print("\n### $title\n\n| Operation | FITSFiles (ms) | cfitsio (ms) | Ratio |\n|:--|--:|--:|--:|\n")
+#  Run astropyfits.py, which reads the files of this script, and writes its own
+function astropytimes()
+    python = get(ENV, "PYTHON", "python3")
+    if !success(`$python -c "import astropy"`)
+        @warn "$python has no astropy, so it is not compared. Set the environment variable PYTHON to one that has."
+        return Dict{String, Float64}()
+    end
+    lines = split.(eachline(`$python $(joinpath(@__DIR__, "astropyfits.py")) $DIR`), '\t')
+    println(only(value for (key, value) in lines if key == "version"))
+    Dict(String(key) => parse(Float64, value) for (key, value) in lines if key != "version")
+end
 
 #  The time of writing a new file
 macro writing(file, expression)
@@ -115,8 +140,8 @@ for (T, image) in pairs(images)
     theirs, ours = path("image_$T.fits"), path("written_$T.fits")
     writeimage(theirs, image)
     @assert fits(theirs)[1].data == readimage(theirs, eltype(image), size(image)) == image
-    report("read $T", (@belapsed fits($theirs)[1].data), @belapsed readimage($theirs, $(eltype(image)), $(size(image))))
-    report("write $T", (@writing ours write($ours, [HDU(Primary, $image)])), @writing ours writeimage($ours, $image))
+    report("read $T", "read $T", (@belapsed fits($theirs)[1].data), @belapsed readimage($theirs, $(eltype(image)), $(size(image))))
+    report("write $T", "write $T", (@writing ours write($ours, [HDU(Primary, $image)])), @writing ours writeimage($ours, $image))
 end
 
 section("Binary table, 10⁶ rows of Int32, Float32, Float64, and Int16")
@@ -124,12 +149,12 @@ let theirs = path("table.fits"), ours = path("table_written.fits"), types = elty
     writetable(theirs, numbers, numberforms)
     @assert values(fits(theirs)[2].data) == readtable(theirs, types, ROWS) == values(numbers)
     read = @belapsed fits($theirs)[2].data
-    report("read (cfitsio a column at a time)", read, @belapsed readtable($theirs, $types, ROWS))
-    report("read (cfitsio in blocks of rows)", read, @belapsed readtable($theirs, $types, ROWS; chunked = true))
+    report("read (cfitsio a column at a time)", "read table", read, @belapsed readtable($theirs, $types, ROWS))
+    report("read (cfitsio in blocks of rows)", "read table", read, @belapsed readtable($theirs, $types, ROWS; chunked = true))
     wrote = @writing ours write($ours, [HDU(Primary), HDU(Bintable, numbers)])
-    report("write (cfitsio a column at a time)", wrote, @writing ours writetable($ours, numbers, numberforms))
-    report("write (cfitsio in blocks of rows)", wrote, @writing ours writetable($ours, numbers, numberforms; chunked = true))
-    report("first 1000 values of a column (FITSFiles :mapped)",
+    report("write (cfitsio a column at a time)", "write table", wrote, @writing ours writetable($ours, numbers, numberforms))
+    report("write (cfitsio in blocks of rows)", "write table", wrote, @writing ours writetable($ours, numbers, numberforms; chunked = true))
+    report("first 1000 values of a column (FITSFiles :mapped)", "first",
         (@belapsed fits($theirs; access = :mapped)[2].data.d[1:1000]), @belapsed readfirst($theirs, 3, 1000))
 end
 
@@ -137,24 +162,24 @@ section("Binary table, 200 000 rows of an 8-character string and an Int32")
 let theirs = path("strings.fits"), ours = path("strings_written.fits"), types = (String, Int32)
     writetable(theirs, strings, stringforms; chunked = true)
     @assert values(fits(theirs)[2].data) == readtable(theirs, types, 200_000) == values(strings)
-    report("read", (@belapsed fits($theirs)[2].data), @belapsed readtable($theirs, $types, 200_000; chunked = true))
-    report("write", (@writing ours write($ours, [HDU(Primary), HDU(Bintable, strings)])),
+    report("read", "read strings", (@belapsed fits($theirs)[2].data), @belapsed readtable($theirs, $types, 200_000; chunked = true))
+    report("write", "write strings", (@writing ours write($ours, [HDU(Primary), HDU(Bintable, strings)])),
         @writing ours writetable($ours, strings, stringforms; chunked = true))
 end
 
 section("Header of 1000 keywords")
 let file = path("header.fits")
     write(file, [HDU(Primary, Int16[1 2; 3 4], [Card(name, j, "comment $j") for (j, name) in enumerate(keywords)])])
-    report("open and read all of the keywords", (@belapsed fits($file)[1].cards), @belapsed readheader($file))
-    report("open and read one keyword", (@belapsed fits($file)[1].cards["KEY0500"]), @belapsed readkeyword($file, "KEY0500"))
+    report("open and read all of the keywords", "header", (@belapsed fits($file)[1].cards), @belapsed readheader($file))
+    report("open and read one keyword", "keyword", (@belapsed fits($file)[1].cards["KEY0500"]), @belapsed readkeyword($file, "KEY0500"))
 end
 
 section("Tile-compressed images, 2048 × 2048, a row in each tile")
-for (label, code, compression, image) in (
-        ("RICE_1 Int16", "R", Rice{Int16}(; blocksize = 32, npix = 1), images.Int16),
-        ("RICE_1 Float32 (quantized)", "R", Rice{Int32}(; blocksize = 32, npix = 1), images.Float32),
-        ("GZIP_1 Int16", "G", Gzip{Int16}(), images.Int16))
-    theirs, ours = path("compressed.fits"), path("compressed_written.fits")
+for (label, key, code, compression, image) in (
+        ("RICE_1 Int16", "rice_Int16", "R", Rice{Int16}(; blocksize = 32, npix = 1), images.Int16),
+        ("RICE_1 Float32 (quantized)", "rice_Float32", "R", Rice{Int32}(; blocksize = 32, npix = 1), images.Float32),
+        ("GZIP_1 Int16", "gzip_Int16", "G", Gzip{Int16}(), images.Int16))
+    theirs, ours = path("$key.fits"), path("written_$key.fits")
     spec(file) = "$file[compress $code $N,1]"
     hdus(image) = [HDU(Primary), HDU(ZImage, image; compression, tile = (N, 1))]
     rm.((theirs, ours), force = true)
@@ -162,7 +187,26 @@ for (label, code, compression, image) in (
     write(ours, hdus(image))
     @assert fits(theirs)[2].data == readimage(theirs, eltype(image), size(image), 2)
     sizes = @sprintf("%.0f%% and %.0f%%", 100filesize(ours) / sizeof(image), 100filesize(theirs) / sizeof(image))
-    report("read $label", (@belapsed fits($theirs)[2].data), @belapsed readimage($theirs, $(eltype(image)), $(size(image)), 2))
-    report("write $label (sizes $sizes)", (@writing ours write($ours, $hdus($image))),
+    report("read $label", "read $key", (@belapsed fits($theirs)[2].data), @belapsed readimage($theirs, $(eltype(image)), $(size(image)), 2))
+    report("write $label (sizes $sizes)", "write $key", (@writing ours write($ours, $hdus($image))),
         @writing ours writeimage($spec($ours), $image))
+end
+
+#######  astropy
+
+let astropy = astropytimes()
+    #  The files that astropy wrote have the data that were read
+    if !isempty(astropy)
+        for (T, image) in pairs(images)
+            @assert fits(path("astropy_image_$T.fits"))[1].data == image
+        end
+        @assert values(fits(path("astropy_table.fits"))[2].data) == values(numbers)
+        @assert values(fits(path("astropy_strings.fits"))[2].data) == values(strings)
+        @assert fits(path("astropy_rice_Int16.fits"))[2].data == fits(path("astropy_gzip_Int16.fits"))[2].data == images.Int16
+        @assert maximum(abs, fits(path("astropy_rice_Float32.fits"))[2].data .- images.Float32) < 5
+        for (key, image) in (("rice_Int16", images.Int16), ("rice_Float32", images.Float32), ("gzip_Int16", images.Int16))
+            @printf("size of %s written by astropy: %.0f%%\n", key, 100filesize(path("astropy_$key.fits")) / sizeof(image))
+        end
+    end
+    printresults(astropy)
 end
