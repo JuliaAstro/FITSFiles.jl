@@ -1,0 +1,168 @@
+#  Compare the times of FITSFiles and cfitsio, which is called through the thin wrapper CFITSIO.jl.
+#  The tables of the Performance page of the documentation are the output of this script.
+#
+#      julia --project=benchmark -e 'using Pkg; Pkg.instantiate()'
+#      julia --project=benchmark -t 1 benchmark/benchmarks.jl
+#      julia --project=benchmark -t auto benchmark/benchmarks.jl
+
+using BenchmarkTools, Printf, Random
+using CFITSIO
+using FITSFiles
+using FITSFiles: HDU, Primary, Bintable, ZImage, Card, Rice, Gzip, fits
+
+BenchmarkTools.DEFAULT_PARAMETERS.samples = 20
+BenchmarkTools.DEFAULT_PARAMETERS.seconds = 10
+
+const DIR = mktempdir()
+path(name) = joinpath(DIR, name)
+
+function report(name, ours, theirs)
+    @printf("| %-58s | %8.2f | %8.2f | %5.2f |\n", name, 1e3ours, 1e3theirs, ours / theirs)
+end
+
+section(title) = print("\n### $title\n\n| Operation | FITSFiles (ms) | cfitsio (ms) | Ratio |\n|:--|--:|--:|--:|\n")
+
+#  The time of writing a new file
+macro writing(file, expression)
+    esc(:(@belapsed $expression setup = rm($(Expr(:$, file)), force = true) evals = 1))
+end
+
+#######  cfitsio
+
+function cfitsio(f, file, mode = CFITSIO.READONLY)
+    handle = fits_open_file(file, mode)
+    try f(handle) finally fits_close_file(handle) end
+end
+
+function cfitsiocreate(f, file)
+    handle = fits_create_file(file)
+    try f(handle) finally fits_close_file(handle) end
+end
+
+readimage(file, ::Type{T}, dims, hdu = 1) where {T} = cfitsio(file) do f
+    fits_movabs_hdu(f, hdu)
+    data = Array{T}(undef, dims)
+    fits_read_pix(f, [1, 1], length(data), data)
+    data
+end
+
+writeimage(file, data::Array{T}) where {T} = cfitsiocreate(file) do f
+    fits_create_img(f, T, collect(size(data)))
+    fits_write_pix(f, [1, 1], length(data), data)
+end
+
+#  Columns are read or written whole, or in blocks of the number of rows that cfitsio recommends
+blocks(f, rows, chunked) = Iterators.partition(1:rows, chunked ? fits_get_rowsize(f) : rows)
+
+readtable(file, types, rows; chunked = false) = cfitsio(file) do f
+    fits_movabs_hdu(f, 2)
+    columns = map(T -> T === String ? [" "^8 for _ in 1:rows] : Vector{T}(undef, rows), types)
+    for block in blocks(f, rows, chunked), (j, column) in enumerate(columns)
+        values = column[block]
+        fits_read_col(f, j, first(block), 1, values)
+        column[block] = values
+    end
+    columns
+end
+
+writetable(file, columns, forms; chunked = false) = cfitsiocreate(file) do f
+    rows = length(first(columns))
+    fits_create_binary_tbl(f, 0, [(string(name), form) for (name, form) in zip(keys(columns), forms)], "table")
+    for block in blocks(f, rows, chunked), (j, column) in enumerate(columns)
+        fits_write_col(f, j, first(block), 1, chunked ? column[block] : column)
+    end
+end
+
+readheader(file) = cfitsio(file) do f
+    [fits_read_keyn(f, i) for i in 1:first(fits_get_hdrspace(f))]
+end
+
+readkeyword(file, name) = cfitsio(f -> fits_read_keyword(f, name), file)
+
+readfirst(file, column, n) = cfitsio(file) do f
+    fits_movabs_hdu(f, 2)
+    values = Vector{Float64}(undef, n)
+    fits_read_col(f, column, 1, 1, values)
+    values
+end
+
+#######  Data
+
+Random.seed!(1)
+
+const N = 2048
+const smooth = [1000 + 200 * sin(x / 50) * cos(y / 70) for x in 0:N-1, y in 0:N-1]
+const images = (
+    Int16   = round.(Int16, smooth .+ 5 .* randn(N, N)),
+    Int32   = round.(Int32, 10 .* smooth .+ 20 .* randn(N, N)),
+    Float32 = Float32.(smooth .+ 5 .* randn(N, N)))
+
+const ROWS = 1_000_000
+const numbers = (i = rand(Int32(1):Int32(10^6), ROWS), f = rand(Float32, ROWS), d = rand(ROWS), s = rand(Int16(1):Int16(1000), ROWS))
+const numberforms = ("1J", "1E", "1D", "1I")
+
+const strings = (name = [@sprintf("obj%05d", i % 100_000) for i in 1:200_000], id = Int32.(1:200_000))
+const stringforms = ("8A", "1J")
+
+const keywords = ["KEY$(lpad(j, 4, '0'))" for j in 1:1000]
+
+#######  Benchmarks
+
+println("Julia $VERSION, cfitsio $(CFITSIO.libcfitsio_version()), $(Sys.cpu_info()[1].model), $(Threads.nthreads()) thread(s)")
+
+section("Uncompressed images, 2048 × 2048")
+for (T, image) in pairs(images)
+    theirs, ours = path("image_$T.fits"), path("written_$T.fits")
+    writeimage(theirs, image)
+    @assert fits(theirs)[1].data == readimage(theirs, eltype(image), size(image)) == image
+    report("read $T", (@belapsed fits($theirs)[1].data), @belapsed readimage($theirs, $(eltype(image)), $(size(image))))
+    report("write $T", (@writing ours write($ours, [HDU(Primary, $image)])), @writing ours writeimage($ours, $image))
+end
+
+section("Binary table, 10⁶ rows of Int32, Float32, Float64, and Int16")
+let theirs = path("table.fits"), ours = path("table_written.fits"), types = eltype.(values(numbers))
+    writetable(theirs, numbers, numberforms)
+    @assert values(fits(theirs)[2].data) == readtable(theirs, types, ROWS) == values(numbers)
+    read = @belapsed fits($theirs)[2].data
+    report("read (cfitsio a column at a time)", read, @belapsed readtable($theirs, $types, ROWS))
+    report("read (cfitsio in blocks of rows)", read, @belapsed readtable($theirs, $types, ROWS; chunked = true))
+    wrote = @writing ours write($ours, [HDU(Primary), HDU(Bintable, numbers)])
+    report("write (cfitsio a column at a time)", wrote, @writing ours writetable($ours, numbers, numberforms))
+    report("write (cfitsio in blocks of rows)", wrote, @writing ours writetable($ours, numbers, numberforms; chunked = true))
+    report("first 1000 values of a column (FITSFiles :mapped)",
+        (@belapsed fits($theirs; access = :mapped)[2].data.d[1:1000]), @belapsed readfirst($theirs, 3, 1000))
+end
+
+section("Binary table, 200 000 rows of an 8-character string and an Int32")
+let theirs = path("strings.fits"), ours = path("strings_written.fits"), types = (String, Int32)
+    writetable(theirs, strings, stringforms; chunked = true)
+    @assert values(fits(theirs)[2].data) == readtable(theirs, types, 200_000) == values(strings)
+    report("read", (@belapsed fits($theirs)[2].data), @belapsed readtable($theirs, $types, 200_000; chunked = true))
+    report("write", (@writing ours write($ours, [HDU(Primary), HDU(Bintable, strings)])),
+        @writing ours writetable($ours, strings, stringforms; chunked = true))
+end
+
+section("Header of 1000 keywords")
+let file = path("header.fits")
+    write(file, [HDU(Primary, Int16[1 2; 3 4], [Card(name, j, "comment $j") for (j, name) in enumerate(keywords)])])
+    report("open and read all of the keywords", (@belapsed fits($file)[1].cards), @belapsed readheader($file))
+    report("open and read one keyword", (@belapsed fits($file)[1].cards["KEY0500"]), @belapsed readkeyword($file, "KEY0500"))
+end
+
+section("Tile-compressed images, 2048 × 2048, a row in each tile")
+for (label, code, compression, image) in (
+        ("RICE_1 Int16", "R", Rice{Int16}(; blocksize = 32, npix = 1), images.Int16),
+        ("RICE_1 Float32 (quantized)", "R", Rice{Int32}(; blocksize = 32, npix = 1), images.Float32),
+        ("GZIP_1 Int16", "G", Gzip{Int16}(), images.Int16))
+    theirs, ours = path("compressed.fits"), path("compressed_written.fits")
+    spec(file) = "$file[compress $code $N,1]"
+    hdus(image) = [HDU(Primary), HDU(ZImage, image; compression, tile = (N, 1))]
+    rm.((theirs, ours), force = true)
+    writeimage(spec(theirs), image)
+    write(ours, hdus(image))
+    @assert fits(theirs)[2].data == readimage(theirs, eltype(image), size(image), 2)
+    sizes = @sprintf("%.0f%% and %.0f%%", 100filesize(ours) / sizeof(image), 100filesize(theirs) / sizeof(image))
+    report("read $label", (@belapsed fits($theirs)[2].data), @belapsed readimage($theirs, $(eltype(image)), $(size(image)), 2))
+    report("write $label (sizes $sizes)", (@writing ours write($ours, $hdus($image))),
+        @writing ours writeimage($spec($ours), $image))
+end

@@ -1,0 +1,13 @@
+[deps]
+BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
+CFITSIO = "3b1b4be9-1499-4b22-8d78-7db3344d1961"
+FITSFiles = "358a0a88-3548-4ad6-b652-8bdbf64af8e5"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+
+[sources]
+FITSFiles = {path = ".."}
+
+[compat]
+BenchmarkTools = "1"
+CFITSIO = "1.7"
