@@ -2337,6 +2337,32 @@
         write(io, [HDU(Primary), hdu])
         read_ = fits(IOBuffer(take!(io)))[2].data
         @test read_.a == large.a && read_.b == large.b && read_.c == large.c && read_.d == large.d
+
+        #  the numbers of the fields are taken from blocks of rows together: arrays and vectors in more than one block, and rows of more bytes than a
+        #  block, between fields that are not numbers
+        for (n, m) in ((5_000, 100), (3, 300_000))
+            wide = (a = Float32.(reshape(1:n*m, n, m)), b = string.(1:n), c = Int16.(1:n), d = ComplexF64.(1:n, n:-1:1))
+            hdu = HDU(Bintable, wide)
+            @test n * getfield(hdu, :cards)["NAXIS1"] > FITSFiles.NUMBERBLOCKBYTES
+            io = IOBuffer()
+            write(io, [HDU(Primary), hdu])
+            read_ = fits(IOBuffer(take!(io)))[2].data
+            @test read_.a == wide.a && read_.b == wide.b && read_.c == wide.c && read_.d == wide.d
+            @test read_.a isa Matrix{Float32} && read_.c isa Vector{Int16}
+        end
+        #  the bits of the values are those of the file, even those of a NaN
+        nans = (a = reinterpret.(Float32, UInt32[0x7f800001, 0xffc0dead]), b = reinterpret.(Float64, UInt64[0x7ff0000000000001, 0xfff800000000beef]))
+        io = IOBuffer()
+        write(io, [HDU(Primary), HDU(Bintable, nans)])
+        read_ = fits(IOBuffer(take!(io)))[2].data
+        @test all(read_.a .=== nans.a) && all(read_.b .=== nans.b)
+        #  a file that ends before the rows do is an error
+        path = joinpath(mktempdir(), "short.fits")
+        write(path, [HDU(Primary), HDU(Bintable, (a = Int32.(1:10), b = Float64.(1:10)))])
+        lazy = getfield(fits(path)[2], :data)
+        @test_throws ArgumentError("The file has fewer bytes than the header of the HDU says.") FITSFiles.readnumbers(
+            IOBuffer(zeros(UInt8, 119)), lazy.format, lazy.fields, 0)
+        @test FITSFiles.readnumbers(IOBuffer(zeros(UInt8, 120)), lazy.format, lazy.fields, 0) == [zeros(Int32, 10), zeros(10)]
     end
 
     @testset "variable-length fields" begin

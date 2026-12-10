@@ -117,15 +117,15 @@ function Base.read(io::IO, ::Type{Bintable}, format::DataFormat,
     #  Read data array
     if record
         #  The records are the cells of the columns
-        columns = [read(io, field, format, begpos; kwds...) for field in fields]
+        columns = readcolumns(io, format, fields, begpos; kwds...)
         data = makerecords(Tuple(Symbol(field.name) for field in fields), map(cellsof, columns), N)
         #  The records that have fields of scaled floating-point values are written as the stored values
         scales = Dict{Symbol, Tuple{Any, Any}}(Symbol(field.name) => (field.scale, field.zero)
             for field in fields if get(kwds, :scale, true) && physicalfloat(field) && isnothing(field.pntr))
         isempty(scales) || (data = ScaledTable(data, scales))
     else
-        data = (; [Symbol(field.name) =>
-            read(io, field, format, begpos; kwds...) for field in fields]... )
+        columns = readcolumns(io, format, fields, begpos; kwds...)
+        data = (; [Symbol(field.name) => column for (field, column) in zip(fields, columns)]...)
     end
     #  The heap is not read, since the arrays of the fields are read from it, so the stream is at the end of the table and the heap, which
     #  have the bytes that the header says (Sect. 7.3.5)
@@ -979,8 +979,10 @@ function bintabzeros(f, n)
     end
 end
 
-#  The number of bytes of the rows of a table that are read at a time
+#  The number of bytes of the rows of a table that are read at a time, and of the blocks of rows that the numbers are taken from, which are small enough
+#  that the values of a field of many elements are read quickly
 const ROWCHUNKBYTES = 1 << 23
+const NUMBERBLOCKBYTES = 1 << 20
 
 #  The `w` bytes of a field, which begin after the `M` bytes of the fields before it, of each of the `N` rows of `L` bytes of the table that begins
 #  at `begpos`, as a matrix of `w` rows and `N` columns, one column for each row of the table. The rows are read a chunk of about
@@ -1000,8 +1002,50 @@ function fieldbytes(io::IO, begpos::Integer, L::Integer, M::Integer, w::Integer,
     bytes
 end
 
+#  The columns of the fields of the table that begins at `begpos`. The fields of numbers are read together (see `readnumbers`), and the others one at a
+#  time.
+readcolumns(io::IO, format::DataFormat, fields::Vector{BinaryField}, begpos::Integer; kwds...) =
+    [read(io, field, format, begpos; stored, kwds...) for (field, stored) in zip(fields, readnumbers(io, format, fields, begpos))]
+
+#  Is a field of numbers, whose values are in the rows of the table?
+isnumberfield(field::BinaryField) = isnothing(field.pntr) &&
+    field.type <: Union{UInt8, Int16, Int32, Int64, Float32, Float64, ComplexF32, ComplexF64}
+
+#  The stored values of the fields of numbers, in the byte order of the machine, and nothing for the other fields. The values of a field are a vector of
+#  the rows, or a matrix whose second dimension is the elements of a row if the field does not have one element. The rows are read a block of about
+#  `NUMBERBLOCKBYTES` at a time, and the values of all of the fields are taken from the block, so that the table is read once.
+function readnumbers(io::IO, format::DataFormat, fields::Vector{BinaryField}, begpos::Integer)
+    L, N = format.shape[1], format.shape[2]
+    columns = [isnumberfield(field) ? Array{field.type}(undef, field.leng == 1 ? (N,) : (N, field.leng)) : nothing for field in fields]
+    numbers = [(field, column) for (field, column) in zip(fields, columns) if !isnothing(column) && !isempty(column)]
+    isempty(numbers) && return columns
+    nrows = max(1, NUMBERBLOCKBYTES ÷ L)
+    buffer = Vector{UInt8}(undef, min(N, nrows) * L)
+    for top in 1:nrows:N
+        rows = top:min(top + nrows - 1, N)
+        seek(io, begpos + L*(top - 1))
+        readbytes!(io, buffer, length(rows)*L) == length(rows)*L ||
+            throw(ArgumentError("The file has fewer bytes than the header of the HDU says."))
+        for (field, column) in numbers
+            loadcolumn!(column, buffer, L, first(field.slice) - 1, rows)
+        end
+    end
+    columns
+end
+
+#  Put the values of the rows `rows` of a field in the column. Their bytes, which are big-endian, begin `offset` bytes into each of the rows of `L` bytes
+#  that are in `bytes`.
+function loadcolumn!(column::Array{T}, bytes::Vector{UInt8}, L::Integer, offset::Integer, rows::UnitRange{<:Integer}) where T
+    leng = size(column, 2)
+    checkbounds(bytes, (length(rows) - 1)*L + offset + leng*sizeof(T))
+    @inbounds for k in 1:leng, (i, j) in enumerate(rows)
+        column[j, k] = rawelement(T, bytes, (i - 1)*L + offset + (k - 1)*sizeof(T) + 1, 1)
+    end
+end
+
+#  The column of the field `field`. The stored values of a field of numbers are `stored`, if they are read already.
 function Base.read(io::IO, field::BinaryField, format::DataFormat,
-    begpos::Integer; scale::Bool = true)
+    begpos::Integer; scale::Bool = true, stored = nothing)
 
     #  The physical values of the stored values are the stored values, if TSCAL is 1 and TZERO is 0, the values of the offsets of Table 19
     #  (e.g., a UInt16 for an Int16 and a TZERO of 32768), or the scaled values (Eq. 7)
@@ -1055,9 +1099,8 @@ function Base.read(io::IO, field::BinaryField, format::DataFormat,
         end
     else
         #  The numbers of the N rows, which are the values of a row in the second dimension if there are more than one (Sect. 7.3.3)
-        values = ntoh.(reinterpret(type, fieldbytes(io, begpos, L, M, length(field.slice), N)))
-        column = leng == 1 ? vec(values) : permutedims(values)
-        column = nullcomplex(setmissing(column, field.null))
+        values = isnothing(stored) ? only(readnumbers(io, format, [field], begpos)) : stored
+        column = nullcomplex(setmissing(values, field.null))
         column = scale ? physical(column, type, field.scale, field.zero) : column
     end
     type <: AbstractString && warnnonascii(field, column)
