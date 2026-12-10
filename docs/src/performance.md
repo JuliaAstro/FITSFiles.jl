@@ -1,22 +1,30 @@
 # Performance
 
-This page compares the speed of FITSFiles with that of [cfitsio](https://heasarc.gsfc.nasa.gov/fitsio/), the C library of the HEASARC. Compared with cfitsio:
+This page compares the speed of FITSFiles with those of [cfitsio](https://heasarc.gsfc.nasa.gov/fitsio/), the C library of the HEASARC, and of
+[`astropy.io.fits`](https://docs.astropy.org/en/stable/io/fits/), the FITS reader and writer of Python. In short:
 
-- **Uncompressed reads:** FITSFiles is as fast for images (up to 1.2 times slower), and 1.3 to 1.8 times faster for tables of numbers.
-- **Compressed reads:** FITSFiles is 1.4 to 7.3 times slower with 1 thread. With 14 threads it is 1.1 to 2.4 times faster, except for a quantized `Float32` image (2.3 times slower).
-- **Writes:** FITSFiles is 2.6 to 8.7 times faster for uncompressed images and tables of numbers, and 2.4 to 5.4 times faster for compressed images with 14 threads (1.2 to 2.3 times slower
-  with 1). A table with a column of strings is 5.5 times slower to write.
-- **Headers:** FITSFiles is 22 to 53 times slower to read a header of 1000 keywords. It reads all of the headers when it opens a file, so reading a few values of a table is 10 times slower.
+- **Uncompressed reads:** For images FITSFiles is as fast as cfitsio (up to 1.3 times slower), and 1.8 to 3.7 times faster than astropy. For tables of numbers it is 4.7 to 7.2 times faster than
+  cfitsio, and 1.2 times faster than astropy.
+- **Compressed reads:** With 1 thread FITSFiles is 1.4 to 7.3 times slower than cfitsio, and 1.1 to 4.3 times slower than astropy. With 14 threads it is 1.2 to 2.9 times faster than both, except for a
+  quantized `Float32` image (2 times slower than cfitsio, and 1.2 times slower than astropy).
+- **Writes:** For uncompressed images and tables of numbers FITSFiles is 2.6 to 8.4 times faster than cfitsio, and 1.8 to 3.5 times faster than astropy. For compressed images with 14 threads it is 2.4 to
+  8.4 times faster than both. With 1 thread it is 1.2 to 2.2 times slower than cfitsio, and between 1.4 times slower and 1.2 times faster than astropy. A table with a column of strings is written 5.5 times
+  slower than with cfitsio, and 1.5 times faster than with astropy.
+- **Headers:** To read a header of 1000 keywords FITSFiles is 23 to 52 times slower than cfitsio. It is 2.3 times faster than astropy to read all of the keywords, and 2.7 times slower to read one.
 
 ## How the times were measured
 
-The times are those of Julia 1.13.5, cfitsio 4.7.0, and an Apple M4 Max, in December 2026, and are the shortest of up to 20 runs of the script
+The times are those of Julia 1.13.5, cfitsio 4.7.0, and astropy 8.0.1 (with NumPy 2.5.3 and Python 3.14.7) on an Apple M4 Max, in December 2026, and are the shortest of up to 20 runs of the script
 [`benchmark/benchmarks.jl`](https://github.com/JuliaAstro/FITSFiles.jl/blob/main/benchmark/benchmarks.jl). cfitsio is called through [CFITSIO.jl](https://github.com/JuliaAstro/CFITSIO.jl), which is a thin
-wrapper of the C functions. Both read the same files, which cfitsio wrote (the header of 1000 keywords was written by FITSFiles), and each writes a new file. The ratio is the time of FITSFiles over that
-of cfitsio, so a ratio below 1 means that FITSFiles is faster.
+wrapper of the C functions, and astropy is timed by [`benchmark/astropyfits.py`](https://github.com/JuliaAstro/FITSFiles.jl/blob/main/benchmark/astropyfits.py), which the script runs. All three read the same
+files, which cfitsio wrote (the header of 1000 keywords was written by FITSFiles), and each writes a new file.
 
-The files are small enough to be in the cache of the operating system, and are not synchronized to the disk, so the times are those of the libraries more than those of the disk. The time that Julia takes to compile a
-method, the first time that it is called in a session, is not included. Repeated runs differ by about 10%, and sometimes more, and the times of another machine are different, so run the script to compare:
+The three give the same result: all of the data are read into memory, in the byte order of the machine. For this, astropy opens a file with `memmap = False`, and its times include swapping the bytes of the
+values, which it would otherwise leave to later operations.
+
+The files are small enough to be in the cache of the operating system, and are not synchronized to the disk, so the times are those of the libraries more than those of the disk. The time that Julia takes to
+compile a method, the first time that it is called in a session, and the time to start Python and to import astropy, are not included. Repeated runs differ by about 10%, and sometimes more, and the times of
+another machine are different, so run the script to compare. The Python that has astropy is `python3`, or the one of the environment variable `PYTHON`.
 
 ```bash
 julia --project=benchmark -e 'using Pkg; Pkg.instantiate()'
@@ -26,67 +34,66 @@ julia --project=benchmark -t auto benchmark/benchmarks.jl
 
 ## Uncompressed images
 
-An image of 2048 × 2048 pixels.
+An image of 2048 × 2048 pixels. The times are in milliseconds.
 
-| Operation     | FITSFiles (ms) | cfitsio (ms) | Ratio |
-|:--------------|---------------:|-------------:|------:|
-| read `Int16`    |           0.44 |         0.36 |   1.2 |
-| read `Int32`    |           1.05 |         0.92 |   1.1 |
-| read `Float32`  |           0.93 |         0.91 |   1.0 |
-| write `Int16`   |           0.80 |         3.41 |  0.23 |
-| write `Int32`   |           1.77 |         7.36 |  0.24 |
-| write `Float32` |           1.74 |         7.29 |  0.24 |
+| Operation       | FITSFiles | cfitsio | astropy |
+|:----------------|----------:|--------:|--------:|
+| read `Int16`    |      0.45 |    0.35 |    1.68 |
+| read `Int32`    |      0.91 |    0.93 |    1.72 |
+| read `Float32`  |      0.98 |    0.93 |    1.75 |
+| write `Int16`   |      0.88 |    3.65 |    3.12 |
+| write `Int32`   |      2.14 |    7.60 |    3.77 |
+| write `Float32` |      1.83 |    7.44 |    4.11 |
 
 ## Binary tables
 
 A table of 10⁶ rows with the columns `Int32`, `Float32`, `Float64`, and `Int16`. cfitsio is called in two ways: with a whole column in each call, and with blocks of the number of rows that
-`fits_get_rowsize` recommends, which is the faster.
+`fits_get_rowsize` recommends, which is the faster. The times are in milliseconds.
 
-| Operation                             | FITSFiles (ms) | cfitsio (ms) | Ratio |
-|:--------------------------------------|---------------:|-------------:|------:|
-| read, cfitsio by column               |            9.7 |         17.6 |  0.55 |
-| read, cfitsio by blocks of rows       |            9.7 |         12.1 |  0.80 |
-| write, cfitsio by column              |            9.2 |         79.7 |  0.12 |
-| write, cfitsio by blocks of rows      |            9.2 |         23.9 |  0.39 |
-| first 1000 values of one column       |           0.27 |         0.03 |   9.9 |
+| Operation                       | FITSFiles | cfitsio by column | cfitsio by blocks | astropy |
+|:--------------------------------|----------:|------------------:|------------------:|--------:|
+| read                            |       2.5 |              18.2 |              11.8 |     3.1 |
+| write                           |       9.5 |              80.5 |              24.5 |    18.3 |
+| first 1000 values of one column |      0.24 |              0.03 |                   |    0.65 |
 
-The last row is the time to open the file and to read part of it. FITSFiles maps the data (`access = :mapped`), and nearly all of its time is that of opening the file, which reads all of its headers.
+The last row is the time to open the file and to read part of it. FITSFiles and astropy map the data (`access = :mapped` of FITSFiles, and the default of astropy). Nearly all of the time of FITSFiles is that of
+opening the file, which reads all of its headers.
 
 A table of 200 000 rows with an 8-character string and an `Int32`:
 
-| Operation | FITSFiles (ms) | cfitsio (ms) | Ratio |
-|:----------|---------------:|-------------:|------:|
-| read      |            9.7 |          7.1 |   1.4 |
-| write     |           57.9 |         10.5 |   5.5 |
+| Operation | FITSFiles | cfitsio | astropy |
+|:----------|----------:|--------:|--------:|
+| read      |       9.6 |     7.0 |    36.3 |
+| write     |      58.2 |    10.6 |    87.9 |
 
 The columns of numbers (`UInt8`, `Int16`, `Int32`, `Int64`, `Float32`, and `Float64`, without scaling or `missing` values) of a table of columns are written a block of rows at a time. All of the other fields (strings,
 logicals, bits, complex numbers, scaled or `missing` values, variable-length arrays, and the fields of a vector of records) are written one value at a time, which is much slower.
 
 ## Headers
 
-A header of 1000 keywords.
+A header of 1000 keywords. The times are in milliseconds.
 
-| Operation                    | FITSFiles (ms) | cfitsio (ms) | Ratio |
-|:-----------------------------|---------------:|-------------:|------:|
-| open and read all keywords   |           3.17 |         0.14 |    22 |
-| open and read one keyword    |           3.33 |         0.06 |    53 |
+| Operation                  | FITSFiles | cfitsio | astropy |
+|:---------------------------|----------:|--------:|--------:|
+| open and read all keywords |      3.28 |    0.14 |    7.63 |
+| open and read one keyword  |      3.23 |    0.06 |    1.19 |
 
-FITSFiles parses all of the cards, to values of their types, when a file is opened. cfitsio gives the strings of the cards that are asked for. Most headers have a few hundred cards or less, for which the
-difference is a millisecond or so for each HDU. It may matter for a program that reads the headers of very many files.
+FITSFiles parses all of the cards, to values of their types, when a file is opened. cfitsio gives the strings of the cards that are asked for, and astropy parses the value of a card when it is asked for. Most
+headers have a few hundred cards or less, for which the difference from cfitsio is a millisecond or so for each HDU. It may matter for a program that reads the headers of very many files.
 
 ## Tile-compressed images
 
-An image of 2048 × 2048 pixels, with a row in each tile, which is the default of cfitsio. The `Float32` image is quantized with the defaults of both libraries (a level of 4 and the first subtractive
-dither). The compressed files of the two libraries have the same size, to 1% of the size of the image: 32% for `Int16` and 16% for `Float32` with `RICE_1`, and 62% and 63% with `GZIP_1`. cfitsio uses one
-thread in all cases.
+An image of 2048 × 2048 pixels, with a row in each tile, which is the default of cfitsio. The `Float32` image is quantized with a level of 4 and the first subtractive dither, which are the defaults of FITSFiles
+and cfitsio, and are given to astropy, whose defaults are others. The compressed files of the three have the same size, to 1% of the size of the image: 32% for `Int16` and 16% for `Float32` with `RICE_1`, and
+62% to 63% with `GZIP_1`. cfitsio and astropy use one thread in all cases. The times are in milliseconds.
 
-| Operation              | FITSFiles, 1 thread (ms) | FITSFiles, 14 threads (ms) | cfitsio (ms) | Ratio, 1 thread | Ratio, 14 threads |
-|:-----------------------|-------------------------:|---------------------------:|-------------:|----------------:|------------------:|
-| read `RICE_1` `Int16`      |                       63 |                         14 |           16 |             3.9 |              0.87 |
-| read `RICE_1` `Float32`    |                      141 |                         44 |           19 |             7.3 |               2.3 |
-| read `GZIP_1` `Int16`      |                       44 |                         13 |           31 |             1.4 |              0.42 |
-| write `RICE_1` `Int16`     |                       37 |                          7 |           16 |             2.3 |              0.41 |
-| write `RICE_1` `Float32`   |                      130 |                         20 |          106 |             1.2 |              0.19 |
-| write `GZIP_1` `Int16`     |                      148 |                         20 |          111 |             1.3 |              0.19 |
+| Operation                | FITSFiles, 1 thread | FITSFiles, 14 threads | cfitsio | astropy |
+|:-------------------------|--------------------:|----------------------:|--------:|--------:|
+| read `RICE_1` `Int16`    |                  61 |                    14 |      16 |      25 |
+| read `RICE_1` `Float32`  |                 138 |                    39 |      19 |      32 |
+| read `GZIP_1` `Int16`    |                  43 |                    13 |      30 |      38 |
+| write `RICE_1` `Int16`   |                  37 |                     7 |      17 |      26 |
+| write `RICE_1` `Float32` |                 130 |                    22 |     104 |     139 |
+| write `GZIP_1` `Int16`   |                 145 |                    20 |     107 |     169 |
 
 Julia uses one thread unless it is started with more, with the option `-t` (e.g., `julia -t auto`) or the environment variable `JULIA_NUM_THREADS`.
