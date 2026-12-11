@@ -1475,4 +1475,74 @@
         @test size(lazy) == (2, 3) && getfield(lazy, :data) isa FITSFiles.LazyArray
     end
 
+
+    @testset "Blocks and slices of the groups" begin
+        dir = mktempdir()
+        newfile(name, hdus) = (path = joinpath(dir, name); write(path, hdus); path)
+        G, shape = 37, (3, 5)
+        data = reshape(Float32[1:G*prod(shape);], G, shape...)
+        params = (UU = Float32[1:G;] .+ 1000, DATE = Float32[1:G;] .+ [2000 3000])
+        path = newfile("groups.fits", [HDU(Random, (; params..., data))])
+        #  the groups are read a block at a time, and the blocks that do not end where the groups do, one group and more than the groups give the
+        #  values that were written, and the groups of one block, whose bytes are one of the sizes, are the same
+        lazy = getfield(fits(path)[1], :data)
+        L = 3 + prod(shape)
+        for block in (1, 4L, 4L + 3, 4L * 6, 13L * 4, 36L * 4, 37L * 4, 1 << 20)
+            io = open(path)
+            seek(io, lazy.begpos)
+            groups = FITSFiles.readgroups(io, Float32, 3, shape, G; block)
+            close(io)
+            @test groups[1] == [params.UU, params.DATE[:, 1], params.DATE[:, 2]] && groups[2] == data
+            @test groups[2] isa Array{Float32, 3} && all(p -> p isa Vector{Float32}, groups[1])
+        end
+        #  and the file that has fewer bytes than the groups is an error
+        short = IOBuffer(read(path)[1:lazy.begpos + 4 * L * G - 8])
+        seek(short, lazy.begpos)
+        @testthrows ArgumentError r"The data of the HDU is \d+ bytes, as its header says, but the file has only" FITSFiles.readgroups(short, Float32, 3, shape, G)
+        #  and so is a stream whose size is not known, which ends before the groups do
+        seek(short, lazy.begpos)
+        @testthrows ArgumentError r"but the file has only fewer of them" FITSFiles.readgroups(IOContext(short), Float32, 3, shape, G)
+        #  the groups that have no axes of the array, and the array of one element
+        for (shape, array) in (((), Int16[1:G;]), ((1,), reshape(Int16[1:G;], G, 1)))
+            io = IOBuffer()
+            write(io, hton.(Int16[hcat(Int16[101:100+G;], Int16[1:G;])';]))
+            seekstart(io)
+            groups = FITSFiles.readgroups(io, Int16, 1, shape, G; block = 10)
+            @test groups[1] == [Int16[101:100+G;]] && groups[2] == array && size(groups[2]) == (G, shape...)
+        end
+        #  the slices of a field that is mapped are the slices of the array that was written, with ranges, steps, reversed ranges and integers
+        mapped = fits(path; access = :mapped)[1].data
+        @test mapped.data isa FITSFiles.MappedField && mapped.data == data
+        for I in ((:, :, :), (2:30, 2, :), (5, :, :), (:, 1, 4), (3, 2, 5), (37:-3:2, 1:2:3, 5:-2:1), (1:0, :, :), (:, 2:1, 1), (4:4, 3:3, 5:5),
+            (:, 3, 1:5), (1:2:37, :, 2:3))
+            @test mapped.data[I...] == data[I...] && typeof(mapped.data[I...]) == typeof(data[I...]) && size(mapped.data[I...]) == size(data[I...])
+        end
+        for I in ((:,), (5,), (3:2:35,), (37:-1:1,), (1:0,))
+            @test mapped.UU[I...] == params.UU[I...] && typeof(mapped.UU[I...]) == typeof(params.UU[I...])
+        end
+        @test mapped.DATE isa FITSFiles.MappedColumns && mapped.DATE[:, 2] == params.DATE[:, 2] && mapped.DATE[7, 1] == params.DATE[7, 1]
+        @test mapped.DATE == params.DATE && collect(mapped.DATE[2:5, :]) == params.DATE[2:5, :]
+        #  the slices that have the offsets and the scales and the undefined values are those that the values have, one at a time
+        cards = Card{<:Any}[Card("BLANK", -1), Card("BSCALE", 0.5), Card("BZERO", 3.0), Card("PSCAL1", 0.25), Card("PZERO1", 2.0)]
+        ints = reshape(Int16[1:G*prod(shape);], G, shape...)
+        ints[[2, 20, 37], 2, 3] .= -1
+        ints[7, :, :] .= -1
+        for (type, cards) in ((Int16, cards), (UInt16, Card{<:Any}[Card("PZERO1", 32768), Card("BZERO", 32768)]), (Int16, Card{<:Any}[]))
+            values = type.(ints .+ (type == UInt16 ? 40000 : 0))
+            path = newfile("scaled.fits", [HDU(Random, (UU = type.(1:G), data = values), cards)])
+            for scale in (true, false)
+                mapped = fits(path; access = :mapped, scale)[1].data
+                eager = fits(path; scale)[1].data
+                @test isequal(mapped.data, eager.data) && eltype(mapped.data) == eltype(eager.data) && isequal(mapped.UU, eager.UU)
+                @test all(I -> isequal(mapped.data[I...], eager.data[I...]), ((2:30, 2, :), (5, :, :), (37:-3:2, 1:2:3, 5:-2:1), (:, 2, 3), (7, 1, 1)))
+                @test isequal(mapped.data[:, 2, 3], [mapped.data[g, 2, 3] for g = 1:G])
+                @test isequal(mapped.data[3:2:19, :, 1:2], [mapped.data[g, j, k] for g = 3:2:19, j = 1:3, k = 1:2])
+            end
+        end
+        #  and what is read is written as the file is
+        path = newfile("groups.fits", [HDU(Random, (; params..., data))])
+        @test read(newfile("again.fits", fits(path))) == read(path)
+        @test read(newfile("mappedagain.fits", fits(path; access = :mapped))) == read(path)
+    end
+
 end

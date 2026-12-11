@@ -186,8 +186,9 @@ function Base.read(io::IO, ::Type{Random}, format::DataFormat,
     fields::Vector{RandomField}; record::Bool = false, scale::Bool = true, kwds...)
 
     P, G, shape = format.param, format.group, format.shape
-    #  The values of the groups, one group in each column: the parameters, and then the array
-    values = readarray(io, format.type, (P + prod(shape), G))
+    #  The values of the groups, one group in each column: the parameters, and then the array. A record is a group, so the values are kept together
+    #  for it, but the arrays are filled from the blocks of the groups that are read, so that the values are not copied before they are in order
+    values = record ? readarray(io, format.type, (P + prod(shape), G)) : nothing
     #  The physical values of a field are the values of the offset convention of Table 11 of the standard (Sect. 5.2.5, which
     #  Sect. 6.3 gives to the parameters and the array) or are scaled (Eqs. 3 and 5)
     #  The undefined elements of the array are missing, with and without the scale
@@ -214,8 +215,9 @@ function Base.read(io::IO, ::Type{Random}, format::DataFormat,
     else
         #  Return data as NamedTuple of arrays
         #  Concatenate (horizontally) columns having the same name.
-        cols = Any[apply(values[k, :], k) for k = 1:P]
-        push!(cols, apply(reshape(permutedims(values[P+1:end, :]), (G, shape...)), P+1))
+        params, array = readgroups(io, format.type, P, shape, G)
+        cols = Any[apply(params[k], k) for k = 1:P]
+        push!(cols, apply(array, P+1))
         columns = [length(ndx) > 1 ? hcat(cols[ndx]...) : cols[ndx...] for (name, ndx) in ndxs]
         #  The physical values of floating-point stored values have the type of the stored values, so the columns say that they are,
         #  and have the PSCALn and PZEROn, or the BSCALE and BZERO, of the parameters of the name, or the array
@@ -227,6 +229,44 @@ function Base.read(io::IO, ::Type{Random}, format::DataFormat,
         data = (; [Symbol(name) => column for ((name, ndx), column) in zip(ndxs, columns)]...)
     end
     data
+end
+
+#  The bytes of the groups that are read at a time, the parameters of each and then the array
+const GROUPBLOCKBYTES = 1 << 20
+
+#  The number of the elements of the array of a group that are filled together, so that the writes are not far from one another (tiles of 8 to 64 are alike)
+const TILE = 32
+
+#  The parameters of the groups, a vector of the groups for each one, and the array of the groups, whose first dimension is the groups and the others
+#  are `shape`, which are read from the file `block` bytes at a time, since the groups are in the file one after another, and each has the
+#  parameters and then the array (Sect. 6.2). The values of a block are put in their places of the arrays, a tile of the elements of the array at a
+#  time so that the groups, which are next to one another in the arrays, and the elements, which are in the file, are both near in the memory
+function readgroups(io::IO, ::Type{T}, P::Integer, shape::Tuple{Vararg{Integer}}, G::Integer; block::Integer = GROUPBLOCKBYTES) where T
+	E = prod(shape)
+	L = P + E
+	n = sizeof(T)*L*G
+	n > unreadbytes(io) && throw(shortdata(n, unreadbytes(io)))
+	params = [Vector{T}(undef, G) for _ in 1:P]
+	array = Array{T}(undef, G, shape...)
+	out = reshape(array, G, E)
+	chunk = clamp(block ÷ (sizeof(T)*L), 1, max(G, 1))
+	buffer = Matrix{T}(undef, L, min(chunk, G))
+	try
+		for first = 1:chunk:G
+			m = min(chunk, G - first + 1)
+			values = m == size(buffer, 2) ? buffer : Matrix{T}(undef, L, m)
+			read!(io, values)
+			@inbounds for e0 = 1:TILE:E, i = 1:m, e = e0:min(e0 + TILE - 1, E)
+				out[first + i - 1, e] = ntoh(values[P + e, i])
+			end
+			@inbounds for k = 1:P, i = 1:m
+				params[k][first + i - 1] = ntoh(values[k, i])
+			end
+		end
+	catch e
+		e isa EOFError ? throw(shortdata(n, nothing)) : rethrow()
+	end
+	params, array
 end
 
 #  Are the physical values of the parameters and the array the same type as the stored values, which are floating-point? They are if
@@ -557,17 +597,34 @@ Base.@propagate_inbounds function Base.getindex(field::MappedField{T, N}, I::Var
 	field.value(ntoh(field.values[field.rows[I[2:end]...], I[1]]))
 end
 
-#  A slice, of ranges, integers, and colons, is read from the file as an array of the values that are indexed: the groups are the first dimension
+#  A slice, of ranges, integers, and colons, is read from the file as an array of the values that are indexed: the groups are the first dimension.
+#  The array is made once with the dimensions that the integers do not drop, and each value is put in its place, so that the values are not copied
+#  as a block, with the byte order of the file, and in the order of the groups
 function Base.getindex(field::MappedField{T, N}, I::Vararg{Union{Colon, Integer, AbstractRange{<:Integer}}, N}) where {T, N}
 	ranges = map((i, n) -> i isa Colon ? (1:n) : i isa Integer ? (i:i) : i, I, field.size)
 	checkbounds(field, ranges...)
 	selected = field.rows[ranges[2:end]...]
-	rest = map(length, ranges[2:end])
-	block = ntoh.(field.values[selected isa AbstractArray ? vec(selected) : [selected], ranges[1]])
-	block = permutedims(reshape(block, rest..., length(ranges[1])), (N, 1:N-1...))
-	dropped = Tuple(d for d = 1:N if I[d] isa Integer)
-	block = isempty(dropped) ? block : dropdims(block; dims = dropped)
-	block isa AbstractArray && ndims(block) > 0 ? field.decode(block) : field.value(block isa AbstractArray ? only(block) : block)
+	groups = ranges[1]
+	dims = Tuple(length(r) for (d, r) in enumerate(ranges) if !(I[d] isa Integer))
+	isempty(dims) && return field.value(ntoh(field.values[selected isa AbstractArray ? only(selected) : selected, only(groups)]))
+	array = Array{T}(undef, dims)
+	rows = selected isa AbstractArray ? vec(selected) : [selected]
+	fillgroups!(reshape(array, length(groups), length(rows)), field.values, rows, groups, field.value)
+	array
+end
+
+#  The values of the groups `groups` at the rows `selected` are put in `out`, whose rows are the groups and whose columns are the rows, in tiles
+function fillgroups!(out::AbstractMatrix, values::AbstractMatrix, selected::AbstractVector{<:Integer}, groups::AbstractVector{<:Integer}, value)
+	ng, ne = length(groups), length(selected)
+	@inbounds for e0 = 1:TILE:ne, g0 = 1:TILE:ng
+		for e = e0:min(e0 + TILE - 1, ne)
+			r = selected[e]
+			for i = g0:min(g0 + TILE - 1, ng)
+				out[i, e] = value(ntoh(values[r, groups[i]]))
+			end
+		end
+	end
+	out
 end
 
 Base.@propagate_inbounds Base.getindex(field::MappedField{T, N}, i::Int) where {T, N} = field[Tuple(CartesianIndices(field)[i])...]
