@@ -1539,6 +1539,24 @@
                 @test isequal(mapped.data[3:2:19, :, 1:2], [mapped.data[g, j, k] for g = 3:2:19, j = 1:3, k = 1:2])
             end
         end
+        #  the parameters of the same name are the columns of a matrix, whose slices are those of the matrix that was written, of the type that it has
+        for (type, cards) in ((Float32, Card{<:Any}[]), (Int16, Card{<:Any}[Card("PSCAL1", 0.5), Card("PZERO2", 7.0)]), (UInt16, Card{<:Any}[Card("PZERO1", 32768), Card("PZERO2", 32768), Card("PZERO3", 32768)]))
+            values = type == UInt16 ? UInt16.(40000 .+ (1:G) .+ [0 1 2]) : type.((1:G) .+ [0 1 2])
+            path = newfile("columns.fits", [HDU(Random, (UU = type.(1:G), DATE = values, data = type.(reshape(1:G*prod(shape), G, shape...))), cards)])
+            mapped = fits(path; access = :mapped)[1].data
+            eager = fits(path)[1].data
+            @test mapped.DATE isa FITSFiles.MappedColumns && size(mapped.DATE) == (G, 3)
+            for I in ((:, :), (:, 2), (7, :), (3, 2), (2:30, 2:3), (37:-3:2, 3:-2:1), (1:0, :), (:, 2:1), (5:5, 1:1), (:, 1:2), (4, 2:3), (1:2:G, 3))
+                x, y = mapped.DATE[I...], eager.DATE[I...]
+                @test x == y && typeof(x) == typeof(y) && size(x) == size(y)
+            end
+            @test collect(mapped.DATE) == eager.DATE && collect(mapped.DATE) isa Matrix{eltype(eager.DATE)} && copy(mapped.DATE) == eager.DATE
+            @test Array(mapped.DATE) == eager.DATE
+            @test_throws BoundsError mapped.DATE[1, 4]
+            @test_throws BoundsError mapped.DATE[G + 1, 1]
+            @test_throws BoundsError mapped.DATE[0:3, 1]
+            @test_throws BoundsError mapped.DATE[:, 0:1]
+        end
         #  and what is read is written as the file is
         path = newfile("groups.fits", [HDU(Random, (; params..., data))])
         @test read(newfile("again.fits", fits(path))) == read(path)
