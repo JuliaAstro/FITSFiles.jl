@@ -1499,6 +1499,9 @@
         short = IOBuffer(read(path)[1:lazy.begpos + 4 * L * G - 8])
         seek(short, lazy.begpos)
         @testthrows ArgumentError r"The data of the HDU is \d+ bytes, as its header says, but the file has only" FITSFiles.readgroups(short, Float32, 3, shape, G)
+        #  and so is a stream whose size is not known, which ends before the groups do
+        seek(short, lazy.begpos)
+        @testthrows ArgumentError r"but the file has only fewer of them" FITSFiles.readgroups(IOContext(short), Float32, 3, shape, G)
         #  the groups that have no axes of the array, and the array of one element
         for (shape, array) in (((), Int16[1:G;]), ((1,), reshape(Int16[1:G;], G, 1)))
             io = IOBuffer()
