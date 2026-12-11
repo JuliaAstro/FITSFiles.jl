@@ -648,6 +648,29 @@ Base.@propagate_inbounds function Base.getindex(columns::MappedColumns{T}, i::In
 	@boundscheck checkbounds(columns, i, j)
 	convert(T, columns.columns[j][i])
 end
+#  A slice, of ranges, integers, and colons, is the slice of each of the columns that are selected, which is read from the file as that of a field is, and
+#  the values have the type of the matrix. The integers drop the dimensions, as they do for an array.
+function Base.getindex(columns::MappedColumns{T}, I::Vararg{Union{Colon, Integer, AbstractRange{<:Integer}}, 2}) where T
+	ranges = map((i, n) -> i isa Colon ? (1:n) : i isa Integer ? (i:i) : i, I, size(columns))
+	checkbounds(columns, ranges...)
+	i, j = I
+	rows, js = ranges
+	if i isa Integer
+		values = [convert(T, columns.columns[k][i]) for k in js]
+		j isa Integer ? only(values) : values
+	else
+		array = Matrix{T}(undef, length(rows), length(js))
+		for (n, k) in enumerate(js)
+			field = columns.columns[k]
+			fillgroups!(reshape(view(array, :, n), length(rows), 1), field.values, [field.rows[]], rows, field.value)
+		end
+		j isa Integer ? vec(array) : array
+	end
+end
+
+Base.Array(columns::MappedColumns) = columns[:, :]
+Base.collect(columns::MappedColumns) = Array(columns)
+Base.copy(columns::MappedColumns) = Array(columns)
 Base.setindex!(columns::MappedColumns, value, I...) = throw(ArgumentError("The mapped parameters of the data of an HDU are read-only, since " *
 	"their values are those of the file. Change a copy of the matrix, e.g., `collect(matrix)`."))
 lazysource(columns::MappedColumns) = lazysource(first(columns.columns))
