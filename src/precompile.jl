@@ -1,25 +1,49 @@
-####    The code that is compiled when the package is, so that it is not when the data of the first HDU are read
+####    The code that is compiled when the package is, so that it is not when the data of the first HDU are read or written
 
 using PrecompileTools: @setup_workload, @compile_workload
 
-#  Random groups, whose parameters and array are the stored values, are scaled, or have undefined values, read as columns, as records, and with the
-#  stored values only, from memory and from a file, which maps the data
+#  Random groups of each type of BITPIX, as columns and as records, whose values are the stored values, are scaled, or have undefined values, are written,
+#  and are read as columns, as records, and with the stored values only, from memory and from a file, which maps the data. The data that are read and then
+#  changed are written again
 @setup_workload begin
     groups, shape = 4, (3, 2)
     array(T) = reshape(T[1:groups*prod(shape);], groups, shape...)
-    plain = (UU = Float32[1:groups;], DATE = Float32[1:groups;] .+ 0.5f0, data = array(Float32))
+    columns(T, params = 2) = NamedTuple{(:UU, :DATE, :data)[[1:params-1; 3]]}((T[1:groups;], [T[1:groups;] for _ in 2:params-1]..., array(T)))
+    records(T) = [(UU = T(g), DATE = T(g), data = T[g * i for i in 1:3, j in 1:2]) for g in 1:groups]
+    scales = Card{<:Any}[Card("PSCAL1", 2.0), Card("PZERO1", 1.0), Card("BSCALE", 2.0), Card("BZERO", 3.0)]
+    blanks = Card{<:Any}[Card("BLANK", -1), Card("BSCALE", 0.5), Card("BZERO", 3.0), Card("PSCAL1", 0.25), Card("PZERO1", 2.0)]
+    offsets = Card{<:Any}[Card("PZERO1", 32768), Card("PZERO2", 32768), Card("BZERO", 32768)]
     integers = (UU = Int16[1:groups;], DATE = Int16[1:groups;], data = replace(array(Int16), 7 => Int16(-1)))
-    scales = Card{<:Any}[Card("BLANK", -1), Card("BSCALE", 0.5), Card("BZERO", 3.0), Card("PSCAL1", 0.25), Card("PZERO1", 2.0)]
     @compile_workload begin
-        for hdu in (HDU(Random, plain), HDU(Random, plain, Card{<:Any}[Card("PSCAL1", 2.0), Card("PZERO1", 1.0), Card("BSCALE", 2.0), Card("BZERO", 3.0)]),
-            HDU(Random, integers, scales))
+        #  the HDUs that are read, whose columns have the types of the stored values and of the physical values, the first three of which are also read
+        #  from a file
+        hdus = [HDU(Random, columns(Float32, 3)), HDU(Random, columns(Float32, 3), scales), HDU(Random, integers, blanks),
+            HDU(Random, columns(Int16, 3), blanks[2:3]), HDU(Random, columns(UInt16, 3), offsets)]
+        append!(hdus, HDU(Random, columns(T, 2)) for T in (UInt8, Int16, Int32, Int64, Float64))
+        append!(hdus, (HDU(Random, records(Float32)), HDU(Random, records(Float32), scales[[1, 3, 4]]), HDU(Random, records(Int16), blanks[1:1]),
+            HDU(Random, (UU = Float32[1:groups;] .+ [0f0 1f0], data = array(Float32)))))
+        for (j, hdu) in enumerate(hdus)
             io = IOBuffer()
             write(io, [hdu])
-            for kwds in ((;), (; record = true), (; scale = false))
-                hdus = fits(seekstart(io); kwds...)
-                hdus[1].data
+            write(IOBuffer(), [hdu]; check = false)
+            #  and to a file, which is another type of stream
+            mktempdir() do dir
+                write(joinpath(dir, "groups.fits"), [hdu])
             end
-            #  and from a file, whose data are read when they are asked for, or are mapped, and are copied
+            #  and the data that are changed after they are read are written, which has them encoded again
+            for kwds in ((;), (; record = true))
+                read1 = fits(seekstart(io); kwds...)[1]
+                data = read1.data
+                values = data isa NamedTuple ? data.data : data
+                values isa AbstractArray ? (values[1] = values[2]) : nothing
+                write(IOBuffer(), [read1])
+                j <= 3 || break
+            end
+            j <= 3 || continue
+            for kwds in ((;), (; record = true), (; scale = false))
+                fits(seekstart(io); kwds...)[1].data
+            end
+            #  and read from a file, whose data are read when they are asked for, or are mapped, and are copied
             mktempdir() do dir
                 path = joinpath(dir, "groups.fits")
                 write(path, [hdu])
