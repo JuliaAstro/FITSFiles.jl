@@ -273,6 +273,14 @@
     @test get(cards, ("A", "B", "NONE"), (0.0f0, 0, 0)) == (1.5f0, 2, 0)
     @test cards["A"] * units(cards, "A") === 1.5f0 * u"km/s"
 
+    #  the units that the precompile workloads parse are not in the caches of the package when it is loaded: the units of the package are registered when it is loaded, so a string such as
+    #  "m" was not a unit while it was compiled, and the cached `nothing` would be the unit of the string for good (this is the first test of the caches, since the next one empties them).
+    @testset "caches are not those of the precompilation" begin
+        for (text, unit) in (("m", u"m"), ("m/s", u"m/s"), ("deg", u"°"), ("Hz", u"Hz"), ("J", u"J"), ("m-1", u"m^-1"))
+            @test FITSFiles.parseunit(text) == unit
+        end
+    end
+
     #  the unit of a string is cached, including a string that is not a unit string, and the cache is bounded.
     @testset "parseunit cache" begin
         empty!(FITSFiles.PARSEUNIT_CACHE)
