@@ -377,7 +377,67 @@ function plaingroups(data::NamedTuple, fields, positions, scaled, format::DataFo
     all(k -> data[positions[k]] isa AbstractArray && eltype(data[positions[k]]) === fields[k].type, 1:format.param) &&
         data[end] isa AbstractArray && eltype(data[end]) === fields[end].type && length(data[end]) == format.group * prod(format.shape)
 end
+#  The records of the groups are plain if the parameters of each are values of the type of BITPIX, or a matrix of one row of them for the parameters of
+#  the same name (see `getparam`), and the array is an array of the number of values of the array of a group, or a value if it has one
+function plaingroups(data::AbstractVector{<:Union{Tuple, NamedTuple}}, fields, positions, scaled, format::DataFormat)
+    any(scaled) && return false
+    P, T = format.param, fields[end].type
+    length(data) == format.group && all(k -> plainparam(data, Val(positions[k]), T, fields[k].index), 1:P) &&
+        plainarray(data, prod(format.shape), T)
+end
+#  The functions of the records are of the type of the position of a value, so that the type of the value is known
+function plainparam(records, ::Val{u}, ::Type{T}, index::Integer) where {u, T}
+    for record in records
+        value = record[u]
+        typeof(value) === T || value isa AbstractMatrix && eltype(value) === T && size(value, 1) == 1 && index <= size(value, 2) || return false
+    end
+    true
+end
+function plainarray(records, E::Integer, ::Type{T}) where T
+    for record in records
+        array = last(record)
+        (typeof(array) === T ? E == 1 : array isa AbstractArray && eltype(array) === T && length(array) == E) || return false
+    end
+    true
+end
 plaingroups(data, fields, positions, scaled, format::DataFormat) = false
+
+#  The groups of the records are written in blocks, as those of the columns are
+function writegroups(io::IO, data::AbstractVector{<:Union{Tuple, NamedTuple}}, fields, positions, format::DataFormat; block::Integer = GROUPBLOCKBYTES)
+    P, G, shape = format.param, format.group, format.shape
+    T = fields[end].type
+    L = P + prod(shape)
+    chunk = clamp(block ÷ (sizeof(T)*L), 1, max(G, 1))
+    values = Matrix{T}(undef, L, min(chunk, G))
+    for first = 1:chunk:G
+        m = min(chunk, G - first + 1)
+        buffer = m == size(values, 2) ? values : Matrix{T}(undef, L, m)
+        for k = 1:P
+            storeparam!(buffer, k, data, first, Val(positions[k]), fields[k].index)
+        end
+        for i = 1:m
+            storearray!(buffer, i, last(data[first + i - 1]), P)
+        end
+        write(io, buffer)
+    end
+end
+
+#  The values of the groups `first` to `first + size(buffer, 2) - 1` of the parameter that is the value `u` of the records, which is in the row `k` of
+#  the block. The position of the value is a type, so that the type of the value is known.
+function storeparam!(buffer::Matrix, k::Integer, records::AbstractVector, first::Integer, ::Val{u}, index::Integer) where u
+    @inbounds for i = 1:size(buffer, 2)
+        value = records[first + i - 1][u]
+        buffer[k, i] = hton(value isa AbstractMatrix ? value[index] : value)
+    end
+end
+
+#  The values of the array of the group `i` of the block, which are in the rows after the parameters, where a value is an array of one value
+function storearray!(buffer::Matrix, i::Integer, array::AbstractArray, P::Integer)
+    @inbounds for (e, value) in enumerate(array)
+        buffer[P + e, i] = hton(value)
+    end
+end
+storearray!(buffer::Matrix, i::Integer, value, P::Integer) = @inbounds buffer[P + 1, i] = hton(value)
 
 #  The groups are written `block` bytes at a time: the values of the parameters and the array of each group are put in a block, in the order of the
 #  file (Sect. 6.2), which is the inverse of `readgroups`
