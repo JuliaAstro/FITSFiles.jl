@@ -238,6 +238,8 @@ end
                 fits(IOBuffer(gzipped))[k].data
                 open(io -> fits(io)[k].data, gz)
                 length(hdus) == 1 && (fits(z)[1].data; fits(IOBuffer(compressed))[1].data)
+                #  A remote file is read from the file that it is downloaded to, by a downloader that does not keep a timer (the grace period is 0) that the precompilation waits for
+                fits(downloadfile("file://" * (length(hdus) == 1 ? gz : plain); downloader = Downloads.Downloader(grace = 0)))[k].data
             end
         end
     end
