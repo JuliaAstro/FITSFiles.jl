@@ -1563,4 +1563,42 @@
         @test read(newfile("mappedagain.fits", fits(path; access = :mapped))) == read(path)
     end
 
+    @testset "Write the groups in blocks" begin
+        dir = mktempdir()
+        bytesof(hdus) = (io = IOBuffer(); write(io, hdus); take!(io))
+        G, shape = 37, (3, 5)
+        for T in (Float32, Float64, Int16, Int32, UInt8)
+            data = reshape(T.(mod.(1:G*prod(shape), 100)), G, shape...)
+            params = (UU = T.(1:G), DATE = T.(mod.((1:G) .+ [10 20], 100)))
+            named = (; params..., data)
+            path = joinpath(dir, "groups.fits")
+            write(path, [HDU(Random, named)])
+            #  the groups of every block size are the bytes of the groups, the parameters and then the array of each, which are in the file in order
+            lazy = getfield(fits(path)[1], :data)
+            expected = hton.(vcat(permutedims(hcat(params.UU, params.DATE)), permutedims(reshape(data, G, :))))
+            L = 3 + prod(shape)
+            for block in (1, sizeof(T) * L, sizeof(T) * L * 5 + 3, sizeof(T) * L * 36, sizeof(T) * L * 37, 1 << 20)
+                io = IOBuffer()
+                FITSFiles.writegroups(io, named, lazy.fields, [1, 2, 2], lazy.format; block)
+                @test reinterpret(T, take!(io)) == vec(expected)
+            end
+            @test fits(path)[1].data.data == data && fits(path)[1].data.DATE == params.DATE && fits(path)[1].data.UU == params.UU
+            #  and a file of the groups that are written a group at a time, which the records are, is the same file
+            records = [(UU = params.UU[j], DATE = params.DATE[j:j, :], data = data[j, :, :]) for j = 1:G]
+            @test bytesof([HDU(Random, records)]) == read(path)
+        end
+        #  the groups that need a conversion are not written from the columns, and are the same file as those that do not: the missing values of an array,
+        #  and an array without axes
+        data = Float32[1 2; 3 4]
+        plain = bytesof([HDU(Random, (p = Float32[1, 2], data))])
+        @testthrows ArgumentError r"The parameter p has the type Float64" bytesof([HDU(Random, (p = [1.0, 2.0], data))])
+        @test bytesof([HDU(Random, (p = Float32[1, 2], data = Union{Missing, Float32}[1 2; 3 4]))]) == plain
+        withnan = bytesof([HDU(Random, (p = Float32[1, 2], data = Union{Missing, Float32}[1 missing; 3 4]))])
+        @test withnan == bytesof([HDU(Random, (p = Float32[1, 2], data = Float32[1 NaN; 3 4]))])
+        single = bytesof([HDU(Random, (a = Int16[1, 3, 5], b = Int16[2, 4, 6]))])
+        @test bytesof([HDU(Random, [(a = Int16(1), b = Int16(2)), (a = Int16(3), b = Int16(4)), (a = Int16(5), b = Int16(6))])]) == single
+        #  a group that cannot be written is an error, as it is for the groups that are not written from the columns
+        @testthrows ArgumentError r"missing values cannot be written without a BLANK or TNULLn keyword" bytesof([HDU(Random, (p = Int16[1, 2], data = Union{Missing, Int16}[1 2; 3 missing]))])
+    end
+
 end
