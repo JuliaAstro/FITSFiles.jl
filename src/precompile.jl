@@ -244,3 +244,32 @@ end
         end
     end
 end
+
+#  The workload of the extensions that read files that are compressed as a whole with bzip2, xz, or zip (see `ext`): the images of each type of number and tables are written to the bytes
+#  of a file, which `compress` makes the bytes of the compressed file of, and read from a file that is not compressed, a compressed file, memory, and a stream. The extensions run it as
+#  they are compiled, since the packages that they load (TranscodingStreams) change the methods that the reads of every file call, which are compiled again, unless the extension has them.
+#  `name` is the name of the compressed file.
+function wholeworkload(compress::Function, name::AbstractString)
+    types = (UInt8, Int16, Int32, Int64, Float32, Float64)
+    rows = 4
+    sets = [[[HDU(Primary, T[1 2; 3 4])] for T in types];
+        [[HDU(Primary), HDU(Bintable, (a = Int32[1:rows;], b = [1.5i for i in 1:rows], c = ["row$i" for i in 1:rows]))],
+         [HDU(Primary), HDU(Bintable, (a = Int16[1:rows;], b = Float32[1:rows;]))]]]
+    for hdus in sets
+        io = IOBuffer()
+        write(io, hdus)
+        bytes = take!(io)
+        packed = compress(bytes)
+        k = length(hdus)
+        mktempdir() do dir
+            plain, file = joinpath(dir, "file.fits"), joinpath(dir, name)
+            write(plain, bytes)
+            write(file, packed)
+            fits(plain)[k].data
+            fits(file)[k].data
+            fits(IOBuffer(packed))[k].data
+            open(io -> fits(io)[k].data, file)
+        end
+    end
+    nothing
+end
