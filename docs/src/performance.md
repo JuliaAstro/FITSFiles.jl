@@ -105,6 +105,12 @@ each algorithm, in one tile and in tiles of a few rows, and reads them as column
 takes about 50 ms, and not 230 ms. The first read of a table of another algorithm, a single complex column, or records takes 0 to 1 ms, and not 16 to 155 ms. The records of the columns that are a new combination of names and types still take about 17 ms the first time, which
 the types of the user decide, so the workload cannot have compiled them. This workload adds about 4 s to the precompilation of the package (43 s in all, and about 48 s with Julia 1.10) and about 0.02 s to `using FITSFiles` (1.07 s).
 
+The code that makes the world-coordinate systems of the HDUs that are read, and that transforms the pixel coordinates to the world coordinates and back, is compiled when the package is too (a fifth workload that writes and reads small images that have the keywords of each
+celestial projection, the frames, the matrices, the SIP distortion, the spectral axes of each type, a cube, a time axis, a linear axis, and an alternative version, and calls the transformations of their WCSs). The first read of an image that has a WCS in a session takes about 46 ms, and
+not 1.3 s, and its first transformation to the world coordinates and back takes 0 ms, and not 0.2 s. The first read of each other projection takes 0 ms, and not 30 to 70 ms, and its transformations 0 ms, and not 20 to 40 ms and about 20 ms; the SIP distortion takes 0 to 1 ms, and not
+0.5 s, and a CD matrix, a frame of FK5, and a spectral axis of frequency take 0 to 5 ms, and not 0.45 s. The spectral axis of an optical velocity, which has a unit that is parsed, and its algorithm of wavelength still take about 40 and 190 ms (270 ms). The workload adds about 14 s to the
+precompilation of the package (57 s in all) and about 0.08 s to `using FITSFiles` (1.15 s).
+
 ## Headers
 
 A header of 1000 keywords. The times are in milliseconds.

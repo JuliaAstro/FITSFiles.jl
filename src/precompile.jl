@@ -155,3 +155,54 @@ end
         end
     end
 end
+
+#  The world-coordinate systems of the HDUs are made when they are read, and their transformations are called, from the keywords of each celestial projection, with the coordinate systems of
+#  the frames, the matrices, and the distortions of SIP, the spectral axes of each type and algorithm, the time and the linear axes, and the alternative versions
+@setup_workload begin
+    headercards(pairs...) = Card{<:Any}[Card(key, value) for (key, value) in pairs]
+    sky(code; extra = (), lon = "RA--", lat = "DEC-", frame = ("RADESYS" => "ICRS",)) = headercards("CTYPE1" => lon * "-" * code, "CTYPE2" => lat * "-" * code, "CRPIX1" => 3.5, "CRPIX2" => 2.5,
+        "CDELT1" => -0.003, "CDELT2" => 0.003, "CRVAL1" => 45.83, "CRVAL2" => 63.57, "CUNIT1" => "deg", "CUNIT2" => "deg", extra..., frame...)
+    headers = [sky(code) for code in ("TAN", "SIN", "ARC", "STG", "ZEA", "AIR", "CAR", "MER", "CEA", "SFL", "PAR", "MOL", "AIT", "PCO", "TSC", "CSC", "QSC", "HPX", "XPH")]
+    push!(headers, sky("ZPN"; extra = ("PV2_1" => 1.0, "PV2_2" => 0.1, "PV2_3" => 0.01)), sky("AZP"; extra = ("PV2_1" => 2.0, "PV2_2" => 10.0)),
+        sky("SZP"; extra = ("PV2_1" => 2.0, "PV2_2" => 10.0, "PV2_3" => 45.0)), sky("CYP"; extra = ("PV2_1" => 3.0, "PV2_2" => 0.8)), sky("BON"; extra = ("PV2_1" => 35.0,)))
+    append!(headers, sky(code; extra = ("PV2_1" => 45.0, "PV2_2" => 10.0)) for code in ("COP", "COE", "COD", "COO"))
+    push!(headers, sky("TAN"; lon = "GLON", lat = "GLAT", frame = ()), sky("TAN"; lon = "ELON", lat = "ELAT", frame = ()),
+        sky("TAN"; frame = ("RADESYS" => "FK5", "EQUINOX" => 2000.0)), sky("TAN"; frame = ("RADESYS" => "FK4", "EQUINOX" => 1950.0)),
+        sky("TAN"; extra = ("PC1_1" => 0.9, "PC1_2" => 0.1, "PC2_1" => -0.1, "PC2_2" => 0.9)),
+        headercards("CTYPE1" => "RA---TAN", "CTYPE2" => "DEC--TAN", "CRPIX1" => 3.5, "CRPIX2" => 2.5, "CRVAL1" => 45.83, "CRVAL2" => 63.57, "CD1_1" => -0.003, "CD1_2" => 0.0005, "CD2_1" => 0.0004, "CD2_2" => 0.003),
+        headercards("CTYPE1" => "RA---TAN-SIP", "CTYPE2" => "DEC--TAN-SIP", "CRPIX1" => 3.5, "CRPIX2" => 2.5, "CDELT1" => -0.003, "CDELT2" => 0.003, "CRVAL1" => 45.83, "CRVAL2" => 63.57,
+            "A_ORDER" => 2, "A_2_0" => 3.3e-5, "A_0_2" => 1e-5, "B_ORDER" => 2, "B_0_2" => 2.2e-5, "B_1_1" => 1e-5, "AP_ORDER" => 2, "AP_2_0" => -3.3e-5, "BP_ORDER" => 2, "BP_0_2" => -2.2e-5),
+        vcat(sky("TAN"), headercards("CTYPE1A" => "GLON-CAR", "CTYPE2A" => "GLAT-CAR", "CRPIX1A" => 1.0, "CRPIX2A" => 1.0, "CDELT1A" => 1.0, "CDELT2A" => 1.0, "WCSNAMEA" => "Galactic")))
+    for (ctype, unit, value, step) in (("FREQ", "Hz", 1.42e9, 1e5), ("FREQ-LOG", "Hz", 1.42e9, 1e-4), ("VRAD", "m/s", 1e4, 100.0), ("WAVE", "m", 5e-7, 1e-10), ("WAVE-LOG", "m", 5e-7, 1e-6),
+            ("AWAV", "m", 5e-7, 1e-10), ("VOPT", "m/s", 1e4, 100.0), ("VOPT-F2W", "m/s", 1e4, 100.0), ("ZOPT", "", 0.01, 1e-5), ("VELO", "m/s", 1e4, 100.0), ("BETA", "", 0.01, 1e-5),
+            ("ENER", "J", 1e-19, 1e-22), ("WAVN", "m^-1", 2e6, 100.0))
+        push!(headers, headercards("CTYPE1" => ctype, "CRPIX1" => 3.5, "CRVAL1" => value, "CDELT1" => step, "CUNIT1" => unit, "RESTFRQ" => 1.42040575e9, "RESTWAV" => 0.21, "SPECSYS" => "LSRK"))
+    end
+    push!(headers, headercards("CTYPE1" => "RA---SIN", "CTYPE2" => "DEC--SIN", "CTYPE3" => "FREQ", "CRPIX1" => 3.5, "CRPIX2" => 2.5, "CRPIX3" => 2.0, "CDELT1" => -0.003, "CDELT2" => 0.003, "CDELT3" => 1e5,
+            "CRVAL1" => 45.83, "CRVAL2" => 63.57, "CRVAL3" => 1.42e9, "CUNIT1" => "deg", "CUNIT2" => "deg", "CUNIT3" => "Hz", "RESTFRQ" => 1.42040575e9, "RADESYS" => "ICRS", "SPECSYS" => "LSRK"),
+        headercards("CTYPE1" => "TIME", "CRPIX1" => 1.0, "CRVAL1" => 0.0, "CDELT1" => 10.0, "CUNIT1" => "s", "MJDREF" => 55197.0, "TIMESYS" => "TT", "TIMEUNIT" => "s"),
+        headercards("CTYPE1" => "X", "CTYPE2" => "Y", "CRPIX1" => 1.0, "CRPIX2" => 1.0, "CRVAL1" => 10.0, "CRVAL2" => 20.0, "CDELT1" => 2.0, "CDELT2" => 3.0))
+    #  (the units of the package are registered when it is loaded, which is not while it is compiled, so they are registered for the workload)
+    Unitful.register(FITSUnits)
+    @compile_workload begin
+        Logging.with_logger(Logging.NullLogger()) do
+            for header in headers
+                naxes = count(card -> startswith(card.key, "CTYPE") && isdigit(card.key[end]), header)
+                data = zeros(Int16, ntuple(_ -> 2, naxes)...)
+                io = IOBuffer()
+                write(io, [HDU(Primary, data, header)])
+                wcs = fits(seekstart(io))[1].wcs.default
+                pixel = fill(2.0, wcs.naxes)
+                wcs.backward(wcs(pixel))
+            end
+        end
+    end
+end
+
+#  The units that the workloads parse are not kept, since the caches are those of the package when it is loaded
+@setup_workload begin
+    @compile_workload begin
+        empty!(UNIT_CACHE)
+        empty!(PARSEUNIT_CACHE)
+    end
+end
