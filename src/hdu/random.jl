@@ -186,28 +186,17 @@ function Base.read(io::IO, ::Type{Random}, format::DataFormat,
     fields::Vector{RandomField}; record::Bool = false, scale::Bool = true, kwds...)
 
     P, G, shape = format.param, format.group, format.shape
-    #  The values of the groups, one group in each column: the parameters, and then the array. A record is a group, so the values are kept together
-    #  for it, but the arrays are filled from the blocks of the groups that are read, so that the values are not copied before they are in order
-    values = record ? readarray(io, format.type, (P + prod(shape), G)) : nothing
     #  The physical values of a field are the values of the offset convention of Table 11 of the standard (Sect. 5.2.5, which
     #  Sect. 6.3 gives to the parameters and the array) or are scaled (Eqs. 3 and 5)
     #  The undefined elements of the array are missing, with and without the scale
-    apply(value, k) = (value = setmissing(value, fields[k].miss);
-        scale ? physical(value, fields[k].type, fields[k].scale, fields[k].zero) : value)
+    decoders = [fielddecoder(field, scale) for field in fields]
     names = [field.name for field in fields]
     ndxs = [name => findall(x -> x == name, names) for name in unique(names)]
     if record
-        #  Return data as a vector of records
+        #  Return data as a vector of records, which are made from the groups of a block, a block at a time
         #  Concatenate (horizontally) fields having the same name.
-        data = []
-        for g = 1:G
-            flds = Any[apply(values[k, g], k) for k = 1:P]
-            push!(flds, apply(isempty(shape) ? values[end, g] : reshape(values[P+1:end, g], shape), P+1))
-            push!(data, (; [Symbol(name) => length(ndx) > 1 ? hcat(flds[ndx]...) : flds[ndx...]
-                for (name, ndx) in ndxs]... ))
-        end
-        #  The type of the records, which is that of the values that they have
-        data = map(identity, data)
+        data = readrecords(io, format.type, P, shape, G, decoders, Val(Tuple(Symbol(name) for (name, ndx) in ndxs)),
+            Tuple(Tuple(Val(k) for k in ndx) for (name, ndx) in ndxs))
         #  The physical values of floating-point stored values have the type of the stored values, so the records say that they are,
         #  and have the PSCALn and PZEROn of the parameters, and the BSCALE and BZERO of the array
         physicalfloat(fields) && scale && (data = ScaledRecords(data, [field.scale for field in fields],
@@ -215,9 +204,8 @@ function Base.read(io::IO, ::Type{Random}, format::DataFormat,
     else
         #  Return data as NamedTuple of arrays
         #  Concatenate (horizontally) columns having the same name.
-        params, array = readgroups(io, format.type, P, shape, G)
-        cols = Any[apply(params[k], k) for k = 1:P]
-        push!(cols, apply(array, P+1))
+        params, array = readgroups(io, format.type, P, shape, G, decoders)
+        cols = Any[params..., array]
         columns = [length(ndx) > 1 ? hcat(cols[ndx]...) : cols[ndx...] for (name, ndx) in ndxs]
         #  The physical values of floating-point stored values have the type of the stored values, so the columns say that they are,
         #  and have the PSCALn and PZEROn, or the BSCALE and BZERO, of the parameters of the name, or the array
@@ -231,6 +219,17 @@ function Base.read(io::IO, ::Type{Random}, format::DataFormat,
     data
 end
 
+#  The values of a field as the data have them: the function `value` of a stored value, which is the physical value of the offset convention of Table 11 or
+#  of the scale and the zero (Eqs. 3 and 5), or the stored value if `scale` is false, and is `missing` if the stored value is the BLANK of the field; `decode`
+#  of the stored values, which is the same for an array of them, and `probe`, whose stored values have the type of the values that are decoded
+function fielddecoder(field, scale::Bool)
+    decode(raw) = (v = setmissing(raw, field.miss); scale ? physical(v, field.type, field.scale, field.zero) : v)
+    physical1 = scale ? physicalfunction(field.type, field.scale, field.zero) : identity
+    value = undefinedfunction(physical1, field.type, field.miss)
+    probe = field.miss isa Integer && typemin(field.type) <= field.miss <= typemax(field.type) ? field.type[0, field.miss] : zeros(field.type, 1)
+    (; value, decode, probe, type = eltype(decode(probe)))
+end
+
 #  The bytes of the groups that are read at a time, the parameters of each and then the array
 const GROUPBLOCKBYTES = 1 << 20
 
@@ -242,12 +241,19 @@ const TILE = 32
 #  parameters and then the array (Sect. 6.2). The values of a block are put in their places of the arrays, a tile of the elements of the array at a
 #  time so that the groups, which are next to one another in the arrays, and the elements, which are in the file, are both near in the memory
 function readgroups(io::IO, ::Type{T}, P::Integer, shape::Tuple{Vararg{Integer}}, G::Integer; block::Integer = GROUPBLOCKBYTES) where T
+	decoder = (; value = identity, type = T)
+	readgroups(io, T, P, shape, G, fill(decoder, P + 1); block)
+end
+
+#  The values are decoded as they are put in the arrays: the parameter `k` has the values `decoders[k].value(x)` of the stored values `x`, which are of the type
+#  `decoders[k].type`, and so does the array, which is the last (see `fielddecoder`), so that the stored values are not made again as the physical values
+function readgroups(io::IO, ::Type{T}, P::Integer, shape::Tuple{Vararg{Integer}}, G::Integer, decoders::AbstractVector; block::Integer = GROUPBLOCKBYTES) where T
 	E = prod(shape)
 	L = P + E
 	n = sizeof(T)*L*G
 	n > unreadbytes(io) && throw(shortdata(n, unreadbytes(io)))
-	params = [Vector{T}(undef, G) for _ in 1:P]
-	array = Array{T}(undef, G, shape...)
+	params = AbstractVector[Vector{decoders[k].type}(undef, G) for k in 1:P]
+	array = Array{decoders[end].type}(undef, G, shape...)
 	out = reshape(array, G, E)
 	chunk = clamp(block ÷ (sizeof(T)*L), 1, max(G, 1))
 	buffer = Matrix{T}(undef, L, min(chunk, G))
@@ -256,11 +262,9 @@ function readgroups(io::IO, ::Type{T}, P::Integer, shape::Tuple{Vararg{Integer}}
 			m = min(chunk, G - first + 1)
 			values = m == size(buffer, 2) ? buffer : Matrix{T}(undef, L, m)
 			read!(io, values)
-			@inbounds for e0 = 1:TILE:E, i = 1:m, e = e0:min(e0 + TILE - 1, E)
-				out[first + i - 1, e] = ntoh(values[P + e, i])
-			end
-			@inbounds for k = 1:P, i = 1:m
-				params[k][first + i - 1] = ntoh(values[k, i])
+			putarray!(out, values, P, first, decoders[end].value)
+			for k = 1:P
+				putparam!(params[k], values, k, first, decoders[k].value)
 			end
 		end
 	catch e
@@ -268,6 +272,94 @@ function readgroups(io::IO, ::Type{T}, P::Integer, shape::Tuple{Vararg{Integer}}
 	end
 	params, array
 end
+
+#  The values of the array of the groups of a block, which are the values of `values` after the parameters, are put in `out`, a tile of the elements at a time
+#  so that the groups, which are next to one another in `out`, and the elements, which are in the file, are both near in the memory. The functions are a
+#  function barrier, which makes the types of the values and of the decoder known
+function putarray!(out::AbstractMatrix, values::AbstractMatrix, P::Integer, first::Integer, value)
+	E, m = size(out, 2), size(values, 2)
+	@inbounds for e0 = 1:TILE:E, i = 1:m, e = e0:min(e0 + TILE - 1, E)
+		out[first + i - 1, e] = value(ntoh(values[P + e, i]))
+	end
+end
+
+function putparam!(param::AbstractVector, values::AbstractMatrix, k::Integer, first::Integer, value)
+	@inbounds for i = 1:size(values, 2)
+		param[first + i - 1] = value(ntoh(values[k, i]))
+	end
+end
+
+#  The groups are records, a NamedTuple of the values of a group of each name, which are made from the groups of a block, a block at a time
+function readrecords(io::IO, ::Type{T}, P::Integer, shape::Tuple{Vararg{Integer}}, G::Integer, decoders::AbstractVector, names::Val, ndxs::Tuple;
+	block::Integer = GROUPBLOCKBYTES) where T
+	G == 0 && return []
+	E = prod(shape)
+	L = P + E
+	n = sizeof(T)*L*G
+	n > unreadbytes(io) && throw(shortdata(n, unreadbytes(io)))
+	chunk = clamp(block ÷ (sizeof(T)*L), 1, G)
+	buffer = Matrix{T}(undef, L, min(chunk, G))
+	#  The values of the groups are made by the function of the decoder of each, which is a function of one type, so that the records have one type
+	#  (`Union{T, Missing}` if a value may be undefined) which the functions give
+	params = RecordValues(Tuple(decoder.value for decoder in decoders[1:P]), Tuple(Val(decoder.type) for decoder in decoders[1:P]))
+	array = RecordValues(decoders[end].value, Val(decoders[end].type))
+	R = Base.promote_op(makerecord, typeof(buffer), Int, typeof(params), typeof(array), typeof(shape), typeof(names), typeof(ndxs))
+	records = Vector{R}(undef, G)
+	try
+		read!(io, buffer)
+		fillrecords!(records, io, buffer, chunk, params, array, shape, names, ndxs)
+	catch e
+		e isa EOFError ? throw(shortdata(n, nothing)) : rethrow()
+	end
+end
+
+#  The function of a value of the groups, or those of a tuple of them, and its type
+struct RecordValues{F, T}
+	value::F
+	type::T
+end
+
+function fillrecords!(records::AbstractVector, io::IO, buffer::Matrix, chunk::Integer, params::RecordValues, array::RecordValues, shape, names::Val, ndxs::Tuple)
+	G = length(records)
+	for first = 1:chunk:G
+		m = min(chunk, G - first + 1)
+		values = m == size(buffer, 2) ? buffer : Matrix{eltype(buffer)}(undef, size(buffer, 1), m)
+		first > 1 && read!(io, values)
+		@inbounds for i = 1:m
+			records[first + i - 1] = makerecord(values, i, params, array, shape, names, ndxs)
+		end
+	end
+	records
+end
+
+#  The record of the group `i` of `values`, whose values are the parameters and then the array. `ndxs` are the places in the values of the values of each name,
+#  as `Val`s, so that the record is made with its types known: a name that is of more than one value has them as a row (`hcat`), as the parameters of the
+#  same name are
+function makerecord(values::AbstractMatrix, i::Integer, params::RecordValues{<:Tuple}, array::RecordValues, shape, ::Val{names}, ndxs::Tuple) where names
+	P = length(params.value)
+	vals = (recordparams(values, i, 1, params.value, params.type)..., recordarray(values, i, P, array.value, array.type, shape))
+	NamedTuple{names}(map(ndx -> joinvalues(vals, ndx), ndxs))
+end
+
+#  A value is of the type of the decoder, so that the records have one type, whether or not the value is undefined (`missing`)
+typed(::Val{T}, x) where T = convert(T, x)
+
+recordparams(values, i, k, ::Tuple{}, ::Tuple{}) = ()
+@inline recordparams(values, i, k, functions::Tuple, types::Tuple) =
+	(@inbounds typed(first(types), first(functions)(ntoh(values[k, i]))), recordparams(values, i, k + 1, Base.tail(functions), Base.tail(types))...)
+
+function recordarray(values, i, P, value, type::Val{T}, shape) where T
+	isempty(shape) && return @inbounds typed(type, value(ntoh(values[P + 1, i])))
+	data = Array{T}(undef, shape)
+	@inbounds for e in eachindex(data)
+		data[e] = value(ntoh(values[P + e, i]))
+	end
+	data
+end
+
+joinvalues(vals::Tuple, ndx::Tuple{Val}) = pick(vals, ndx[1])
+joinvalues(vals::Tuple, ndx::Tuple{Val, Val, Vararg{Val}}) = hcat(map(k -> pick(vals, k), ndx)...)
+pick(vals::Tuple, ::Val{k}) where k = vals[k]
 
 #  Are the physical values of the parameters and the array the same type as the stored values, which are floating-point? They are if
 #  one of them is not scaled by a PSCALn or BSCALE of 1 and a PZEROn or BZERO of 0.
@@ -762,12 +854,7 @@ function mapdata(::Type{Random}, data::LazyArray)
 		field = fields[k]
 		rows = k <= P ? fill(k) : P .+ LinearIndices(shape)
 		isempty(shape) && k > P && (rows = fill(L))
-		decode(raw) = (v = setmissing(raw, field.miss); scale ? physical(v, field.type, field.scale, field.zero) : v)
-		physical1 = physicalfunction(field.type, field.scale, field.zero)
-		scaled1 = scale ? physical1 : identity
-		value = undefinedfunction(scaled1, field.type, field.miss)
-		probe = field.miss isa Integer && typemin(field.type) <= field.miss <= typemax(field.type) ? field.type[0, field.miss] :
-			zeros(field.type, 1)
+		(; value, decode, probe) = fielddecoder(field, scale)
 		MappedField(values, rows, G, decode, value, probe, data)
 	end
 	columns = Any[mappedfield(k) for k = 1:P+1]
