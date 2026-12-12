@@ -1607,6 +1607,9 @@
         path = joinpath(dir, "offsets.fits")
         write(path, [HDU(Random, offsets, Card{<:Any}[Card("PZERO1", 32768), Card("BZERO", 32768)])])
         @test fits(path)[1].data.p == [record.p for record in offsets] && fits(path)[1].data.data == reduce(vcat, [record.data' for record in offsets])
+        #  and the records of an array that does not say that they are records are written a group at a time, which is the same file
+        typed = [(p = Float32(j), data = Float32[j, 2j]) for j = 1:5]
+        @test bytesof([HDU(Random, Any[typed...])]) == bytesof([HDU(Random, typed)])
         #  a group whose array has other values than the others is an error, as it is for the records that are not written from the columns
         @testthrows ArgumentError r"The array of group 2 has the size \(2,\), but that of group 1 has" bytesof([HDU(Random,
             [(p = 1f0, data = Float32[1, 2, 3]), (p = 2f0, data = Float32[1, 2])])])
