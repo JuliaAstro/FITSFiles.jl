@@ -125,3 +125,33 @@ end
         end
     end
 end
+
+#  Tile-compressed tables are written, and are read as columns and as records, from memory and from a file. The tables have the columns of each type of number, strings, logical values, complex numbers,
+#  arrays, and variable-length arrays, which are compressed by each algorithm, in one tile and in tiles of a few rows
+@setup_workload begin
+    rows = 8
+    table = (I = Int16[mod(100i, 3000) for i in 1:rows], J = Int32[1000i + 7 for i in 1:rows], K = Int64[10^10 * i for i in 1:rows], E = Float32[1.5i + sin(i) for i in 1:rows],
+        D = Float64[exp(i / 30) for i in 1:rows], A = ["row$i" for i in 1:rows], B = UInt8[i % 7 for i in 1:rows], L = Bool[i % 3 == 0 for i in 1:rows],
+        C = ComplexF32[i + 1im * sin(i) for i in 1:rows], M = ComplexF64[i - 1im * cos(i) for i in 1:rows], R = Int32[k * i for i in 1:rows, k in 1:3])
+    variable = (V = [Int32[i * k for k in 1:(1 + i % 5)] for i in 1:rows], T = [Vector{UInt8}(codeunits("text of row $i")) for i in 1:rows],
+        W = [Float64[k / i for k in 1:(i % 4)] for i in 1:rows], J = Int32[7i for i in 1:rows])
+    algorithms = (nothing, "RICE_1", "GZIP_1", "GZIP_2", "NOCOMPRESS")
+    ztables = vec([HDU(ZTable, data; compression, tilelen = 3) for data in (table, variable), compression in algorithms])
+    append!(ztables, (HDU(ZTable, table), HDU(ZTable, variable), HDU(ZTable, (a = ComplexF32[i + 1im for i in 1:rows],)), HDU(ZTable, (a = ComplexF64[i - 1im for i in 1:rows],)),
+        HDU(ZTable, [(A = Int32(i), B = "r$i") for i in 1:rows]; tilelen = 3)))
+    @compile_workload begin
+        for hdu in ztables
+            hdus = [HDU(Primary), hdu]
+            io = IOBuffer()
+            write(io, hdus)
+            for kwds in ((;), (; record = true))
+                fits(seekstart(io); kwds...)[2].data
+            end
+            mktempdir() do dir
+                path = joinpath(dir, "ztable.fits")
+                write(path, hdus)
+                fits(path)[2].data
+            end
+        end
+    end
+end
