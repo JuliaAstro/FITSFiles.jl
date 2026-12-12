@@ -81,8 +81,9 @@ others read. The times are in milliseconds, of a run with 1 thread.
 | write                                              |      2.86 |    6.15 |
 
 Both read the parameters and the array into memory, in the byte order of the machine. With `access = :mapped` the file is mapped and a slice is read when it is asked for, and copying all of the fields takes about as
-long as reading them. The groups are written a block at a time if the parameters and the array have the type of the file (BITPIX), whether the data are columns or records (the records of this file take about 5 ms). The groups that need a
-conversion (scaled values, `missing` values, parameters of another type) are written a group at a time, which took 22 ms for the groups of this file, when all of the groups were written that way.
+long as reading them. The groups are written a block at a time, whether the data are columns or records. The values that are the stored values (the type of the file, BITPIX) are only copied (the file takes about 3 ms to write, and
+the records about 5 ms). The values of the scale and the zero (PSCALn, PZEROn, BSCALE, and BZERO), which are checked as they are stored, take about 17 to 20 ms for the groups of this file, and the values of the
+offset convention or with BLANK take about 2 to 6 ms. A group that has a value that cannot be stored is written a group at a time, which is the error that names the group.
 
 ## Headers
 
