@@ -80,7 +80,7 @@ others read. The times are in milliseconds, of a run with 1 thread.
 | read mapped, and copy the parameters and the array |      2.38 |         |
 | write                                              |      2.86 |    6.15 |
 
-Both read the parameters and the array into memory, in the byte order of the machine. With `access = :mapped` the file is mapped and a slice is read when it is asked for, and copying all of the fields takes about as
+Both read the parameters and the array into memory, in the byte order of the machine. The scale and the zero (PSCALn, PZEROn, BSCALE, and BZERO), the offset convention, and BLANK are applied as the values are put in the arrays, so a file of integers with BLANK and a scale takes about 3.5 ms to read (the file above takes 2 to 3 ms), and the records, which are made a block of groups at a time, take 1 to 4 ms. With `access = :mapped` the file is mapped and a slice is read when it is asked for, and copying all of the fields takes about as
 long as reading them. The groups are written a block at a time, whether the data are columns or records. The values that are the stored values (the type of the file, BITPIX) are only copied (the file takes about 3 ms to write, and
 the records about 5 ms). The values of the scale and the zero (PSCALn, PZEROn, BSCALE, and BZERO), which are checked as they are stored, take about 17 to 20 ms for the groups of this file, and the values of the
 offset convention or with BLANK take about 2 to 6 ms. A group that has a value that cannot be stored is written a group at a time, which is the error that names the group.
