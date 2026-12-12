@@ -33,11 +33,11 @@ function zipfile(bytes::Vector{UInt8})
     take!(io)
 end
 
-#  The reads of files are compiled with this package loaded (see `FITSFiles.wholeworkload`)
+#  The decompression of a file is compiled (the reads of files are compiled with TranscodingStreams, which this package loads, by the extension `TranscodingStreamsExt`)
 @setup_workload begin
     @compile_workload begin
         __init__()
-        FITSFiles.wholeworkload(zipfile, "file.zip")
+        FITSFiles.codecworkload(zipfile, "file.zip")
     end
 end
 

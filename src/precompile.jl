@@ -273,3 +273,18 @@ function wholeworkload(compress::Function, name::AbstractString)
     end
     nothing
 end
+
+#  The workload of an extension that reads files of a compression: one image is written to the bytes of a file, which `compress` makes the bytes of the compressed file of, and read from
+#  the compressed file and from memory, so that the decompression is compiled (the other reads are compiled by `wholeworkload`)
+function codecworkload(compress::Function, name::AbstractString)
+    io = IOBuffer()
+    write(io, [HDU(Primary, Int16[1 2; 3 4])])
+    packed = compress(take!(io))
+    mktempdir() do dir
+        file = joinpath(dir, name)
+        write(file, packed)
+        fits(file)[1].data
+        fits(IOBuffer(packed))[1].data
+    end
+    nothing
+end
