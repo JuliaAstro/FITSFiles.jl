@@ -329,7 +329,7 @@ function Base.write(io::IO, ::Type{Random}, data::Missing, format::DataFormat, f
 end
 
 function Base.write(io::IO, ::Type{Random}, data::Union{AbstractArray, NamedTuple},
-    format::DataFormat, fields::Vector{RandomField}; check::Bool = true, kwds...)
+    format::DataFormat, fields::Vector{RandomField}; check::Bool = true, blocks::Bool = true, kwds...)
 
     #  Write data array
     N = format.group
@@ -349,61 +349,158 @@ function Base.write(io::IO, ::Type{Random}, data::Union{AbstractArray, NamedTupl
                 "$(fields[k].zero)."))
         end
         scaled = .!isnothing.(scaled)
-        if plaingroups(data, fields, positions, scaled, format)
-            writegroups(io, data, fields, positions, format)
-            padblock(io, format)
-            return
-        end
-        for j=1:N
-            for (k, field) in enumerate(fields[1:format.param])
-                write(io, hton(storedparam(getparam(data, field, j, positions[k]), field, k, j; check,
-                    scaled = scaled[k])))
-            end
-            stored = storedgroup(getgroup(data, fields[end], j, format), fields[end], j; check,
-                scaled = scaled[end])
-            #  The undefined values are written as BLANK, or NaN for floating-point data
-            write(io, hton.(unsetmissing(stored, fields[end].miss, fields[end].type)))
+        #  The groups are written a block at a time if the stored values of all of the fields are known from their types (`blocks` is false to write
+        #  them a group at a time, which is the same file)
+        stores = blocks ? groupstores(data, fields, positions, scaled, format, check) : nothing
+        if isnothing(stores)
+            writegroups!(io, data, fields, positions, format, scaled, check, 1:N)
+        else
+            writegroups(io, data, fields, positions, format, stores, scaled, check)
         end
         #  Pad last block with zeros
         padblock(io, format)
     end
 end
 
-#  Are the stored values of the parameters and the array of the groups the values of the data themselves, so that the groups can be written from the
-#  columns, and not a group at a time? They are if the data are a named tuple, whose parameters and array are not scaled and have the type of BITPIX, which
-#  have no values to convert or to check (see `storedparam` and `storedgroup`).
-function plaingroups(data::NamedTuple, fields, positions, scaled, format::DataFormat)
-    any(scaled) && return false
-    all(k -> data[positions[k]] isa AbstractArray && eltype(data[positions[k]]) === fields[k].type, 1:format.param) &&
-        data[end] isa AbstractArray && eltype(data[end]) === fields[end].type && length(data[end]) == format.group * prod(format.shape)
+#  The groups `groups` are written a group at a time: the stored values of each parameter, and then those of the array
+function writegroups!(io::IO, data, fields, positions, format::DataFormat, scaled, check::Bool, groups)
+    for j in groups
+        for (k, field) in enumerate(fields[1:format.param])
+            write(io, hton(storedparam(getparam(data, field, j, positions[k]), field, k, j; check,
+                scaled = scaled[k])))
+        end
+        stored = storedgroup(getgroup(data, fields[end], j, format), fields[end], j; check,
+            scaled = scaled[end])
+        #  The undefined values are written as BLANK, or NaN for floating-point data
+        write(io, hton.(unsetmissing(stored, fields[end].miss, fields[end].type)))
+    end
 end
-#  The records of the groups are plain if the parameters of each are values of the type of BITPIX, or a matrix of one row of them for the parameters of
-#  the same name (see `getparam`), and the array is an array of the number of values of the array of a group, or a value if it has one
-function plaingroups(data::AbstractVector{<:Union{Tuple, NamedTuple}}, fields, positions, scaled, format::DataFormat)
-    any(scaled) && return false
-    P, T = format.param, fields[end].type
-    length(data) == format.group && all(k -> plainparam(data, Val(positions[k]), T, fields[k].index), 1:P) &&
-        plainarray(data, prod(format.shape), T)
+
+#  How the values of a field are stored, from the type of the values of the field: the kind is `:direct` if the values are the stored values, `:blank` if
+#  they are, but some of them can be `missing`, `:offset` if they are the physical values of the offset convention of Table 11, and `:convert` if they are the
+#  physical values of the scale and the zero (Eqs. 3 and 5). The functions are those of `storedparam` and `storedgroup`, a value at a time, and a value
+#  that cannot be stored is an error, which the groups of its block, written a group at a time, give with the number of the group
+struct Storing{K, T, S, Z, M}
+    scale::S
+    zero::Z
+    miss::M
+    check::Bool
+    keys::Tuple{String, String}
 end
-#  The functions of the records are of the type of the position of a value, so that the type of the value is known
-function plainparam(records, ::Val{u}, ::Type{T}, index::Integer) where {u, T}
+Storing{K}(::Type{T}, field::RandomField, check::Bool, keys = ("BSCALE", "BZERO")) where {K, T} =
+    Storing{K, T, typeof(field.scale), typeof(field.zero), typeof(field.miss)}(field.scale, field.zero, field.miss, check, keys)
+
+#  The stored value of the value of a parameter, which cannot be missing (see `storedparam`)
+storeparamvalue(::Storing{:direct}, x) = x
+storeparamvalue(::Storing{:offset, T}, x) where T = offsetvalue(x, T)
+function storeparamvalue(store::Storing{:convert, T}, x) where T
+    value = storedvalue(x, T, store.scale, store.zero, store.miss, store.check; keys = store.keys)
+    value isa Missing ? throw(ArgumentError("A parameter that is missing cannot be written.")) : value
+end
+
+#  The stored value of the value of the array of a group, and the undefined value, which is BLANK or NaN, of the values that are missing (see `storedvalues`)
+storearrayvalue(::Storing{:direct}, x) = x
+function storearrayvalue(store::Storing{:blank, T}, x) where T
+    x isa Missing && return undefinedvalue(T, store.miss)
+    store.check && store.miss isa Integer && x == store.miss && throw(blankerror(x, x, store.miss, "BLANK"))
+    x
+end
+function storearrayvalue(store::Storing{:offset, T}, x) where T
+    value = offsetvalue(x, T)
+    value isa Missing && return undefinedvalue(T, store.miss)
+    store.check && store.miss isa Integer && value isa Integer && value == store.miss && throw(blankerror(x, value, store.miss, "BLANK"))
+    value
+end
+function storearrayvalue(store::Storing{:convert, T}, x) where T
+    value = storedvalue(x, T, store.scale, store.zero, store.miss, store.check)
+    value isa Missing ? undefinedvalue(T, store.miss) : value
+end
+
+#  The stores of the parameters and the array of the groups, or nothing if the values of a field are not of the types that give them
+function groupstores(data, fields, positions, scaled, format::DataFormat, check::Bool)
+    P = format.param
+    types = grouptypes(data, fields, positions, format)
+    isnothing(types) && return nothing
+    params = Any[paramstoring(types[k], fields[k], k, scaled[k], check) for k = 1:P]
+    array = arraystoring(types[end], fields[end], scaled[end], check)
+    (any(isnothing, params) || isnothing(array)) ? nothing : (params, array)
+end
+
+#  The kind of the store of a parameter of values of the type `V`, which are those of the type of BITPIX (not scaled), or those of the offset convention, or the
+#  physical values of the scale and the zero, which are not missing (see `storedparam`)
+function paramstoring(::Type{V}, field::RandomField, k::Integer, scaled::Bool, check::Bool) where V
+    T = field.type
+    V === T && !scaled && return Storing{:direct}(T, field, check)
+    V === offsettype(T, field.scale, field.zero) && return Storing{:offset}(T, field, check)
+    (V <: Real && field.scale != 0) ? Storing{:convert}(T, field, check, ("PSCAL$k", "PZERO$k")) : nothing
+end
+
+#  The kind of the store of the array of values of the type `V` (see `storedvalues`)
+function arraystoring(::Type{V}, field::RandomField, scaled::Bool, check::Bool) where V
+    T = field.type
+    kind = nonmissingtype(V)
+    kind <: Real || return nothing
+    offset = offsettype(T, field.scale, field.zero)
+    if !isnothing(offset) && kind == offset
+        Storing{:offset}(T, field, check)
+    elseif scaled || kind != T
+        Storing{:convert}(T, field, check)
+    elseif Missing <: V
+        Storing{:blank}(T, field, check)
+    else
+        Storing{:direct}(T, field, check)
+    end
+end
+
+#  The types of the values of the parameters and the array of the columns of a named tuple, which are those of their elements, and of the records, which are
+#  those of the values of all of the records, or nothing if there are not the groups, or the array of a group has not the number of values of the array
+function grouptypes(data::NamedTuple, fields, positions, format::DataFormat)
+    P, G = format.param, format.group
+    types = Any[]
+    for k = 1:P
+        column = data[positions[k]]
+        column isa AbstractArray && size(column, 1) == G && (ndims(column) == 1 || ndims(column) == 2 && fields[k].index <= size(column, 2)) || return nothing
+        push!(types, eltype(column))
+    end
+    array = data[end]
+    array isa AbstractArray && length(array) == G * prod(format.shape) || return nothing
+    push!(types, eltype(array))
+end
+function grouptypes(data::AbstractVector{<:Union{Tuple, NamedTuple}}, fields, positions, format::DataFormat)
+    length(data) == format.group || return nothing
+    types = Any[recordtype(data, Val(positions[k]), fields[k].index) for k = 1:format.param]
+    push!(types, arraytype(data, prod(format.shape)))
+    any(isnothing, types) ? nothing : types
+end
+grouptypes(data, fields, positions, format::DataFormat) = nothing
+
+#  The type of the value `u` of the records, if all of them have it, which is the element type of a matrix of one row for the parameters of one name
+function recordtype(records, ::Val{u}, index::Integer) where u
+    V = nothing
     for record in records
         value = record[u]
-        typeof(value) === T || value isa AbstractMatrix && eltype(value) === T && size(value, 1) == 1 && index <= size(value, 2) || return false
+        W = value isa AbstractMatrix ? (size(value, 1) == 1 && index <= size(value, 2) ? eltype(value) : nothing) : typeof(value)
+        (isnothing(W) || !isnothing(V) && W !== V) && return nothing
+        V = W
     end
-    true
+    V
 end
-function plainarray(records, E::Integer, ::Type{T}) where T
+#  The type of the array of the records, if all of them have it, and the number of values `E`, or a value if it has one
+function arraytype(records, E::Integer)
+    V = nothing
     for record in records
         array = last(record)
-        (typeof(array) === T ? E == 1 : array isa AbstractArray && eltype(array) === T && length(array) == E) || return false
+        W = array isa AbstractArray ? (length(array) == E ? eltype(array) : nothing) : (E == 1 ? typeof(array) : nothing)
+        (isnothing(W) || !isnothing(V) && W !== V) && return nothing
+        V = W
     end
-    true
+    V
 end
-plaingroups(data, fields, positions, scaled, format::DataFormat) = false
 
-#  The groups of the records are written in blocks, as those of the columns are
-function writegroups(io::IO, data::AbstractVector{<:Union{Tuple, NamedTuple}}, fields, positions, format::DataFormat; block::Integer = GROUPBLOCKBYTES)
+#  The groups are written `block` bytes at a time: the values of the parameters and the array of each group are put in a block, in the order of the
+#  file (Sect. 6.2), which is the inverse of `readgroups`. The groups of a block that has a value that cannot be stored are written a group at a time, which
+#  is the error, or the file, of the groups that are not written in blocks.
+function writegroups(io::IO, data, fields, positions, format::DataFormat, stores, scaled, check::Bool; block::Integer = GROUPBLOCKBYTES)
     P, G, shape = format.param, format.group, format.shape
     T = fields[end].type
     L = P + prod(shape)
@@ -412,68 +509,69 @@ function writegroups(io::IO, data::AbstractVector{<:Union{Tuple, NamedTuple}}, f
     for first = 1:chunk:G
         m = min(chunk, G - first + 1)
         buffer = m == size(values, 2) ? values : Matrix{T}(undef, L, m)
-        for k = 1:P
-            storeparam!(buffer, k, data, first, Val(positions[k]), fields[k].index)
+        filled = try
+            fillgroups!(buffer, data, fields, positions, format, stores, first)
+            true
+        catch e
+            e isa Union{ArgumentError, MethodError, InexactError, OverflowError, DomainError} || rethrow()
+            false
         end
-        for i = 1:m
-            storearray!(buffer, i, last(data[first + i - 1]), P)
-        end
-        write(io, buffer)
+        filled ? write(io, buffer) : writegroups!(io, data, fields, positions, format, scaled, check, first:first + m - 1)
     end
 end
 
-#  The values of the groups `first` to `first + size(buffer, 2) - 1` of the parameter that is the value `u` of the records, which is in the row `k` of
-#  the block. The position of the value is a type, so that the type of the value is known.
-function storeparam!(buffer::Matrix, k::Integer, records::AbstractVector, first::Integer, ::Val{u}, index::Integer) where u
+#  The values of the groups of the block that begins at the group `first`, which are the parameters, in the rows `k`, and the array, in the rows after them
+function fillgroups!(buffer::Matrix, data::NamedTuple, fields, positions, format::DataFormat, stores, first::Integer)
+    P, G = format.param, format.group
+    params, array = stores
+    for k = 1:P
+        column = data[positions[k]]
+        storeparam!(buffer, k, column isa ScaledArray ? parent(column) : column, ndims(column) > 1 ? fields[k].index : 1, first, params[k])
+    end
+    values = data[end] isa ScaledArray ? parent(data[end]) : data[end]
+    array isa Storing{:convert} && warninexact(fields[end].type, array.scale, array.zero; check = array.check)
+    storearray!(buffer, reshape(values, G, :), P, first, array)
+end
+function fillgroups!(buffer::Matrix, data::AbstractVector{<:Union{Tuple, NamedTuple}}, fields, positions, format::DataFormat, stores, first::Integer)
+    P = format.param
+    params, array = stores
+    for k = 1:P
+        storeparam!(buffer, k, data, first, Val(positions[k]), fields[k].index, params[k])
+    end
+    array isa Storing{:convert} && warninexact(fields[end].type, array.scale, array.zero; check = array.check)
+    for i = 1:size(buffer, 2)
+        storearray!(buffer, i, last(data[first + i - 1]), P, array)
+    end
+end
+
+#  The values of the groups `first` to `first + size(buffer, 2) - 1` of a parameter, which are in the row `k` of the block. They are functions of the types of
+#  the columns, which the named tuple does not give, and of the position of the value of the records, which is a type, so that the type of the value is known.
+function storeparam!(buffer::Matrix, k::Integer, column::AbstractArray, index::Integer, first::Integer, store)
+    @inbounds for i = 1:size(buffer, 2)
+        buffer[k, i] = hton(storeparamvalue(store, column[first + i - 1, index]))
+    end
+end
+function storeparam!(buffer::Matrix, k::Integer, records::AbstractVector, first::Integer, ::Val{u}, index::Integer, store) where u
     @inbounds for i = 1:size(buffer, 2)
         value = records[first + i - 1][u]
-        buffer[k, i] = hton(value isa AbstractMatrix ? value[index] : value)
+        buffer[k, i] = hton(storeparamvalue(store, value isa AbstractMatrix ? value[index] : value))
     end
 end
 
-#  The values of the array of the group `i` of the block, which are in the rows after the parameters, where a value is an array of one value
-function storearray!(buffer::Matrix, i::Integer, array::AbstractArray, P::Integer)
-    @inbounds for (e, value) in enumerate(array)
-        buffer[P + e, i] = hton(value)
-    end
-end
-storearray!(buffer::Matrix, i::Integer, value, P::Integer) = @inbounds buffer[P + 1, i] = hton(value)
-
-#  The groups are written `block` bytes at a time: the values of the parameters and the array of each group are put in a block, in the order of the
-#  file (Sect. 6.2), which is the inverse of `readgroups`
-function writegroups(io::IO, data::NamedTuple, fields, positions, format::DataFormat; block::Integer = GROUPBLOCKBYTES)
-    P, G, shape = format.param, format.group, format.shape
-    T = fields[end].type
-    E = prod(shape)
-    L = P + E
-    array = reshape(data[end], G, E)
-    chunk = clamp(block ÷ (sizeof(T)*L), 1, max(G, 1))
-    values = Matrix{T}(undef, L, min(chunk, G))
-    for first = 1:chunk:G
-        m = min(chunk, G - first + 1)
-        buffer = m == size(values, 2) ? values : Matrix{T}(undef, L, m)
-        for k = 1:P
-            column = data[positions[k]]
-            storeparam!(buffer, k, column, ndims(column) > 1 ? fields[k].index : 1, first)
-        end
-        storearray!(buffer, array, P, first)
-        write(io, buffer)
-    end
-end
-
-#  The values of the groups `first` to `first + size(buffer, 2) - 1` of a parameter, which are in the row `k` of the block, and of the array, which are
-#  in the rows after the parameters, in tiles of the elements. They are functions of the types of the columns, which the named tuple does not give.
-function storeparam!(buffer::Matrix, k::Integer, column::AbstractArray, index::Integer, first::Integer)
-    @inbounds for i = 1:size(buffer, 2)
-        buffer[k, i] = hton(column[first + i - 1, index])
-    end
-end
-function storearray!(buffer::Matrix, array::AbstractMatrix, P::Integer, first::Integer)
+#  The values of the array, which are in the rows after the parameters, in tiles of the elements for the columns, and for each record, where a value is an
+#  array of one value
+function storearray!(buffer::Matrix, array::AbstractMatrix, P::Integer, first::Integer, store)
     E = size(array, 2)
     @inbounds for e0 = 1:TILE:E, i = 1:size(buffer, 2), e = e0:min(e0 + TILE - 1, E)
-        buffer[P + e, i] = hton(array[first + i - 1, e])
+        buffer[P + e, i] = hton(storearrayvalue(store, array[first + i - 1, e]))
     end
 end
+function storearray!(buffer::Matrix, i::Integer, array::AbstractArray, P::Integer, store)
+    @inbounds for (e, value) in enumerate(array)
+        buffer[P + e, i] = hton(storearrayvalue(store, value))
+    end
+end
+storearray!(buffer::Matrix, i::Integer, value, P::Integer, store) = @inbounds buffer[P + 1, i] = hton(storearrayvalue(store, value))
 
 #  The scale and the zero of the values of each parameter, and of the array, if they are the physical values of floating-point stored
 #  values, which are a ScaledArray or ScaledRecords, and nothing if they are not

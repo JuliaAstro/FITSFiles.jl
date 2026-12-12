@@ -1579,7 +1579,8 @@
             L = 3 + prod(shape)
             for block in (1, sizeof(T) * L, sizeof(T) * L * 5 + 3, sizeof(T) * L * 36, sizeof(T) * L * 37, 1 << 20)
                 io = IOBuffer()
-                FITSFiles.writegroups(io, named, lazy.fields, [1, 2, 2], lazy.format; block)
+                stores = FITSFiles.groupstores(named, lazy.fields, [1, 2, 2], fill(false, 4), lazy.format, true)
+                FITSFiles.writegroups(io, named, lazy.fields, [1, 2, 2], lazy.format, stores, fill(false, 4), true; block)
                 @test reinterpret(T, take!(io)) == vec(expected)
             end
             @test fits(path)[1].data.data == data && fits(path)[1].data.DATE == params.DATE && fits(path)[1].data.UU == params.UU
@@ -1588,7 +1589,8 @@
             @test bytesof([HDU(Random, records)]) == read(path)
             #  the records of every block size are written as the columns are
             io = IOBuffer()
-            FITSFiles.writegroups(io, records, lazy.fields, [1, 2, 2], lazy.format; block = sizeof(T) * L * 5 + 3)
+            stores = FITSFiles.groupstores(records, lazy.fields, [1, 2, 2], fill(false, 4), lazy.format, true)
+            FITSFiles.writegroups(io, records, lazy.fields, [1, 2, 2], lazy.format, stores, fill(false, 4), true; block = sizeof(T) * L * 5 + 3)
             @test reinterpret(T, take!(io)) == vec(expected)
         end
         #  and the records that are tuples are read as the values that they have
@@ -1605,6 +1607,9 @@
         path = joinpath(dir, "offsets.fits")
         write(path, [HDU(Random, offsets, Card{<:Any}[Card("PZERO1", 32768), Card("BZERO", 32768)])])
         @test fits(path)[1].data.p == [record.p for record in offsets] && fits(path)[1].data.data == reduce(vcat, [record.data' for record in offsets])
+        #  and the records of an array that does not say that they are records are written a group at a time, which is the same file
+        typed = [(p = Float32(j), data = Float32[j, 2j]) for j = 1:5]
+        @test bytesof([HDU(Random, Any[typed...])]) == bytesof([HDU(Random, typed)])
         #  a group whose array has other values than the others is an error, as it is for the records that are not written from the columns
         @testthrows ArgumentError r"The array of group 2 has the size \(2,\), but that of group 1 has" bytesof([HDU(Random,
             [(p = 1f0, data = Float32[1, 2, 3]), (p = 2f0, data = Float32[1, 2])])])
@@ -1620,6 +1625,86 @@
         @test bytesof([HDU(Random, [(a = Int16(1), b = Int16(2)), (a = Int16(3), b = Int16(4)), (a = Int16(5), b = Int16(6))])]) == single
         #  a group that cannot be written is an error, as it is for the groups that are not written from the columns
         @testthrows ArgumentError r"missing values cannot be written without a BLANK or TNULLn keyword" bytesof([HDU(Random, (p = Int16[1, 2], data = Union{Missing, Int16}[1 2; 3 missing]))])
+    end
+
+    @testset "Write the scaled groups in blocks" begin
+        dir = mktempdir()
+        bytesof(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
+        cards(pairs...) = Card{<:Any}[Card(key, value) for (key, value) in pairs]
+        G = 41
+        f32 = (UU = Float32[1:G;], DATE = Float32[1:G;] .+ 0.5f0, data = reshape(Float32[1:G*12;] ./ 7, G, 3, 4))
+        i16 = (UU = Int16[1:G;], DATE = Int16[G:-1:1;], data = reshape(Int16[mod.(1:G*12, 500);] .- Int16(250), G, 3, 4))
+        blanked = (; i16.UU, i16.DATE, data = replace(i16.data, 7 => Int16(-1)))
+        u16 = (UU = UInt16[1:G;] .+ UInt16(40000), DATE = UInt16[G:-1:1;] .+ UInt16(40000), data = reshape(UInt16[mod.(1:G*12, 500);] .+ UInt16(40000), G, 3, 4))
+        i32 = (UU = Int32[1:G;], DATE = Int32[G:-1:1;], data = reshape(Int32[mod.(1:G*12, 500);] .- Int32(250), G, 3, 4))
+        matrix = (UU = Float32[1:G;], DATE = Float32[1:G;] .+ [0.25f0 0.5f0], data = reshape(Float32[1:G*6;] ./ 3, G, 6))
+        scenarios = [
+            f32 => cards("PSCAL1" => 2.0, "PZERO1" => 1.0, "PSCAL2" => 0.5, "PZERO2" => 2450000.0),
+            f32 => cards("PSCAL1" => 2.0, "PZERO1" => 1.0, "BSCALE" => 2.0, "BZERO" => 3.0),
+            f32 => cards("BSCALE" => 2.0, "BZERO" => 3.0),
+            i16 => cards("BSCALE" => 0.5, "BZERO" => 3.0),
+            blanked => cards("BLANK" => -1),
+            blanked => cards("BLANK" => -1, "BSCALE" => 0.5, "BZERO" => 3.0, "PSCAL1" => 0.25, "PZERO1" => 2.0),
+            u16 => cards("PZERO1" => 32768, "PZERO2" => 32768, "BZERO" => 32768),
+            u16 => cards("PZERO1" => 32768, "PZERO2" => 32768, "BZERO" => 32768, "BLANK" => 32767),
+            i32 => cards("BSCALE" => 0.5, "BZERO" => 3.0, "PSCAL1" => 2.0),
+            matrix => cards("PSCAL2" => 2.0, "PZERO2" => 1.0, "PSCAL3" => 0.5, "BSCALE" => 3.0)]
+        for (j, (data, cs)) in enumerate(scenarios)
+            path = joinpath(dir, "scenario$j.fits")
+            write(path, [HDU(Random, data, cs)])
+            for scale in (true, false), record in (false, true)
+                #  the groups that are read, and are written again, are the file that they are written a group at a time
+                read1 = fits(path; scale, record)[1]
+                hdu = HDU{Random}(getfield(read1, :cards), read1.data)
+                @test bytesof([hdu]) == bytesof([hdu]; blocks = false)
+            end
+            #  and with blocks that cut the groups
+            lazy = getfield(fits(path)[1], :data)
+            hdu = fits(path)[1]
+            fields, format = lazy.fields, lazy.format
+            names = unique(field.name for field in fields[1:format.param])
+            positions = [findfirst(==(field.name), names) for field in fields[1:format.param]]
+            scaled = [FITSFiles.scaledfields(hdu.data, fields, positions)[k] !== nothing for k = 1:length(fields)]
+            stores = FITSFiles.groupstores(hdu.data, fields, positions, scaled, format, true)
+            @test stores !== nothing
+            slow = IOBuffer()
+            FITSFiles.writegroups!(slow, hdu.data, fields, positions, format, scaled, true, 1:format.group)
+            L = format.param + prod(format.shape)
+            for block in (1, sizeof(format.type) * L * 5 + 3, sizeof(format.type) * L * 40)
+                fast = IOBuffer()
+                FITSFiles.writegroups(fast, hdu.data, fields, positions, format, stores, scaled, true; block)
+                @test take!(fast) == copy(slow.data[1:slow.size])
+            end
+        end
+        #  a value that cannot be stored is the error of its group, and the groups before it are written, as they are for the groups that are written a group at a time
+        write(joinpath(dir, "blanked.fits"), [HDU(Random, blanked, cards("BLANK" => -1, "BSCALE" => 0.5, "BZERO" => 3.0, "PSCAL1" => 0.25, "PZERO1" => 2.0))])
+        function modified(change)
+            read1 = fits(joinpath(dir, "blanked.fits"))[1]
+            data = map(copy, read1.data)
+            change(data)
+            HDU{Random}(getfield(read1, :cards), data)
+        end
+        for (change, message) in ((d -> d.data[5, 2, 1] = 1f9, r"The array data of group 5: The value 1.0e9 is not in the range of the Int16 data"),
+            (d -> d.data[9, 1, 1] = 0.123f0, r"The array data of group 9: The value 0.123 cannot be stored as Int16 data"),
+            (d -> d.data[11, 1, 2] = 2.5f0, r"The array data of group 11: The value 2.5 is stored as -1, which is the undefined value"),
+            (d -> d.UU[17] = 1f9, r"The parameter UU of group 17: The value 1.0e9 is not in the range"),
+            (d -> d.UU[19] = 0.1f0, r"The parameter UU of group 19: The value 0.1 cannot be stored"),
+            (d -> d.UU[21] = NaN32, r"The parameter UU of group 21: NaN cannot be written as integer data"),
+            (d -> (d.UU[30] = 1f9; d.data[2, 1, 1] = 1f9), r"The array data of group 2: The value 1.0e9"))
+            hdu = modified(change)
+            @testthrows ArgumentError message bytesof([hdu])
+            @testthrows ArgumentError message bytesof([hdu]; blocks = false)
+        end
+        #  and with check = false the value is stored, as it is for the groups that are written a group at a time
+        hdu = modified(d -> d.data[9, 1, 1] = 0.123f0)
+        @test bytesof([hdu]; check = false) == bytesof([hdu]; check = false, blocks = false)
+        #  the undefined values of the array are written as BLANK, or NaN, whatever the way they are written
+        hdu = modified(d -> d.data[15, 1, 1] = missing)
+        @test bytesof([hdu]) == bytesof([hdu]; blocks = false)
+        #  an undefined value, `missing`, with no BLANK is an error, as it is for the groups that are written a group at a time
+        plain = HDU(Random, (p = Int16[1, 2], data = Union{Missing, Int16}[1 2; 3 missing]))
+        @testthrows ArgumentError r"missing values cannot be written without a BLANK or TNULLn keyword" bytesof([plain])
+        @testthrows ArgumentError r"missing values cannot be written without a BLANK or TNULLn keyword" bytesof([plain]; blocks = false)
     end
 
 end
