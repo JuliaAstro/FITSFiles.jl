@@ -83,5 +83,6 @@ include("hdu/a3dtable.jl")
 include("hdu/foreign.jl")
 include("hdu/dump.jl")
 include("fitscore.jl")
+include("precompile.jl")
 
 end
