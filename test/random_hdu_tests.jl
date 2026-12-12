@@ -1586,7 +1586,28 @@
             #  and a file of the groups that are written a group at a time, which the records are, is the same file
             records = [(UU = params.UU[j], DATE = params.DATE[j:j, :], data = data[j, :, :]) for j = 1:G]
             @test bytesof([HDU(Random, records)]) == read(path)
+            #  the records of every block size are written as the columns are
+            io = IOBuffer()
+            FITSFiles.writegroups(io, records, lazy.fields, [1, 2, 2], lazy.format; block = sizeof(T) * L * 5 + 3)
+            @test reinterpret(T, take!(io)) == vec(expected)
         end
+        #  and the records that are tuples are read as the values that they have
+        tuples = [(Float32(j), Float32(2j), Float32[j, 1, 2]) for j = 1:5]
+        path = joinpath(dir, "tuples.fits")
+        write(path, [HDU(Random, tuples)])
+        @test values(fits(path)[1].data) == (Float32[1:5;], Float32[2:2:10;], hcat(Float32[1:5;], ones(Float32, 5), fill(2f0, 5)))
+        singles = [(a = Int16(j), b = Int16(2j), data = Int16(3j)) for j = 1:5]
+        @test bytesof([HDU(Random, singles)]) == bytesof([HDU(Random, (a = Int16[1:5;], b = Int16[2:2:10;], data = Int16[3:3:15;]))])
+        withmissing = [(p = Float32(j), data = Union{Missing, Float32}[j missing; 3 4]) for j = 1:5]
+        @test bytesof([HDU(Random, withmissing)]) == bytesof([HDU(Random, [(p = Float32(j), data = Float32[j NaN; 3 4]) for j = 1:5])])
+        #  and the records of the physical values of the offset convention are written as the stored values, and are read as they were
+        offsets = [(p = UInt16(32768 + j), data = UInt16[32768 + j, 40000]) for j = 1:5]
+        path = joinpath(dir, "offsets.fits")
+        write(path, [HDU(Random, offsets, Card{<:Any}[Card("PZERO1", 32768), Card("BZERO", 32768)])])
+        @test fits(path)[1].data.p == [record.p for record in offsets] && fits(path)[1].data.data == reduce(vcat, [record.data' for record in offsets])
+        #  a group whose array has other values than the others is an error, as it is for the records that are not written from the columns
+        @testthrows ArgumentError r"The array of group 2 has the size \(2,\), but that of group 1 has" bytesof([HDU(Random,
+            [(p = 1f0, data = Float32[1, 2, 3]), (p = 2f0, data = Float32[1, 2])])])
         #  the groups that need a conversion are not written from the columns, and are the same file as those that do not: the missing values of an array,
         #  and an array without axes
         data = Float32[1 2; 3 4]
