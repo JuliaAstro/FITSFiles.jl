@@ -5,7 +5,8 @@ module ZipArchivesExt
 #  after it), and it is an `ArgumentError` if there is not one.
 
 using FITSFiles: FITSFiles
-using ZipArchives: ZipReader, zip_names, zip_isdir, zip_readentry
+using ZipArchives: ZipReader, ZipWriter, zip_names, zip_isdir, zip_readentry, zip_writefile
+using PrecompileTools: @setup_workload, @compile_workload
 
 const FITSNAME = r"\.(fits?|fts)(\.(gz|Z|bz2|xz))?$"i
 
@@ -21,6 +22,23 @@ end
 
 function __init__()
     FITSFiles.DECOMPRESSORS[:zip] = unzip
+end
+
+#  A zip file that holds the bytes of a file
+function zipfile(bytes::Vector{UInt8})
+    io = IOBuffer()
+    ZipWriter(io) do writer
+        zip_writefile(writer, "file.fits", bytes)
+    end
+    take!(io)
+end
+
+#  The reads of files are compiled with this package loaded (see `FITSFiles.wholeworkload`)
+@setup_workload begin
+    @compile_workload begin
+        __init__()
+        FITSFiles.wholeworkload(zipfile, "file.zip")
+    end
 end
 
 end
