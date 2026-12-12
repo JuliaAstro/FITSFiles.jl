@@ -94,6 +94,24 @@ for table, forms in (("table", ("J", "E", "D", "I")), ("strings", ("8A", "J"))):
     best(f"read {table}", lambda: readtable(file))
     best(f"write {table}", lambda: writetable(written, names, forms, columns), written)
 
+def readgroups(file):
+    with fits.open(file, memmap=False) as hdus:
+        data = hdus[0].data
+        return [native(data.par(name)) for name in data.parnames] + [native(data.data)]
+
+
+def writegroups(file, names, parameters, array):
+    data = fits.GroupData(array, bitpix=-32, parnames=names, pardata=parameters)
+    fits.GroupsHDU(data).writeto(file)
+
+
+file, written = path("groups.fits"), path("astropy_groups.fits")
+with fits.open(file) as hdus:
+    names = list(hdus[0].data.parnames)
+*parameters, array = readgroups(file)
+best("read groups", lambda: readgroups(file))
+best("write groups", lambda: writegroups(written, names, parameters, array), written)
+
 best("first", lambda: readfirst(path("table.fits"), "d", 1000))
 best("header", lambda: readheader(path("header.fits")))
 best("keyword", lambda: fits.getheader(path("header.fits"))["KEY0500"])

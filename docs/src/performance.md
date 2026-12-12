@@ -4,12 +4,12 @@ This page compares the speed of FITSFiles with those of [cfitsio](https://heasar
 [`astropy.io.fits`](https://docs.astropy.org/en/stable/io/fits/), the FITS reader and writer of Python. In short:
 
 - **Uncompressed reads:** For images FITSFiles is as fast as cfitsio (up to 1.3 times slower), and 1.8 to 3.7 times faster than astropy. For tables of numbers it is 4.7 to 7.2 times faster than
-  cfitsio, and 1.2 times faster than astropy.
+  cfitsio, and 1.2 times faster than astropy. For random groups it is 1.3 times faster than astropy (cfitsio is not compared).
 - **Compressed reads:** With 1 thread FITSFiles is 1.4 to 7.3 times slower than cfitsio, and 1.1 to 4.3 times slower than astropy. With 14 threads it is 1.2 to 2.9 times faster than both, except for a
   quantized `Float32` image (2 times slower than cfitsio, and 1.2 times slower than astropy).
 - **Writes:** For uncompressed images and tables of numbers FITSFiles is 2.6 to 8.4 times faster than cfitsio, and 1.8 to 3.5 times faster than astropy. For compressed images with 14 threads it is 2.4 to
   8.4 times faster than both. With 1 thread it is 1.2 to 2.2 times slower than cfitsio, and between 1.4 times slower and 1.2 times faster than astropy. A table with a column of strings is written 5.5 times
-  slower than with cfitsio, and 1.5 times faster than with astropy.
+  slower than with cfitsio, and 1.5 times faster than with astropy. Random groups are written 3.6 times slower than with astropy.
 - **Headers:** To read a header of 1000 keywords FITSFiles is 23 to 52 times slower than cfitsio. It is 2.3 times faster than astropy to read all of the keywords, and 2.7 times slower to read one.
 
 ## How the times were measured
@@ -68,6 +68,20 @@ A table of 200 000 rows with an 8-character string and an `Int32`:
 
 The columns of numbers (`UInt8`, `Int16`, `Int32`, `Int64`, `Float32`, and `Float64`, without scaling or `missing` values) of a table of columns are written a block of rows at a time. All of the other fields (strings,
 logicals, bits, complex numbers, scaled or `missing` values, variable-length arrays, and the fields of a vector of records) are written one value at a time, which is much slower.
+
+## Random groups
+
+50 000 groups, each with 2 parameters and an array of 3 × 4 × 8 `Float32` (a file of 20 MB). cfitsio is not compared, because CFITSIO.jl does not wrap its functions for random groups. FITSFiles writes the file that the
+others read. The times are in milliseconds, of a run with 1 thread.
+
+| Operation                                          | FITSFiles | astropy |
+|:---------------------------------------------------|----------:|--------:|
+| read                                               |      2.13 |    2.85 |
+| read mapped, and copy the parameters and the array |      2.37 |         |
+| write                                              |     22.11 |    6.09 |
+
+Both read the parameters and the array into memory, in the byte order of the machine. With `access = :mapped` the file is mapped and a slice is read when it is asked for, and copying all of the fields takes about as
+long as reading them. FITSFiles writes a group at a time, a call for each parameter and one for the array of the group, which is slower than astropy. The cause was not profiled.
 
 ## Headers
 
