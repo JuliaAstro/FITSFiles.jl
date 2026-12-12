@@ -111,6 +111,8 @@ not 1.3 s, and its first transformation to the world coordinates and back takes 
 0.5 s, and a CD matrix, a frame of FK5, and a spectral axis of frequency take 0 to 5 ms, and not 0.45 s. The spectral axis of an optical velocity, which has a unit that is parsed, and its algorithm of wavelength still take about 40 and 190 ms (270 ms). The workload adds about 14 s to the
 precompilation of the package (57 s in all) and about 0.08 s to `using FITSFiles` (1.15 s).
 
+A table that has columns of different types took 20 to 190 ms to read the first time, which the table workload did not have: its tables have the columns of one type of number, string, logical value, complex number, bits, or array each. It now has eight tables that have both, e.g., a column of numbers and a column of strings, or of a matrix, and the first read of them takes 4 to 11 ms (numbers and strings 171 ms before, numbers and a matrix 161 ms, numbers, a string, and numbers 193 ms, strings and numbers 74 ms, numbers and variable-length arrays 57 ms, numbers and logical values 49 ms, numbers and bits 48 ms, numbers and complex numbers 21 ms). The workload adds about 5 s to the precompilation of the package (62 s in all) and nothing that can be measured to `using FITSFiles` (1.2 s).
+
 ## Headers
 
 A header of 1000 keywords. The times are in milliseconds.

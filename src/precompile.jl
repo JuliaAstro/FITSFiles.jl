@@ -73,6 +73,11 @@ end
         HDU(Bintable, (a = [Float64[1:i;] for i in 1:rows], b = [Int32[1:i;] for i in 1:rows])),
         HDU(Bintable, (a = Union{Int32, Missing}[iseven(i) ? missing : i for i in 1:rows], b = Union{Float32, Missing}[iseven(i) ? missing : i for i in 1:rows]),
             cards("TNULL1" => -999))))
+    #  (the columns of numbers are read with the other columns, whose types are those of the other columns that the numbers are with)
+    append!(binaries, (HDU(Bintable, (a = Int32[1:rows;], b = Float64[1:rows;], c = ["row$i" for i in 1:rows])), HDU(Bintable, (c = ["row$i" for i in 1:rows], a = Int32[1:rows;])),
+        HDU(Bintable, (a = Int16[1:rows;], c = ["row$i" for i in 1:rows], b = Float32[1:rows;])), HDU(Bintable, (a = Int32[1:rows;], b = isodd.(1:rows))),
+        HDU(Bintable, (a = Int32[1:rows;], b = ComplexF32[i + 1im for i in 1:rows])), HDU(Bintable, (a = Int32[1:rows;], b = [Float64[1:i;] for i in 1:rows])),
+        HDU(Bintable, (a = Int32[1:rows;], b = Int16[k * i for i in 1:rows, k in 1:3])), HDU(Bintable, (a = Int32[1:rows;], b = [BitVector(isodd.(1:12)) for _ in 1:rows]))))
     asciis = [HDU(Table, (a = [i for i in 1:rows], b = [2.5i for i in 1:rows], c = ["s$i" for i in 1:rows])), HDU(Table, (a = Int32[1:rows;], b = Float32[1:rows;]))]
     scaleds = binaries[[8, 9, 16]]
     @compile_workload begin
