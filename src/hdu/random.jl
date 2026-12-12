@@ -349,6 +349,11 @@ function Base.write(io::IO, ::Type{Random}, data::Union{AbstractArray, NamedTupl
                 "$(fields[k].zero)."))
         end
         scaled = .!isnothing.(scaled)
+        if plaingroups(data, fields, positions, scaled, format)
+            writegroups(io, data, fields, positions, format)
+            padblock(io, format)
+            return
+        end
         for j=1:N
             for (k, field) in enumerate(fields[1:format.param])
                 write(io, hton(storedparam(getparam(data, field, j, positions[k]), field, k, j; check,
@@ -361,6 +366,52 @@ function Base.write(io::IO, ::Type{Random}, data::Union{AbstractArray, NamedTupl
         end
         #  Pad last block with zeros
         padblock(io, format)
+    end
+end
+
+#  Are the stored values of the parameters and the array of the groups the values of the data themselves, so that the groups can be written from the
+#  columns, and not a group at a time? They are if the data are a named tuple, whose parameters and array are not scaled and have the type of BITPIX, which
+#  have no values to convert or to check (see `storedparam` and `storedgroup`).
+function plaingroups(data::NamedTuple, fields, positions, scaled, format::DataFormat)
+    any(scaled) && return false
+    all(k -> data[positions[k]] isa AbstractArray && eltype(data[positions[k]]) === fields[k].type, 1:format.param) &&
+        data[end] isa AbstractArray && eltype(data[end]) === fields[end].type && length(data[end]) == format.group * prod(format.shape)
+end
+plaingroups(data, fields, positions, scaled, format::DataFormat) = false
+
+#  The groups are written `block` bytes at a time: the values of the parameters and the array of each group are put in a block, in the order of the
+#  file (Sect. 6.2), which is the inverse of `readgroups`
+function writegroups(io::IO, data::NamedTuple, fields, positions, format::DataFormat; block::Integer = GROUPBLOCKBYTES)
+    P, G, shape = format.param, format.group, format.shape
+    T = fields[end].type
+    E = prod(shape)
+    L = P + E
+    array = reshape(data[end], G, E)
+    chunk = clamp(block ÷ (sizeof(T)*L), 1, max(G, 1))
+    values = Matrix{T}(undef, L, min(chunk, G))
+    for first = 1:chunk:G
+        m = min(chunk, G - first + 1)
+        buffer = m == size(values, 2) ? values : Matrix{T}(undef, L, m)
+        for k = 1:P
+            column = data[positions[k]]
+            storeparam!(buffer, k, column, ndims(column) > 1 ? fields[k].index : 1, first)
+        end
+        storearray!(buffer, array, P, first)
+        write(io, buffer)
+    end
+end
+
+#  The values of the groups `first` to `first + size(buffer, 2) - 1` of a parameter, which are in the row `k` of the block, and of the array, which are
+#  in the rows after the parameters, in tiles of the elements. They are functions of the types of the columns, which the named tuple does not give.
+function storeparam!(buffer::Matrix, k::Integer, column::AbstractArray, index::Integer, first::Integer)
+    @inbounds for i = 1:size(buffer, 2)
+        buffer[k, i] = hton(column[first + i - 1, index])
+    end
+end
+function storearray!(buffer::Matrix, array::AbstractMatrix, P::Integer, first::Integer)
+    E = size(array, 2)
+    @inbounds for e0 = 1:TILE:E, i = 1:size(buffer, 2), e = e0:min(e0 + TILE - 1, E)
+        buffer[P + e, i] = hton(array[first + i - 1, e])
     end
 end
 
