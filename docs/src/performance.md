@@ -85,6 +85,10 @@ long as reading them. The groups are written a block at a time, whether the data
 the records about 5 ms). The values of the scale and the zero (PSCALn, PZEROn, BSCALE, and BZERO), which are checked as they are stored, take about 17 to 20 ms for the groups of this file, and the values of the
 offset convention or with BLANK take about 2 to 6 ms. A group that has a value that cannot be stored is written a group at a time, which is the error that names the group.
 
+The code that reads random groups is compiled when the package is (a precompile workload that reads and writes small files of them, as columns, as records, with a scale, with BLANK, and mapped), so the first read in a session takes
+about 40 to 120 ms, and a mapped read and copy about 110 to 220 ms, and not 2.5 to 3.2 s for the first read, and 0.2 to 0.5 s for each file of another layout. The workload adds about 7 s to the precompilation of the package and about 0.1 s to `using FITSFiles` (0.7 to 0.8 s).
+The code that it shares with the other types of HDU is compiled too, so the first read of a small image takes 0.27 s (it took 3.8 s).
+
 ## Headers
 
 A header of 1000 keywords. The times are in milliseconds.
