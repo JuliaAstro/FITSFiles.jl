@@ -102,6 +102,9 @@ readheader(file) = cfitsio(file) do f
     [fits_read_keyn(f, i) for i in 1:first(fits_get_hdrspace(f))]
 end
 
+#  The parameters and the array of random groups, which are mapped and then copied
+collectall(file) = map(collect, values(fits(file; access = :mapped)[1].data))
+
 readkeyword(file, name) = cfitsio(f -> fits_read_keyword(f, name), file)
 
 readfirst(file, column, n) = cfitsio(file) do f
@@ -128,6 +131,9 @@ const numberforms = ("1J", "1E", "1D", "1I")
 
 const strings = (name = [@sprintf("obj%05d", i % 100_000) for i in 1:200_000], id = Int32.(1:200_000))
 const stringforms = ("8A", "1J")
+
+const GROUPS = 50_000
+const groups = (UU = rand(Float32, GROUPS), DATE = rand(Float32, GROUPS), data = rand(Float32, GROUPS, 3, 4, 8))
 
 const keywords = ["KEY$(lpad(j, 4, '0'))" for j in 1:1000]
 
@@ -167,6 +173,16 @@ let theirs = path("strings.fits"), ours = path("strings_written.fits"), types = 
         @writing ours writetable($ours, strings, stringforms; chunked = true))
 end
 
+section("Random groups, 50 000 groups of 2 parameters and an array of 3 × 4 × 8 Float32")
+let theirs = path("groups.fits"), ours = path("groups_written.fits")
+    write(theirs, [HDU(FITSFiles.Random, groups)])
+    @assert values(fits(theirs)[1].data) == values(groups)
+    @assert collectall(theirs) == values(groups)
+    report("read", "read groups", (@belapsed fits($theirs)[1].data), NaN)
+    report("read mapped, and copy the parameters and the array", "mapped groups", (@belapsed collectall($theirs)), NaN)
+    report("write", "write groups", (@writing ours write($ours, [HDU(FITSFiles.Random, $groups)])), NaN)
+end
+
 section("Header of 1000 keywords")
 let file = path("header.fits")
     write(file, [HDU(Primary, Int16[1 2; 3 4], [Card(name, j, "comment $j") for (j, name) in enumerate(keywords)])])
@@ -202,6 +218,7 @@ let astropy = astropytimes()
         end
         @assert values(fits(path("astropy_table.fits"))[2].data) == values(numbers)
         @assert values(fits(path("astropy_strings.fits"))[2].data) == values(strings)
+        @assert values(fits(path("astropy_groups.fits"))[1].data) == values(groups)
         @assert fits(path("astropy_rice_Int16.fits"))[2].data == fits(path("astropy_gzip_Int16.fits"))[2].data == images.Int16
         @assert maximum(abs, fits(path("astropy_rice_Float32.fits"))[2].data .- images.Float32) < 5
         for (key, image) in (("rice_Int16", images.Int16), ("rice_Float32", images.Float32), ("gzip_Int16", images.Int16))
