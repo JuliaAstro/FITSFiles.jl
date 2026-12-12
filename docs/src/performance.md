@@ -100,6 +100,11 @@ numbers are quantized, with a dither or not, and have undefined values, and read
 compression takes 0 to 13 ms, and not up to 210 ms (PLIO of 16-bit integers, gzip with the shuffle, and gzip of 64-bit integers were the slowest, at 110 to 210 ms; 1 s in all for the 25 files of the script). This workload adds about 5 s to the precompilation of the package (39 s in all, and about
 40 s with Julia 1.10) and about 0.05 s to `using FITSFiles` (1.05 s).
 
+The code that reads tile-compressed tables is compiled when the package is too (a fourth workload that writes small tables that have the columns of each type of number, strings, logical values, complex numbers, arrays, and variable-length arrays, which are compressed by
+each algorithm, in one tile and in tiles of a few rows, and reads them as columns and as records, from memory and from a file). The first read of a compressed table in a session takes about 36 ms, and not 630 ms, and the first read of a table that has variable-length arrays
+takes about 50 ms, and not 230 ms. The first read of a table of another algorithm, a single complex column, or records takes 0 to 1 ms, and not 16 to 155 ms. The records of the columns that are a new combination of names and types still take about 17 ms the first time, which
+the types of the user decide, so the workload cannot have compiled them. This workload adds about 4 s to the precompilation of the package (43 s in all, and about 48 s with Julia 1.10) and about 0.02 s to `using FITSFiles` (1.07 s).
+
 ## Headers
 
 A header of 1000 keywords. The times are in milliseconds.
