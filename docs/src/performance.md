@@ -95,6 +95,11 @@ and variable-length arrays, and reads them as columns and as records, with the s
 layout takes 0 to 7 ms, and not 40 to 750 ms (each type of number, complex numbers, arrays, and ASCII tables were the slowest, at 240 to 750 ms). This workload adds about 17 s to the precompilation of the package (34 s in all, and 38 s with Julia 1.10) and about
 0.15 s to `using FITSFiles` (1.0 s). The times are those of one run of a script, with fresh processes and one thread, and are not the output of `benchmark/benchmarks.jl`.
 
+The code that reads tile-compressed images is compiled when the package is too (a third workload that writes small images of each type of number, which are compressed with Rice, gzip and its shuffle, PLIO, and H-compress, and whose floating-point
+numbers are quantized, with a dither or not, and have undefined values, and reads them from memory and from a file). The first read of a compressed image in a session takes about 30 ms, and not 1.1 s, and the first read of an image of another type or
+compression takes 0 to 13 ms, and not up to 210 ms (PLIO of 16-bit integers, gzip with the shuffle, and gzip of 64-bit integers were the slowest, at 110 to 210 ms; 1 s in all for the 25 files of the script). This workload adds about 5 s to the precompilation of the package (39 s in all, and about
+40 s with Julia 1.10) and about 0.05 s to `using FITSFiles` (1.05 s).
+
 ## Headers
 
 A header of 1000 keywords. The times are in milliseconds.

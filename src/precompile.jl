@@ -93,3 +93,35 @@ end
         end
     end
 end
+
+#  Tile-compressed images are written, and are read, from memory and from a file. The images have each type of number, and are compressed with Rice, gzip (and
+#  its shuffle), PLIO, and H-compress, and the floating-point numbers are quantized, with a dither or not, and have undefined values
+@setup_workload begin
+    nx, ny = 12, 8
+    image(T) = T[mod(3i + 5j, 100) + 20 for i in 1:nx, j in 1:ny]
+    wavy(T) = T[10sin(i / 3) + 7cos(j / 2) + 50 for i in 1:nx, j in 1:ny]
+    undefined(T) = (values = wavy(T); values[3, 2] = values[10, 7] = NaN; values)
+    quantized = (; quantize = 4, dither = 1)
+    images = [(Rice{Int8}(; npix = 1), image(UInt8), (;)), (Rice{Int16}(; npix = 1), image(Int16), (;)), (Rice{Int32}(; npix = 1), image(Int32), (;)),
+        (Rice{Int16}(; npix = 1), image(UInt16), (;)), (Rice{Int32}(; npix = 1), wavy(Float32), quantized), (Rice{Int32}(; npix = 1), wavy(Float64), quantized),
+        (Rice{Int32}(; npix = 1), wavy(Float32), (; quantize = 4, dither = 0)), (Rice{Int32}(; npix = 1), undefined(Float32), quantized),
+        (Gzip{UInt8}(), image(UInt8), (;)), (Gzip{Int16}(), image(Int16), (;)), (Gzip{Int32}(), image(Int32), (;)), (Gzip{Int64}(), image(Int64), (;)),
+        (Gzip{Int16}(), image(UInt16), (;)), (Gzip{Float32}(), wavy(Float32), (;)), (Gzip{Float64}(), wavy(Float64), (;)),
+        (Gzip{Int16}(; shuffle = true), image(Int16), (;)), (Gzip{Float32}(; shuffle = true), wavy(Float32), (;)), (Gzip{Int32}(), wavy(Float32), quantized),
+        (PLIO(; npix = 1), image(Int16), (;)), (PLIO(; npix = 1), image(Int32), (;)),
+        (HCompress(), image(Int16), (;)), (HCompress(), image(Int32), (;)), (HCompress(; scale = 2), image(Int16), (;)), (HCompress(), wavy(Float32), quantized),
+        (HCompress(), undefined(Float32), quantized)]
+    @compile_workload begin
+        for (compression, data, options) in images
+            hdus = [HDU(Primary), HDU(ZImage, data; compression, tile = compression isa HCompress ? (nx, 4) : (nx, 1), options...)]
+            io = IOBuffer()
+            write(io, hdus)
+            fits(seekstart(io))[2].data
+            mktempdir() do dir
+                path = joinpath(dir, "image.fits")
+                write(path, hdus)
+                fits(path)[2].data
+            end
+        end
+    end
+end
