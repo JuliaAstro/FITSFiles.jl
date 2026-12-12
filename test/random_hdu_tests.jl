@@ -1627,6 +1627,82 @@
         @testthrows ArgumentError r"missing values cannot be written without a BLANK or TNULLn keyword" bytesof([HDU(Random, (p = Int16[1, 2], data = Union{Missing, Int16}[1 2; 3 missing]))])
     end
 
+    @testset "Read the scaled groups in blocks" begin
+        dir = mktempdir()
+        G = 41
+        cards(pairs...) = Card{<:Any}[Card(key, value) for (key, value) in pairs]
+        f32 = (UU = Float32[1:G;], DATE = Float32[1:G;] .+ 0.5f0, data = reshape(Float32[1:G*12;] ./ 7, G, 3, 4))
+        i16 = (UU = Int16[1:G;], DATE = Int16[G:-1:1;], data = reshape(Int16[mod.(1:G*12, 500);] .- Int16(250), G, 3, 4))
+        blanked = (; i16.UU, i16.DATE, data = replace(i16.data, 7 => Int16(-1)))
+        u16 = (UU = UInt16[1:G;] .+ UInt16(40000), DATE = UInt16[G:-1:1;] .+ UInt16(40000), data = reshape(UInt16[mod.(1:G*12, 500);] .+ UInt16(40000), G, 3, 4))
+        same = (UU = [Int16[1:G;] Int16[G:-1:1;]], data = reshape(Int16[mod.(1:G*6, 50);], G, 2, 3))
+        scalar = (UU = Int16[1:G;], data = Int16[mod.(1:G, 9);])
+        scenarios = [
+            f32 => cards("PSCAL1" => 2.0, "PZERO1" => 1.0, "PSCAL2" => 0.5, "PZERO2" => 2450000.0),
+            f32 => cards("BSCALE" => 2.0, "BZERO" => 3.0),
+            i16 => cards("BSCALE" => 0.5, "BZERO" => 3.0),
+            blanked => cards("BLANK" => -1),
+            blanked => cards("BLANK" => -1, "BSCALE" => 0.5, "BZERO" => 3.0, "PSCAL1" => 0.25, "PZERO1" => 2.0),
+            u16 => cards("PZERO1" => 32768, "PZERO2" => 32768, "BZERO" => 32768),
+            same => cards("PSCAL2" => 0.5, "BLANK" => 3),
+            scalar => cards("BLANK" => 3, "BSCALE" => 2.0, "PSCAL1" => 0.5),
+            scalar => cards("BLANK" => 30)]
+        for (j, (data, cs)) in enumerate(scenarios), scale in (true, false)
+            path = joinpath(dir, "scenario$j.fits")
+            write(path, [HDU(Random, data, cs)])
+            lazy = getfield(fits(path)[1], :data)
+            format, fields = lazy.format, lazy.fields
+            P, shape, T = format.param, format.shape, format.type
+            L = P + prod(shape)
+            #  the values of each field are those that its stored values give, which are the numbers of the file, with its BLANK and its scale
+            stored = reshape(ntoh.(reinterpret(T, read(path)[lazy.begpos + 1:lazy.begpos + sizeof(T) * L * G])), L, G)
+            decode(k, x) = (x = isnothing(fields[k].miss) ? x : FITSFiles.setmissing(x, fields[k].miss);
+                scale ? FITSFiles.physical(x, T, fields[k].scale, fields[k].zero) : x)
+            values = [decode(k, k <= P ? stored[k, :] : reshape(permutedims(stored[P + 1:end, :]), G, shape...)) for k in 1:P+1]
+            names = unique(field.name for field in fields)
+            ndxs = [findall(field -> field.name == name, fields) for name in names]
+            columns = fits(path; scale)[1].data
+            records = fits(path; scale, record = true)[1].data
+            plain(x) = x isa FITSFiles.ScaledArray || x isa FITSFiles.ScaledRecords ? Base.parent(x) : x
+            @test length(records) == G && keys(columns) == Tuple(Symbol.(names))
+            for (name, ndx) in zip(names, ndxs)
+                expected = length(ndx) > 1 ? reduce(hcat, values[ndx]) : only(values[ndx])
+                column = plain(columns[Symbol(name)])
+                @test isequal(column, expected) && typeof(column) == typeof(expected)
+                for g in (1, 2, G ÷ 2, G)
+                    one = length(ndx) > 1 ? reduce(hcat, [ndims(v) == 1 ? v[g] : copy(selectdim(v, 1, g)) for v in values[ndx]]) :
+                        ndims(only(values[ndx])) == 1 ? only(values[ndx])[g] : copy(selectdim(only(values[ndx]), 1, g))
+                    @test isequal(plain(records)[g][Symbol(name)], one) && typeof(plain(records)[g][Symbol(name)]) == typeof(one)
+                end
+            end
+            #  and the groups are the same with the blocks that cut them
+            decoders = [FITSFiles.fielddecoder(field, scale) for field in fields]
+            for block in (1, 4L + 3, 2L * 5, 1 << 20)
+                io = open(path); seek(io, lazy.begpos)
+                groups = FITSFiles.readgroups(io, T, P, shape, G, decoders; block)
+                close(io)
+                @test all(isequal(groups[1][k], values[k]) && typeof(groups[1][k]) == typeof(values[k]) for k in 1:P)
+                @test isequal(groups[2], values[end]) && typeof(groups[2]) == typeof(values[end])
+                io = open(path); seek(io, lazy.begpos)
+                blocked = FITSFiles.readrecords(io, T, P, shape, G, decoders, Val(Tuple(Symbol.(names))), Tuple(Tuple(Val(k) for k in ndx) for ndx in ndxs); block)
+                close(io)
+                @test isequal(blocked, plain(records)) && typeof(blocked) == typeof(plain(records))
+            end
+        end
+        #  a file that has fewer bytes than the groups is an error for the records too, and records of no groups are none
+        path = joinpath(dir, "scenario1.fits")
+        lazy = getfield(fits(path)[1], :data)
+        L = 2 + 12
+        decoders = [FITSFiles.fielddecoder(field, true) for field in lazy.fields]
+        ndxs = ((Val(1),), (Val(2),), (Val(3),))
+        short = IOBuffer(read(path)[1:lazy.begpos + 4 * L * G - 8])
+        seek(short, lazy.begpos)
+        @testthrows ArgumentError r"The data of the HDU is \d+ bytes, as its header says, but the file has only" FITSFiles.readrecords(short, Float32, 2, (3, 4), G, decoders, Val((:UU, :DATE, :data)), ndxs)
+        seek(short, lazy.begpos)
+        @testthrows ArgumentError r"but the file has only fewer of them" FITSFiles.readrecords(IOContext(short), Float32, 2, (3, 4), G, decoders, Val((:UU, :DATE, :data)), ndxs)
+        @test isempty(FITSFiles.readrecords(IOBuffer(), Float32, 2, (3, 4), 0, decoders, Val((:UU, :DATE, :data)), ndxs))
+    end
+
     @testset "Write the scaled groups in blocks" begin
         dir = mktempdir()
         bytesof(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
