@@ -154,10 +154,10 @@ isurl(file::AbstractString) = occursin(r"^(https?|ftp|file)://"i, file)
 
 #  The file that the URL is downloaded to, which is a temporary file that is removed when Julia exits, so that the data of its HDUs, which are read from it when they are accessed, are
 #  there as long as the program is. It is an `ArgumentError` if the file cannot be downloaded.
-function downloadfile(url::AbstractString)
+function downloadfile(url::AbstractString; downloader::Union{Downloads.Downloader, Nothing} = nothing)
     path = tempname()
     try
-        Downloads.download(url, path)
+        Downloads.download(url, path; downloader)
     catch err
         rm(path; force = true)
         throw(ArgumentError("The file $url could not be downloaded: " * sprint(showerror, err)))

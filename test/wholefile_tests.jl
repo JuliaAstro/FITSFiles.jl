@@ -229,6 +229,13 @@ end
             @test fits(fileurl(plain); access = :mapped)[1].data == expected[1]
             @testthrows ArgumentError "could not be downloaded" fits(fileurl(joinpath(dir, "missing.fits")))
 
+            #  a downloader without a grace period (the precompilation reads a file with one, see `precompile.jl`) downloads the file, and keeps no timer
+            downloader = FITSFiles.Downloads.Downloader(grace = 0)
+            downloaded = FITSFiles.downloadfile(fileurl(plain); downloader)
+            @test read(downloaded) == read(plain) && fits(downloaded)[1].data == expected[1]
+            @test isnothing(downloader.multi.timer)
+            @testthrows ArgumentError "could not be downloaded" FITSFiles.downloadfile(fileurl(joinpath(dir, "missing.fits")); downloader)
+
             #  a file of a server that is on this computer
             files = Dict("/image.fits" => raw, "/image.fits.gz" => gzipped(raw), "/image.fits.Z" => compressed(raw))
             server = Sockets.listen(Sockets.IPv4(127, 0, 0, 1), 0)

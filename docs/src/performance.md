@@ -115,9 +115,11 @@ A table that has columns of different types took 20 to 190 ms to read the first 
 
 The code that reads files that are compressed as a whole is compiled when the package is too (a sixth workload that writes images of each type of number and a table, and reads them from a file that is not compressed, from a gzip file, from memory, and from a stream, and
 a file of compress, whose bytes are in the workload). A file that is not compressed takes 20 ms to read the first time, and not 39 ms, and a file that is compressed with gzip or compress takes 18 to 38 ms, as it did before: it has the 13 ms of the first read of an HDU, which is the compilation of a few
-methods of Base, e.g., of regular expressions, that this workload did not remove. A remote file takes 44 ms the first time, as it did (45 to 65 ms), since the downloader keeps a timer that the precompilation waits for (it took 40 s more with Julia 1.10, and printed a warning), so its file is not
-read by the workload. The files that are compressed with bzip2, xz, and zip are read by the extensions of the packages that do it, which are not compiled by the workload. The workload adds about 3 s to the precompilation of the package
+methods of Base, e.g., of regular expressions, that this workload did not remove.
+The files that are compressed with bzip2, xz, and zip are read by the extensions of the packages that do it, which are not compiled by the workload. The workload adds about 3 s to the precompilation of the package
 (about 60 s in all) and nothing that can be measured to `using FITSFiles` (1.2 s).
+
+A remote file is read by the workload too, which did not read it before, since the downloader of `Downloads` keeps a timer for 30 s (its grace period) that the precompilation waits for (it took 40 s more with Julia 1.10, and printed a warning). The workload downloads a file with a downloader whose grace period is 0, which keeps no timer, by the keyword `downloader` of the internal function that downloads a file (`fits` of a URL uses the downloader of `Downloads`, as before). Most of the first read of a remote file is the compilation of `Downloads`, which is 27 ms of the 42 ms of the first read of a `file://` URL: it now takes 22 to 27 ms, the same as a file that is on this computer plus 5 ms, and a file of a local HTTP server takes 20 to 24 ms, and not 45 to 53 ms. The workload adds nothing that can be measured to the precompilation (62 s) and to `using FITSFiles` (1.2 s).
 
 ## Headers
 
