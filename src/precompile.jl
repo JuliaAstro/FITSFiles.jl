@@ -206,3 +206,34 @@ end
         empty!(PARSEUNIT_CACHE)
     end
 end
+
+#  Files that are compressed as a whole (gzip, and compress, which the package has no function to make, so the bytes of a file of the image `Int16[1 2; 3 4]` that compress made are here), and
+#  are read from a file, from memory, and from a stream, and the images and the tables that are read from a file that is not compressed (the files that are remote are not read: the downloader
+#  keeps a timer that the precompilation waits for)
+@setup_workload begin
+    compressed = hex2bytes("1f9d9053923481c2a40808103d0e2a5cc8b021958610234a9c385148122a50926039989022c418363c8a1c49d149102c49a628ec4852a18c9630619a" *
+        "44392506c798075fe2dc3971664a9d2c61eae44994611127448a2a5dcab4a9d3a750a34a9d4ab5aad5ab58b36addcab5abd7af60c38a1d4bb6acd9b3" *
+        "68d3aa5dcbb6addbb770e3ca9d4bb7aeddbb78f3eaddfb1440000003000800400080e1c388132b5eccb8b1e3c790234b9e4cb9b2e5cb98336bdeccb9" *
+        "b3e7cfa0438b1e4dbab4e9d3a853ab5ecdbab5ebd7b063cb9e4dbbb6eddbb873ebdecdbbb7efdfc0830b1f4ebcb8f1e3c8932b5fcebcb9f3e79a01")
+    images = [HDU(Primary, T[1 2; 3 4]) for T in (UInt8, Int16, Int32, Int64, Float32, Float64)]
+    tables = [HDU(Primary), HDU(Bintable, (a = Int32[1, 2], b = [1.5, 2.5]))]
+    @compile_workload begin
+        for hdus in [[[image] for image in images]; [tables]]
+            io = IOBuffer()
+            write(io, hdus)
+            gzipped = encode(Gzip{UInt8}(), take!(io))
+            k = length(hdus)
+            mktempdir() do dir
+                plain, gz, z = joinpath(dir, "file.fits"), joinpath(dir, "file.fits.gz"), joinpath(dir, "file.fits.Z")
+                write(plain, hdus)
+                write(gz, gzipped)
+                write(z, compressed)
+                fits(plain)[k].data
+                fits(gz)[k].data
+                fits(IOBuffer(gzipped))[k].data
+                open(io -> fits(io)[k].data, gz)
+                length(hdus) == 1 && (fits(z)[1].data; fits(IOBuffer(compressed))[1].data)
+            end
+        end
+    end
+end
