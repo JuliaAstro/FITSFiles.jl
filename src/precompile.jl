@@ -53,3 +53,43 @@ using PrecompileTools: @setup_workload, @compile_workload
         end
     end
 end
+
+#  Tables are written, and are read as columns, as records, and with the stored values only, from memory and from a file, whose binary tables map the
+#  data. The columns have each type of number, and are scaled, have undefined values, strings, logical values, bits, complex numbers, arrays and
+#  variable-length arrays
+@setup_workload begin
+    rows = 4
+    cards(args...) = Card{<:Any}[Card(key, value) for (key, value) in args]
+    numbers(T) = (a = T[1:rows;], b = T[rows:-1:1;])
+    binaries = [HDU(Bintable, numbers(T)) for T in (Int16, Int32, Int64, UInt8, Float32, Float64)]
+    append!(binaries, (HDU(Bintable, (a = Int32[1:rows;], b = Float64[1:rows;], c = Int16[1:rows;], d = Float32[1:rows;])),
+        HDU(Bintable, (a = UInt16[1:rows;], b = UInt32[1:rows;], c = UInt64[1:rows;])),
+        HDU(Bintable, (a = Int16[1:rows;], b = Int32[1:rows;]), cards("TSCAL1" => 0.5, "TZERO1" => 1.0, "TSCAL2" => 0.25, "TZERO2" => 2.0)),
+        HDU(Bintable, (a = ["row$i" for i in 1:rows], b = ["x$i" for i in 1:rows])),
+        HDU(Bintable, (a = isodd.(1:rows), b = iseven.(1:rows))),
+        HDU(Bintable, (a = [BitVector(isodd.(1:12)) for _ in 1:rows],)),
+        HDU(Bintable, (a = ComplexF32[i + 1im for i in 1:rows], b = ComplexF64[i - 1im for i in 1:rows])),
+        HDU(Bintable, (a = [Float32[i j; j i] for i in 1:rows, j in 1:1][:], b = [Int16[i, i + 1, i + 2] for i in 1:rows])),
+        HDU(Bintable, (a = [Float64[1:i;] for i in 1:rows], b = [Int32[1:i;] for i in 1:rows])),
+        HDU(Bintable, (a = Union{Int32, Missing}[iseven(i) ? missing : i for i in 1:rows], b = Union{Float32, Missing}[iseven(i) ? missing : i for i in 1:rows]),
+            cards("TNULL1" => -999))))
+    asciis = [HDU(Table, (a = [i for i in 1:rows], b = [2.5i for i in 1:rows], c = ["s$i" for i in 1:rows])), HDU(Table, (a = Int32[1:rows;], b = Float32[1:rows;]))]
+    scaleds = binaries[[8, 9, 16]]
+    @compile_workload begin
+        for hdu in [binaries; asciis]
+            hdus = [HDU(Primary), hdu]
+            io = IOBuffer()
+            write(io, hdus)
+            for kwds in ((;), (; record = true), (; scale = false))
+                fits(seekstart(io); kwds...)[2].data
+                kwds == (; record = true) && !(hdu in scaleds) && break
+            end
+            mktempdir() do dir
+                path = joinpath(dir, "table.fits")
+                write(path, hdus)
+                fits(path)[2].data
+                hdu in asciis || map(collect, fits(path; access = :mapped)[2].data)
+            end
+        end
+    end
+end
