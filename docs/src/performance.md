@@ -90,6 +90,11 @@ convention, and reads them, from memory and from a file, and mapped, and writes 
 2.5 to 3.2 s for the first read, and 0.2 to 0.5 s for each file of another layout. The first write takes 5 to 15 ms (it took up to 0.4 s for a layout of the data that was not written before, and 0.1 s more for a file), and the data that are read, changed, and written
 take 20 to 60 ms (up to 0.4 s). The workload adds about 13 s to the precompilation of the package and about 0.15 s to `using FITSFiles` (0.7 to 0.85 s). The code that it shares with the other types of HDU is compiled too, so the first read of a small image takes 0.27 s (it took 3.8 s).
 
+The code that reads tables is compiled when the package is too (a second workload that writes small binary tables and ASCII tables, of each type of number and of scaled, unsigned, and undefined values, strings, logical values, bits, complex numbers, arrays,
+and variable-length arrays, and reads them as columns and as records, with the stored values only, from memory and from a file, and mapped). The first read of a table in a session takes about 25 ms, and not 1.7 s, and the first read of a table of another
+layout takes 0 to 7 ms, and not 40 to 750 ms (each type of number, complex numbers, arrays, and ASCII tables were the slowest, at 240 to 750 ms). This workload adds about 17 s to the precompilation of the package (34 s in all, and 38 s with Julia 1.10) and about
+0.15 s to `using FITSFiles` (1.0 s). The times are those of one run of a script, with fresh processes and one thread, and are not the output of `benchmark/benchmarks.jl`.
+
 ## Headers
 
 A header of 1000 keywords. The times are in milliseconds.
