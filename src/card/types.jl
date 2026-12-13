@@ -40,12 +40,13 @@ mutable struct CardFormat
 	vfmt::String   # printf format of the number
 	ufmt::String   # style of the units string
 	expn::Char     # exponent letter of a float that is not 32-bit, 'D' or 'E'
+	hpad::Int8     # spaces between `HIERARCH ` and the key of a HIERARCH card that is read
 	function CardFormat(fixed::Bool = true, vbeg::I = 0, vend::I = 0,
 		amper::I = 0, slash::I = 0, ubeg::I = 0, uend::I = 0, cbeg::I = 0,
 		cend::I = 0) where I<:Integer
 
 		new(Bool(fixed), Int8(vbeg), Int8(vend), Int8(amper), Int8(slash),
-			Int8(ubeg), Int8(uend), Int8(cbeg), Int8(cend), "", "", 'D')
+			Int8(ubeg), Int8(uend), Int8(cbeg), Int8(cend), "", "", 'D', Int8(0))
 	end
 end
 
@@ -68,7 +69,9 @@ Value{T}.
   are the unit string in square brackets at the beginning of the comment, e.g., `[km/s] velocity`,
   as they are for an image, and the unit string is removed from the comment. The comment of a string,
   a logical, a mandatory keyword, text that is not a unit string, or a scale factor, is not units.
-- `tokens::AbstractString`: the tokens of a HIERARCH keyword, which are separated by spaces
+- `tokens::AbstractString`: the tokens of a HIERARCH keyword, which are separated by spaces. Tokens of
+  the characters of a keyword (`A-Z`, `0-9`, `-`, `_`), in either case, are made upper case. Tokens may have other printable ASCII characters but the equals sign, e.g.,
+  `key.subkey`, and keep their case, but the HDU is then written only with `strict = false` (see [`Base.write(io::IO, hdu::HDU)`](@ref))
 - `comment::AbstractString=""`: comment string
 
 # Keywords
@@ -133,7 +136,7 @@ function Base.copy(format::CardFormat)
 		format.slsh
 	copied.ubeg, copied.uend, copied.cbeg, copied.cend = format.ubeg, format.uend, format.cbeg,
 		format.cend
-	copied.vfmt, copied.ufmt, copied.expn = format.vfmt, format.ufmt, format.expn
+	copied.vfmt, copied.ufmt, copied.expn, copied.hpad = format.vfmt, format.ufmt, format.expn, format.hpad
 	copied
 end
 

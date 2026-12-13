@@ -25,8 +25,11 @@ const COMMENT_CARD = "(?<key>"*COMMENT_KEY*")"*ASCII_CHARS*"{2}"
 const VALUE_CARD_RE    = Regex("^" * VALUE_CARD * "\$")
 const COMMENT_CARD_RE  = Regex("^" * COMMENT_CARD * "\$")
 const CONTINUE_CARD_RE = Regex("^" * CONTINUE_CARD * "\$")
-#  regex for a HIERARCH record with an equals sign after tokens that are legal in a keyword.
-const HIERARCH_ASSIGN_RE = r"^HIERARCH [A-Z0-9_ -]*="
+#  The key of a HIERARCH card that is read or made has any printable ASCII character but the equals sign, as it has in other readers (CFITSIO and astropy), and begins and
+#  ends with a character that is not a space. Only a key that has the characters of a keyword (`HIERARCH_TOKENS`) is written strictly (see `verifyhierarch`).
+const HIERARCH_KEY = "[!-<>-~](?:[ -<>-~]*?[!-<>-~])?"
+#  regex for a HIERARCH record with an equals sign after a key.
+const HIERARCH_ASSIGN_RE = r"^HIERARCH [ -<>-~]*?[!-<>-~] *="
 
 const END_IMAGE = "END"*repeat(' ', 77)
 
@@ -36,6 +39,8 @@ const NON_KEY_TEXT = Regex("[^A-Z0-9_-]")
 #  regex for the tokens of a HIERARCH keyword, which are separated by spaces and
 #  contain only characters that are legal in a FITS keyword.
 const HIERARCH_TOKENS = r"^[A-Z0-9_-]+(?: +[A-Z0-9_-]+)*$"
+#  regex for the tokens of a HIERARCH keyword that is read or made
+const HIERARCH_LENIENT_TOKENS = Regex("^" * HIERARCH_KEY * "\$")
 
 #  regex for FSC real number substring.
 const DIGITS_FSC_STR_2 = "(?:\\.\\d+|\\d+(?:\\.\\d*)?)(?:[DE][+-]?\\d+)?"
@@ -94,7 +99,7 @@ valuefsc(number) = Regex(
 
 hierarchfsc(number) = Regex(
 	"^ *" *
-	"(?<key>[A-Z0-9 _-]*?)" *
+	"(?<key>" * HIERARCH_KEY * ")" *
 	" *(?<equal>=) *" *
 	"(?:" *
 	"(?<strg>'(?:[ -&(-~]|''|)*?')(?=\$|/| )|" *

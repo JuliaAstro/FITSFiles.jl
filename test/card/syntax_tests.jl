@@ -36,6 +36,10 @@
         @test match(hier, "ESO A = (1, 2)")[:cplx] == "(1, 2)"
         @test match(hier, "ESO A = 1.5e3")[:numr] == "1.5"
         @test match(hlow, "ESO A = 1.5e3")[:numr] == "1.5e3"
-        @test isnothing(match(hier, "ESO a = 1"))
+        #  the key has any printable characters but the equals sign, and no spaces at its ends
+        @test match(hier, "ESO a = 1")[:key] == "ESO a" && match(hier, " a.b (c)  = 1")[:key] == "a.b (c)"
+        #  the first equals sign ends the key (the text that follows it, "b = 1", is not a value, so the card is not a HIERARCH card, see `ismalformed`)
+        @test match(hier, "a = b = 1")[:key] == "a" && FITSFiles.ismalformed(match(hier, "a = b = 1"))
+        @test match(hier, "= 1") === nothing
     end
 end

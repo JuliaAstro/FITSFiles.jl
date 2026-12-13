@@ -338,8 +338,32 @@ julia> show_(Card("LONGKEYWORD", 1.5; warn = false))
 HIERARCH LONGKEYWORD = 1.5
 ```
 
-The tokens have the characters of a keyword, and a HIERARCH card is in free format. A card
+The tokens of the convention have the characters of a keyword (`A-Z`, `0-9`, `-`, and `_`), and are made upper case, and a HIERARCH card is in free format. A card
 without a value, e.g., `HIERARCH some text`, is commentary text.
+
+Other readers, e.g., CFITSIO and astropy, accept any printable ASCII character but the equals sign in the tokens, and so do the reading and the making of a card: such a
+keyword keeps its case, and a lookup is without regard to case. Such a keyword does not follow the convention, so reading a header that has one, and making an HDU that has one,
+are warnings, and writing it is an error, unless `strict = false` is given to `write`.
+
+```jldoctest cards; filter = r"└ @ FITSFiles .*"
+julia> card = parse(Card, rpad("HIERARCH key.subkey = 'value' / dotted key", 80));
+
+julia> card.key, card.value
+("key.subkey", "value")
+
+julia> show_(Card("HIERARCH", "eso.det gain", 2.5, ""))
+HIERARCH eso.det gain = 2.5
+
+julia> hdu = HDU(Int16[1 2; 3 4], Card{<:Any}[Card("HIERARCH", "key.subkey", 1, "")]);
+┌ Warning: The HIERARCH keyword "key.subkey" has other characters than A-Z, 0-9, - and _, which the convention does not allow, so the header is written only if strict = false is given to write.
+└ @ FITSFiles src/hdu.jl
+
+julia> write(IOBuffer(), hdu)
+ERROR: ArgumentError: The HIERARCH keyword "key.subkey" has other characters than A-Z, 0-9, - and _, which the convention does not allow, so the header is written only if strict = false is given to write. Use check = false to write it as it is.
+[...]
+
+julia> write(IOBuffer(), hdu; strict = false);
+```
 
 ## Long strings
 

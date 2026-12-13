@@ -15,7 +15,7 @@ function Card(key::K = "", value::V = missing, comment::C = ""; fixed::B = true,
 
 	#  A keyword that is longer than 8 characters is the tokens of a HIERARCH keyword.
 	if length(upkey) > KEYLENGTH
-		tokens = replace(upkey, r"^HIERARCH +" => "")
+		tokens = replace(String(strip(key)), r"^HIERARCH +"i => "")
 		warn && @warn "Keyword is longer than $KEYLENGTH characters, so a HIERARCH card is created." key=upkey
 		return Card("HIERARCH", tokens, value, comment; fixed, slash, lpad, rpad, upad, exponent)
 	end
@@ -121,7 +121,9 @@ function Card(key::K, tokens::T, value::V, comment::C;
 
 	checkexponent(exponent)
 	#  Convert key to uppercase and remove trailing SPECIAL_KEYS
-	upkey, uptoken = uppercase(strip(key)), uppercase(strip(tokens))
+	upkey, uptoken = uppercase(strip(key)), String(strip(tokens))
+	#  Tokens that differ from those of a keyword only in their case are made upper case, and others, which are not written strictly (see `verifyhierarch`), are kept
+	occursin(HIERARCH_TOKENS, uppercase(uptoken)) && (uptoken = uppercase(uptoken))
 	comment = strip(comment)
 	#  The units of a quantity are not part of the value.
 	value, units = splitunits(value)
@@ -157,7 +159,7 @@ function makehierarch(upkey::AbstractString, uptoken::AbstractString, value, uni
 	format = CardFormat(fixed, 0, 0)
 
 	if ishierarch(upkey) && isvalidkey(upkey)
-		if !occursin(HIERARCH_TOKENS, uptoken)
+		if !occursin(HIERARCH_LENIENT_TOKENS, uptoken)
 			throw(ArgumentError("HIERARCH keyword contains invalid characters."))
 		end
 		type = Hierarch{typeof(value)}

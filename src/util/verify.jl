@@ -34,6 +34,22 @@ function verify!(::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, res
 	verifyxtension!(cards)
 end
 
+#  HIERARCH keywords that have other characters than those of a keyword are read and made, as other readers accept them, but do not follow the ESO convention, which is
+#  a warning when a header is read or an HDU is made, and an error when it is written, unless `strict` or `check` is false (see `problem`)
+function verifyhierarch(cards::Cards)
+	keys = [card.key for card in cards if typename(card) <: Hierarch && !occursin(HIERARCH_TOKENS, card.key)]
+	if !isempty(keys)
+		named = join(repr.(first(keys, 3)), ", ") * (length(keys) > 3 ? ", and $(length(keys) - 3) more" : "")
+		problem("The HIERARCH keyword$(length(keys) == 1 ? " $named has" : "s $named have") other characters than A-Z, 0-9, - and _, which the convention does not " *
+			"allow, so the header is written only if strict = false is given to write.")
+	end
+	nothing
+end
+
+#  The verification of the cards of an HDU that is made. An HDU that is made for a write (the table that a `ZTable` compresses) is not verified, since the write
+#  verifies the cards that it writes
+verifymade(::Type, cards::Cards) = haskey(task_local_storage(), STRICTWRITE) ? nothing : verifyhierarch(cards)
+
 """
 	verifyindexes(cards)
 

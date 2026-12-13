@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- A `HIERARCH` card whose keyword has other characters than `A-Z`, `0-9`, `-`, and `_`, e.g., `key.subkey`, `eso det gain`, or `ESO DET (X)`, is read as a keyword, as CFITSIO and astropy read it, and not as commentary text, and `Card` makes one. The keyword keeps its case, and a lookup is without regard to case. A card with such a keyword whose value is malformed is an `Invalid` card.
+- Reading a header that has such a keyword, or making an HDU that has one, is a warning, and writing it is an error, unless `strict = false` (or `check = false`) is given to `write`. A file that has one was written without complaint before.
+
+### Fixed
+
+- A `HIERARCH` card with more than one space after `HIERARCH` is written as it is read.
+
 ## v0.4.0 (2026-12-09)
 
 Changes since v0.3.2. The numbers are those of the pull requests.

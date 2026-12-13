@@ -203,6 +203,7 @@ function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing,
 
 	#  Create dictionaries of mandatory and reserved keywords
 	mankeys, reskeys = getreservedkeys(kards)
+	verifyhierarch(kards)
 
 	kards  = verify!(type, kards, mankeys, reskeys)
 	format = DataFormat(type, missing, mankeys)
@@ -239,6 +240,7 @@ function HDU(type::Type, data::AbstractArray, cards::C = missing; wcs = nothing,
 	#  Create dictionaries of mandatory and reserved keywords
 	mankeys, reskeys = getreservedkeys(kards)
 
+	verifymade(type, kards)
 	format = DataFormat(type, data, mankeys)
 	verifycards!(type, kards, mankeys, reskeys, format)
 	kards  = verify!(type, kards, format, mankeys)
@@ -268,6 +270,7 @@ function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) wh
 	#  Create dictionaries of mandatory and reserved keywords
 	mankeys, reskeys = getreservedkeys(kards)
 
+	verifymade(type, kards)
 	format = DataFormat(type, data, mankeys)
 	verifycards!(type, kards, mankeys, reskeys, format)
 	kards  = verify!(type, kards, format, mankeys)
@@ -462,7 +465,7 @@ only if the data are not read (`access = :lazy` or `:mapped`).
 - `type=nothing`: the HDU type, e.g., `Image`, which is otherwise determined by the mandatory
   keywords of the header
 - `strict::Bool=true`: numbers with a lower case exponent letter (d or e) are invalid cards,
-  unless false
+  unless false. A HIERARCH keyword with other characters than those of a keyword is read whatever it is, with a warning (see `Base.write`)
 - `units::Union{Bool, Module}=true`: the units in the comment of a number are the units of the value (`true` is Unitful, or the module `DynamicQuantities` when it is loaded), unless
   false
 - `record::Bool=false`: structure the data as a list of records
@@ -475,6 +478,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, strict::Bool = true, uni
     #  Read cards
     firstpos = checksum ? position(io) : 0
     cards, mankeys, reskeys = read(io, Card; strict, units)
+    verifyhierarch(cards)
     datapos = checksum ? position(io) : 0
 
 	#  Read data
@@ -630,6 +634,8 @@ is what the changed data are compared with.
   so, once, unless `check` is false. Read the data with `scale = false` to write the stored values as they are
 - `checksum::Bool=false`: set the DATASUM and CHECKSUM keywords to the checksums of the data and of the HDU
   (Sect. 4.4.2.7 of the standard), which replace the keywords of the header, if it has them
+- `strict::Bool=true`: a HIERARCH keyword has the characters of a keyword (`A-Z`, `0-9`, `-`, `_`), as the ESO convention says. A header whose HIERARCH keywords have
+  others, e.g., `key.subkey` or `eso det gain`, which is read with a warning, is an error. If false, they are written as they are
 """
 function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwds...)
 	hdu = changeddata(hdu)
@@ -643,11 +649,12 @@ function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwd
 	end
 end
 
-function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwds...)
+function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, strict::Bool = true, kwds...)
 
 	#  The cards of the WCSs that the HDU was given, or that are not the cards of the header, are made when the HDU is written
 	cards = writewcs(typeofhdu(hdu), getfield(hdu, :cards), getfield(hdu, :wcs))
 	mankeys, reskeys = getreservedkeys(cards)
+	strict && verifyhierarch(cards)
 
 	type   = typeofhdu(hdu)
 	cards  = verify!(type, cards, mankeys, reskeys)

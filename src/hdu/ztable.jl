@@ -54,6 +54,9 @@ end
 DataFormat(::Type{ZTable}, data::Union{Missing, AbstractArray, NamedTuple, Tuple}, mankeys::Dict{S, V}) where {S <: AbstractString, V <: ValueType} = DataFormat(Bintable, missing, mankeys)
 verify!(::Type{ZTable}, cards::Cards, format::DataFormat, mankeys::AbstractDict) = verify!(Bintable, cards, format, mankeys)
 
+#  The data of a `ZTable` are first made a `Bintable` (see `keywordcards!`), whose cards are verified, so they are not verified again
+verifymade(::Type{ZTable}, cards::Cards) = nothing
+
 function FieldFormat(::Type{ZTable}, format::DataFormat, reskeys::Dict{S, V}, data::Union{Missing, AbstractArray, NamedTuple, Tuple}; kwds...) where {S <: AbstractString, V <: ValueType}
     table = FieldFormat(Bintable, format, reskeys, missing; kwds...)
     for key in ("ZNAXIS1", "ZNAXIS2", "ZTILELEN")
