@@ -69,6 +69,73 @@
     list = Card{<:Any}[Card("OBJECT", "old", comment), Card("COMMENT", "b")]
     FITSFiles.setvalue!(list, "OBJECT", repeat("a", 60); truncate = false)
     @test length(list) > 2 && list["OBJECT"] == repeat("a", 60)
+    ####    Test that HIERARCH keywords are read with other characters than those of a keyword    ####
+
+    images = ["SIMPLE  =                    T", "BITPIX  =                    8", "NAXIS   =                    0",
+              "HIERARCH ESO DET CHIP1 ID = 'ccd44' / ESO style", "HIERARCH key.subkey = 'value' / dotted key",
+              "HIERARCH eso det gain = 2.5 / lowercase key", "HIERARCH ESO DET (X) = 1 / parentheses", "HIERARCH  key.sub2 = 3 / two spaces"]
+    #  they are read with a warning, since they do not follow the convention.
+    hdu = @test_logs (:warn, r"\"key.subkey\", \"eso det gain\", \"ESO DET \(X\)\", and 1 more have other characters") fits(header(images...))[1]
+    @test hdu.cards["ESO DET CHIP1 ID"] == "ccd44"
+    @test hdu.cards["key.subkey"] == "value" && hdu.cards["KEY.SUBKEY"] == "value"
+    @test hdu.cards["ESO DET GAIN"] == 2.5f0 && hdu.cards["ESO DET (X)"] == 1 && hdu.cards["KEY.SUB2"] == 3
+
+    #  writing them is an error, unless strict or check is false, and the header is then written as it is read.
+    bytes = take!(header(images...))
+    io = IOBuffer()
+    @testthrows ArgumentError "only if strict = false is given to write" write(io, hdu)
+    @testthrows ArgumentError "only if strict = false is given to write" write(io, [hdu])
+    mktempdir() do dir
+        file = joinpath(dir, "hierarch.fits")
+        @testthrows ArgumentError "only if strict = false" write(file, [hdu])
+        @test !isfile(file)
+        write(file, [hdu]; strict = false)
+        @test read(file) == bytes
+    end
+    take!(io)
+    write(io, hdu; strict = false)
+    @test take!(io) == bytes
+    @test_logs (:warn, r"only if strict = false") write(io, hdu; check = false)
+    @test take!(io) == bytes
+
+    #  a card that is made with such a keyword is written only with strict = false, and one with the characters of a keyword is written.
+    card = @test_logs Card("HIERARCH", "key.subkey", 1, "")
+    made = @test_logs (:warn, r"\"key.subkey\" has other characters") HDU(Int16[1 2; 3 4], Card{<:Any}[card])
+    @testthrows ArgumentError "The HIERARCH keyword \"key.subkey\" has other characters" write(io, made)
+    @test_logs write(io, made; strict = false)
+    @test take!(io)[1:2880] == Vector{UInt8}(rpad(join(repr.(made.cards)) * rpad("END", 80), 2880))
+    @test_logs write(io, @test_logs(HDU(Int16[1 2; 3 4], Card{<:Any}[Card("HIERARCH", "eso det gain", 1, "")])))
+    take!(io)
+
+    #  an HDU of every type that is made with such a keyword is warned about once, and is written only with strict = false, with no other warning.
+    image = Int16[i + j for i in 1:8, j in 1:4]
+    cards() = Card{<:Any}[Card("HIERARCH", "key.subkey", 1, "")]
+    for (type, args, kwds) in (
+            (Primary, (image,), (;)), (Image, (image,), (;)), (Primary, (missing,), (;)),
+            (Bintable, ((a = Int32[1, 2],),), (;)), (Table, ((a = [1, 2],),), (;)), (Random, ((UU = Float32[1, 2], data = Float32[1 2; 3 4]),), (;)),
+            (ZImage, (image,), (compression = FITSFiles.Rice{Int16}(; npix = 1),)), (ZTable, ((a = Int32[1, 2],),), (;)))
+        hdu_ = @test_logs (:warn, r"\"key.subkey\" has other characters") HDU(type, args..., cards(); kwds...)
+        list = type in (Primary, Random) ? [hdu_] : [HDU(Primary), hdu_]
+        @testthrows ArgumentError "only if strict = false" write(io, list)
+        take!(io)
+        @test_logs write(io, list; strict = false)
+        back = @test_logs (:warn, r"\"key.subkey\" has other characters") fits(IOBuffer(take!(io)))
+        @test back[end].cards["key.subkey"] == 1
+        #  (a compressed table whose data are read and changed is compressed again when it is written)
+        if type === ZTable
+            back[end].data.a[1] = 7
+            @test_logs write(io, back; strict = false)
+            take!(io)
+        end
+    end
+
+    #  the value of a lenient keyword can be changed, and the keyword is kept, without a warning, since no card is made.
+    @test_logs (hdu.cards["KEY.SUBKEY"] = "other")
+    write(io, hdu; strict = false)
+    changed = @test_logs (:warn, r"have other characters") fits(IOBuffer(take!(io)))[1]
+    @test changed.cards["key.subkey"] == "other"
+    @test repr(changed.cards[5]) == rpad("HIERARCH key.subkey = 'other' / dotted key", 80)
+
     ####    Test that the header reader is strict or not    ####
 
     images = ["SIMPLE  =                    T", "BITPIX  =                   16", "NAXIS   =                    0",

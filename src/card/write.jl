@@ -74,7 +74,7 @@ function formathierarch(key::K, value::V, units, comment::C,
 		text = lpad(isempty(format.vfmt) ? valueimage(value, format.expn) : printfmt(format.vfmt, value),
 			format.vend-format.ampr)
 	end
-	valu = rpad(key, format.ampr-1) * "=" * text
+	valu = " "^format.hpad * rpad(key, format.ampr-1-format.hpad) * "=" * text
 	padl = repeat(" ", gaplength(format.slsh, format.vend, format.ampr + length(text)))
 	slash = format.slsh > 0 ? "/" : " "
 	if format.ubeg > 0

@@ -646,11 +646,34 @@
         @test repr(parsed) == repr(card)
     end
 
-    #  HIERARCH tokens may only contain characters that are legal in a keyword.
-    @test_throws "HIERARCH keyword contains invalid characters." Card("HIERARCH", "ESO a=b", 1, "")
-    @test_throws "HIERARCH keyword contains invalid characters." Card("HIERARCH", "ESO A/B", 1, "")
-    @test_throws "HIERARCH keyword contains invalid characters." Card("HIERARCH", "", 1, "")
-    @test_throws "HIERARCH keyword contains invalid characters." Card("HIERARCH", "ESO 'A", 1, "")
+    #  HIERARCH tokens are printable ASCII characters but the equals sign, and are not empty.
+    for tokens in ("ESO a=b", "a\tb", "é", "", "  ")
+        @test_throws "HIERARCH keyword contains invalid characters." Card("HIERARCH", tokens, 1, "")
+    end
+
+    #  a keyword with other printable characters but the equals sign is made, as it is read, and keeps its case. The HDU that has it is verified
+    #  (see the header tests).
+    for (args, key, image) in (
+            (("HIERARCH", "key.subkey", "value", "c"), "key.subkey", "HIERARCH key.subkey = 'value' / c"),
+            (("HIERARCH", " eso.det gain ", 2.5, ""), "eso.det gain", "HIERARCH eso.det gain = 2.5"),
+            (("HIERARCH", "ESO DET (X)", 1, ""), "ESO DET (X)", "HIERARCH ESO DET (X) = 1"),
+            (("HIERARCH", "ESO A/B", 1, ""), "ESO A/B", "HIERARCH ESO A/B = 1"))
+        card = @test_logs Card(args...)
+        @test card.key == key && repr(card) == rpad(image, 80)
+        @test repr(@test_logs parse(Card, repr(card))) == repr(card)
+    end
+    #  a long keyword is warned about for its length only, and warn = false silences it.
+    for (args, image) in ((("key.subkey", 1), "HIERARCH key.subkey = 1"), (("hierarch key.subkey", 1, "c"), "HIERARCH key.subkey = 1       / c"))
+        card = @test_logs (:warn, r"longer than 8 characters") Card(args...)
+        @test card.key == "key.subkey" && repr(card) == rpad(image, 80)
+        @test repr(@test_logs Card(args...; warn = false)) == repr(card)
+    end
+    #  a keyword that differs from a keyword only in its case is made upper case.
+    card = @test_logs Card("HIERARCH", "eso det gain", 2.5, "")
+    @test card.key == "ESO DET GAIN" && repr(card) == rpad("HIERARCH ESO DET GAIN = 2.5", 80)
+
+    #  a short keyword that is not a keyword is a HIERARCH keyword only if "HIERARCH" is the keyword.
+    @test_throws "Keyword contains invalid characters." Card("a.b", 1)
 
     ###  Regression tests: string types  ###
 
@@ -749,8 +772,8 @@
     @test FITSFiles.typename(Card("ABCDEFGH", 1)) == Value{Int}
     @test_throws "Keyword contains invalid characters." Card("ABC DEF", 1)
 
-    #  the tokens of a HIERARCH keyword must be legal, and the card must fit.
-    @test_throws "HIERARCH keyword contains invalid characters." Card("abc+ def ghijklm", 1; warn = false)
+    #  the tokens of a HIERARCH keyword have no equals sign, and the card must fit.
+    @test (@test_logs Card("abc+ def ghijklm", 1; warn = false)).key == "abc+ def ghijklm"
     @test_throws "HIERARCH keyword contains invalid characters." Card("ABC=DEF GHIJKLM", 1; warn = false)
     @test_throws ArgumentError Card(repeat("ABCDEFGH ", 9), 1; warn = false)
 

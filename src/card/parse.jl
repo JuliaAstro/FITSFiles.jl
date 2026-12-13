@@ -8,6 +8,9 @@ Parse 80 character card image from string buffer. A number with a lower case exp
 The units of a number, i.e., a unit string in square brackets at the beginning of the comment,
 are the units of the value, unless `units` is false or the keyword is mandatory.
 
+The key of a HIERARCH card is any printable ASCII characters but the equals sign, e.g., `key.subkey` or `eso det gain`, and is kept as it is read, with its case, whatever
+`strict` is, although the convention has only the characters of a keyword, so the HDU that has such a card is not written unless `strict = false` is given to `write`.
+
 The card is written as it is read, with the following exceptions, where the value is not changed:
 a number without an integer digit has a zero, e.g., `.5` is `0.5`; an exponent has at least two
 digits and a mantissa has one integer digit, e.g., `E+007` is `E+07` and `56.53E+13` is `5.653E+14`;
@@ -189,7 +192,9 @@ function parsevaluecomment(::Type{Hierarch}, image::AbstractString; strict::Bool
 	offsets = namedoffsets(values, HIERARCH_GROUPS)
 
 	format = CardFormat(false, offsets[:key], 0, offsets[:equal])
-	key = uppercase(values[:key])
+	#  The key is kept as it is read; a lookup is without regard to case. The spaces after `HIERARCH` are kept too.
+	key = String(values[:key])
+	format.hpad = Int8(offsets[:key] - 1)
 	if !isnothing(values[:strg])
 		strg = string(values[:strg])
 		#  The beginning of the string is kept to restore the trailing spaces, which are not

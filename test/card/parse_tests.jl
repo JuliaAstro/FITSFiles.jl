@@ -528,7 +528,7 @@
     end
 
     #  a HIERARCH record without an assignment of a value to legal tokens is commentary text.
-    for img in ("HIERARCH some text", "HIERARCH ESO A 1", "HIERARCH eso a = 1", "HIERARCH ESO.A = 1",
+    for img in ("HIERARCH some text", "HIERARCH ESO A 1", "HIERARCH = 5", "HIERARCH  = 'x'", "HIERARCH =5",
                 "HIERARCH", "HIERARCH    ")
         img = rpad(img, 80)
         card = parse(Card, img)
@@ -538,6 +538,35 @@
     end
     @test FITSFiles.typename(parse(Card, rpad("HIERARCH ESO A = 1 2 3", 80); strict = false)) == Invalid
     @test FITSFiles.typename(parse(Card, rpad("HIERARCH ESO A = 1.5e3", 80); strict = false)) == Hierarch{Float32}
+
+    #  a HIERARCH keyword that is read has any printable ASCII character but the equals sign, and keeps its case and its spaces, whether the read is strict or not.
+    for (img, key, value) in (("HIERARCH eso a = 1", "eso a", 1), ("HIERARCH ESO.A = 1", "ESO.A", 1),
+            ("HIERARCH key.subkey = 'value' / dotted key", "key.subkey", "value"), ("HIERARCH eso det gain = 2.5 / lowercase key", "eso det gain", 2.5f0),
+            ("HIERARCH ESO DET (X) = 1 / parentheses", "ESO DET (X)", 1), ("HIERARCH  key.sub2 = 3 / two spaces", "key.sub2", 3),
+            ("HIERARCH    ESO A = T", "ESO A", true), ("HIERARCH  ESO A = 'x'", "ESO A", "x"), ("HIERARCH a/b = 1 / c", "a/b", 1),
+            ("HIERARCH ESO 'A = 2", "ESO 'A", 2), ("HIERARCH x = (1.5, 2.5)", "x", 1.5f0 + 2.5f0im), ("HIERARCH  ~ = F", "~", false),
+            ("HIERARCH ESO  A = / c", "ESO  A", missing))
+        img = rpad(img, 80)
+        for strict in (true, false)
+            card = parse(Card, img; strict)
+            @test FITSFiles.typename(card) <: Hierarch
+            @test card.key == key && isequal(card.value, value)
+            @test repr(card) == img
+            @test repr(copy(card)) == img
+        end
+    end
+
+    #  a lenient keyword whose value is malformed is an invalid card that keeps its text.
+    for img in ("HIERARCH key.subkey = abc", "HIERARCH eso a = 1 2 3", "HIERARCH a.b = 'x", "HIERARCH note = a = b")
+        img = rpad(img, 80)
+        for strict in (true, false)
+            card = parse(Card, img; strict)
+            @test card isa Card{Invalid} && repr(card) == img
+        end
+    end
+
+    #  the groups of the two HIERARCH regexes are the same
+    @test FITSFiles.groupindexes(FITSFiles.HIERARCH_LOWER) == FITSFiles.groupindexes(FITSFiles.HIERARCH_FSC)
 
     #  a CONTINUE record has spaces in bytes 9 and 10, and a string, otherwise it is commentary text.
     for img in ("CONTINUE  'a' b", "CONTINUE  abc", "CONTINUE  12", "CONTINUE  'a", "CONTINUE   [abc", "CONTINUEx 'a'",

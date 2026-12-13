@@ -148,7 +148,7 @@ HDUs, random groups, and the fixed-width fields of binary tables, so that `hdu.d
   the PSCALn of 1 and the PZEROn of the offsets; floating-point data with a scale and a zero that are not 1 and 0 are a `FITSFiles.ScaledArray`,
   which has them
 - `strict::Bool=true`: numbers with a lower case exponent letter (d or e) are invalid cards,
-  unless false
+  unless false. A HIERARCH keyword with other characters than those of a keyword is read whatever it is, with a warning (see `Base.write`)
 - `units::Union{Bool, Module}=true`: the units in the comment of a number are the units of the value (`true` is Unitful, or the module `DynamicQuantities` when it is loaded), unless
   false
 """
@@ -192,7 +192,8 @@ Write a vector of header-data units (HDUs), of any type of HDU, e.g., the `Vecto
 error if the first HDU is not a primary HDU or a later one is (Sect. 3.1 of the standard), before anything is written, unless `check = false` is given, which
 is a warning (see [`Base.write(io::IO, hdu::HDU)`](@ref)). A file is written to a file next to it, which replaces it when the HDUs are written, so that a file is not
 changed by a write that fails. The keyword `checksum::Bool=false` sets the
-DATASUM and CHECKSUM keywords of each HDU (see [`Base.write(io::IO, hdu::HDU)`](@ref)). The data of the HDUs of a file that are not read are
+DATASUM and CHECKSUM keywords of each HDU, and `strict::Bool=true` refuses HIERARCH keywords that the convention does not allow (see
+[`Base.write(io::IO, hdu::HDU)`](@ref)). The data of the HDUs of a file that are not read are
 copied from the file, so the vector is not written to that file, which is an `ArgumentError` that leaves the file as it is.
 """
 function Base.write(io::IO, hdus::AbstractVector{<:HDU}; kwds...)
