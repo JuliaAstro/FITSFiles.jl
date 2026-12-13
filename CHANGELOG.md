@@ -4,11 +4,16 @@
 
 ### Changed
 
+- The values of a single-precision (`E` or `C`) field of a binary table that has a `TZEROn` that is not 0, and of a `Float32` parameter of random groups that has a `PZEROn` that is not 0 or has the name of another parameter, are `Float64` (or `ComplexF64`), and not `Float32`. A parameter of integer groups that shares its name with one of floating-point values is a `Float64` too. Images and the array of random groups are not widened (#179).
 - A `HIERARCH` card whose keyword has other characters than `A-Z`, `0-9`, `-`, and `_`, e.g., `key.subkey`, `eso det gain`, or `ESO DET (X)`, is read as a keyword, as CFITSIO and astropy read it, and not as commentary text, and `Card` makes one. The keyword keeps its case, and a lookup is without regard to case. A card with such a keyword whose value is malformed is an `Invalid` card.
 - Reading a header that has such a keyword, or making an HDU that has one, is a warning, and writing it is an error, unless `strict = false` (or `check = false`) is given to `write`. A file that has one was written without complaint before.
 
 ### Fixed
 
+- A date that is split into a `PZEROn` of the Julian day and the fraction of the day, or into two parameters of the same name, no longer loses the time of day when it is read, or becomes 0 when random groups are made or written again (#179).
+- `HDU(Random, data, cards)` takes a `Float64` parameter beside a `Float32` array, if it is read as one.
+- An HDU that is made from a scaled single-precision column of a binary table keeps the `TFORMn` of the field, and does not change it to `D` or `M`.
+- An HDU that is made from the data of a scaled variable-length floating-point field, without its cards, has the `TSCALn` and `TZEROn` of the field, and is not an error.
 - A `HIERARCH` card with more than one space after `HIERARCH` is written as it is read.
 
 ## v0.4.0 (2026-12-09)

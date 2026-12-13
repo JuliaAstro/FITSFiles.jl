@@ -5,6 +5,10 @@
 
 A Bintable HDU consists of a vector of cards and optionally a 2-dimensional
 array of binary data structured as a vector of records.
+
+A field of single precision (`E` or `C`) that has a TZEROn that is not 0 is read as `Float64` (or `ComplexF64`), since the sum of a large
+TZEROn and a small stored value is not a `Float32`. The column is a `FITSFiles.ScaledArray` that keeps the type of the stored values, so an HDU
+that is made from it has the format of the field.
 """
 struct Bintable <: AbstractHDU end
 
@@ -122,7 +126,8 @@ function Base.read(io::IO, ::Type{Bintable}, format::DataFormat,
         #  The records that have fields of scaled floating-point values are written as the stored values
         scales = Dict{Symbol, Tuple{Any, Any}}(Symbol(field.name) => (field.scale, field.zero)
             for field in fields if get(kwds, :scale, true) && physicalfloat(field) && isnothing(field.pntr))
-        isempty(scales) || (data = ScaledTable(data, scales))
+        stored = Dict{Symbol, Type}(Symbol(field.name) => field.type for field in fields if haskey(scales, Symbol(field.name)))
+        isempty(scales) || (data = ScaledTable(data, scales, stored))
     else
         columns = readcolumns(io, format, fields, begpos; kwds...)
         data = (; [Symbol(field.name) => column for (field, column) in zip(fields, columns)]...)
@@ -180,7 +185,9 @@ function Base.write(io::IO, ::Type{Bintable}, data::Union{AbstractArray, NamedTu
                 for j = top:bottom
                     value = getcell(Bintable, data, field, j)
                     if isnothing(field.pntr)
-                        write(cell, field, flatten(value); physical = physicalscale(data, field), kwds...)
+                        #  The scale and the zero are those of the column, or of the array of the cell
+                        physical = value isa ScaledArray ? (value.scale, value.zero) : physicalscale(data, field)
+                        write(cell, field, flatten(value); physical, kwds...)
                     elseif field.leng > 0
                         writearray(cell, heap, field, value; check)
                     end
@@ -448,7 +455,7 @@ function FieldFormat(::Type{Bintable}, mankeys::DataFormat, reskeys::Dict{S, V},
         unit_ = stringkey(reskeys, "TUNIT$j", "")
         disp  = stringkey(reskeys, "TDISP$j", "")
         dims  = parsedims(get(reskeys, "TDIM$j", nothing), j)
-        zero_ = scalekey(reskeys, "TZERO$j", type, 0.0f0)
+        zero_ = offsetzero(type, scalekey(reskeys, "TZERO$j", type, 0.0f0))
         scale = scalekey(reskeys, "TSCAL$j", type, 1.0f0)
         null  = nullkey(reskeys, "TNULL$j", type)
         dmin  = parsestring(get(reskeys, "TDMIN$j", nothing))
@@ -503,9 +510,10 @@ function FieldFormat(::Type{Bintable}, mankey::DataFormat, reskeys::Dict{S, V},
     named = isempty(data) ? eltype(data) <: NamedTuple : first(data) isa NamedTuple
     N = length(recordnames)
     k, fields, names = 0, Vector{BinaryField}(undef, N), Set{String}()
+    columns = columnsof(data)
     for j = 1:N
         name = named ? rstrip(String(recordnames[j])) : uniquename(stringkey(reskeys, "TTYPE$j", "column$j"), "column$j", names)
-        type, leng, byts, pntr, supp, _, shape = columndescriptor(recordcolumn(data, j), reskeys, j)
+        type, leng, byts, pntr, supp, _, shape = columndescriptor(columns[j], reskeys, j)
         type, offset = rawtype(type), offsetof(type)
         # unit_ = unit(data[1][j]) != NoUnits ? unit(data[1][j]) :
         #     get(reskeys, "TUNIT$j", "")
@@ -513,7 +521,7 @@ function FieldFormat(::Type{Bintable}, mankey::DataFormat, reskeys::Dict{S, V},
         disp  = stringkey(reskeys, "TDISP$j", "")
         dims  = parsedims(get(reskeys, "TDIM$j", nothing), j)
         dims  = isnothing(dims) ? shape : dims
-        zero_ = scalekey(reskeys, "TZERO$j", type, offset)
+        zero_ = offsetzero(type, scalekey(reskeys, "TZERO$j", type, offset))
         scale = scalekey(reskeys, "TSCAL$j", type, 1.0f0)
         null  = nullkey(reskeys, "TNULL$j", type)
         dmin  = get(reskeys, "TDMIN$j", nothing)
@@ -563,7 +571,7 @@ function FieldFormat(::Type{Bintable}, mankey::DataFormat, reskeys::Dict{S, V},
         disp  = stringkey(reskeys, "TDISP$j", "")
         dims  = parsedims(get(reskeys, "TDIM$j", nothing), j)
         dims  = isnothing(dims) ? shape : dims
-        zero_ = scalekey(reskeys, "TZERO$j", type, offset)
+        zero_ = offsetzero(type, scalekey(reskeys, "TZERO$j", type, offset))
         scale = scalekey(reskeys, "TSCAL$j", type, 1.0f0)
         null  = nullkey(reskeys, "TNULL$j", type)
         dmin  = get(reskeys, "TDMIN$j", nothing)
@@ -604,7 +612,8 @@ heapbytes(field::BinaryField, ::Missing) = 0
 #  is not missing. A column that has no defined value may have the type and the sizes of the TFORMn `form` (see `undefineddescriptor`).
 function columndescriptor(values, pntr::Union{Type, Nothing} = nothing, form = nothing)
     #  A field that is variable-length, whose descriptor `pntr` is a 32-bit (P) or 64-bit (Q) integer, whatever the lengths of its arrays are
-    isnothing(pntr) || return variabledescriptor(values, pntr, form)
+    stored = storedcolumntype(values)
+    isnothing(pntr) || return variabledescriptor(values, pntr, form, stored)
     if values isa AbstractArray && (size(values, 1) == 0 || !isempty(values) && all(ismissing, values))
         descriptor = undefineddescriptor(values, form)
         isnothing(descriptor) || return descriptor
@@ -622,7 +631,7 @@ function columndescriptor(values, pntr::Union{Type, Nothing} = nothing, form = n
             shape = size(values)[2:end]
             return (String, width*prod(shape), width*prod(shape), nothing, "", 0, (width, shape...))
         end
-        type = checkfieldtype(nonmissingtype(eltype(values)))
+        type = checkfieldtype(something(stored, nonmissingtype(eltype(values))))
         shape = size(values)[2:end]
         leng = prod(shape)
         return (type, leng, leng*heapelementsize(type), nothing, "", 0, length(shape) > 1 ? shape : nothing)
@@ -638,15 +647,26 @@ function columndescriptor(values, pntr::Union{Type, Nothing} = nothing, form = n
     if value isa AbstractArray && !(value isa BitVector)
         lengths = [length(cell) for cell in values if !ismissing(cell)]
         if !isempty(lengths) && !all(==(first(lengths)), lengths)
-            type = checkfieldtype(nonmissingtype(eltype(value)))
+            type = checkfieldtype(something(stored, nonmissingtype(eltype(value))))
             heap = sum(lengths) * heapelementsize(type)
             pntr = heap > typemax(Int32) ? Int64 : Int32
             return (type, 1, 2sizeof(pntr), pntr, string(maximum(lengths)), heap, nothing)
         end
     end
     type, leng, byts = fielddescriptor(value)
+    isnothing(stored) || ((type, byts) = (stored, leng*sizeof(stored)))
     (type, leng, byts, nothing, "", 0, value isa AbstractArray && ndims(value) > 1 ? size(value) : nothing)
 end
+
+#  The type of the stored values of a column whose values, or the arrays of whose cells, are the physical values of floating-point stored values,
+#  which may be of more precision than they are (see `offsetzero`), or nothing if the values do not say it
+storedcolumntype(values::ScaledArray) = values.stored
+function storedcolumntype(values::AbstractVector)
+    typeintersect(eltype(values), ScaledArray) === Union{} && return nothing
+    k = findfirst(cell -> cell isa ScaledArray, values)
+    isnothing(k) ? nothing : values[k].stored
+end
+storedcolumntype(values) = nothing
 
 #  The descriptor of the field `j` from the cells `values` of its column, and the keywords `keys`, whose TFORMn gives the type of the array
 #  descriptor of a variable-length field, and the type and the sizes of a field of a column that has no defined value
@@ -716,7 +736,7 @@ end
 #  cells are arrays, strings, or bit arrays, a number is an array of one element, and the rows of a column of two or more dimensions are the
 #  cells. The descriptor `pntr` is 32-bit or 64-bit, and the bytes of the heap must be a value of its type (Sect. 7.3.5). The type of cells that have
 #  none is that of the TFORMn `form`.
-function variabledescriptor(values, pntr::Type, form = nothing)
+function variabledescriptor(values, pntr::Type, form = nothing, stored = storedcolumntype(values))
     if values isa AbstractArray && ndims(values) >= 2
         element = nonmissingtype(eltype(values))
         element !== Union{} && element <: AbstractString && throw(ArgumentError("An array of strings cannot be a variable-length " *
@@ -741,6 +761,7 @@ function variabledescriptor(values, pntr::Type, form = nothing)
         typeof(first_)
     end
     (type === Union{} || type === Any && isempty(defined)) && (type = formtype(form))
+    isnothing(stored) || (type = stored)
     type <: Union{AbstractString, BitVector} || checkfieldtype(type)
     sizes = [cell isa AbstractString ? ncodeunits(cell) : cell isa AbstractArray ? length(cell) : 1 for cell in defined]
     bytes = type <: BitVector ? sum(sizeofbitvector, sizes; init = 0) : sum(sizes; init = 0) * heapelementsize(type)
@@ -1123,8 +1144,8 @@ physicalfloat(field::BinaryField) = !isnothing(field.scale) && field.type <: Uni
 
 function scalefloats(column, field::BinaryField, scale::Bool)
     scale && physicalfloat(field) || return column
-    isnothing(field.pntr) ? ScaledArray(column, field.scale, field.zero) :
-        map(cell -> ScaledArray(cell, field.scale, field.zero), column)
+    isnothing(field.pntr) ? ScaledArray(column, field.scale, field.zero, field.type) :
+        map(cell -> ScaledArray(cell, field.scale, field.zero, field.type), column)
 end
 
 ####    The data of a binary table that is mapped    ####
@@ -1310,6 +1331,7 @@ zero of, by the name of the field, and are written as the stored values. The rec
 struct ScaledTable{R, V<:AbstractVector{R}} <: AbstractVector{R}
     parent::V
     scales::Dict{Symbol, Tuple{Any, Any}}
+    stored::Dict{Symbol, Type}
 end
 
 Base.parent(table::ScaledTable) = table.parent
@@ -1317,7 +1339,18 @@ Base.size(table::ScaledTable) = size(table.parent)
 Base.IndexStyle(::Type{<:ScaledTable}) = IndexLinear()
 Base.getindex(table::ScaledTable, i::Int) = table.parent[i]
 Base.setindex!(table::ScaledTable, value, i::Int) = (table.parent[i] = value; table)
-Base.copy(table::ScaledTable) = ScaledTable(copy(table.parent), table.scales)
+Base.copy(table::ScaledTable) = ScaledTable(copy(table.parent), table.scales, table.stored)
+
+ScaledTable(records::AbstractVector, scales::AbstractDict) = ScaledTable(records, scales, Dict{Symbol, Type}())
+
+#  The columns of records that have the stored types of their scaled fields, so that the TFORMn of the fields of an HDU that is made from them are those
+function columnsof(data::ScaledTable)
+    map(enumerate(datanames(data))) do (j, name)
+        values = recordcolumn(data, j)
+        haskey(data.scales, name) || return values
+        ScaledArray(values, data.scales[name]..., get(data.stored, name, nonmissingtype(eltype(values))))
+    end
+end
 
 #  The scale and the zero of a field of the data, if its values are the physical values of floating-point stored values, and nothing if they are
 #  the stored values
@@ -1326,21 +1359,31 @@ physicalscale(data::NamedTuple, field::BinaryField) = (column = data[Symbol(fiel
 physicalscale(data::ScaledTable, field::BinaryField) = get(data.scales, Symbol(field.name), nothing)
 physicalscale(data, field::BinaryField) = nothing
 
-#  The TSCALn and TZEROn cards of the fields that are the physical values of floating-point stored values, which have the scale and the zero of
-#  the data
-function scalecards!(::Type{Bintable}, cards::Cards, data::Union{NamedTuple, Tuple})
-    for (j, column) in enumerate(data)
-        column isa ScaledArray || continue
-        setscalecard!(cards, "TSCAL$j", column.scale, 1)
-        setscalecard!(cards, "TZERO$j", column.zero, 0)
+#  The scale and the zero of a column whose values are the physical values of floating-point stored values: those of the column, or those of the
+#  arrays of its cells, which are the arrays of a variable-length field and have one TSCALn and TZEROn, so it is an error if they differ. Nothing if
+#  the values are not scaled.
+columnscale(column::ScaledArray, j::Integer) = (column.scale, column.zero)
+function columnscale(column::AbstractVector, j::Integer)
+    scale = nothing
+    typeintersect(eltype(column), ScaledArray) === Union{} && return scale
+    for cell in column
+        cell isa ScaledArray || continue
+        isnothing(scale) && (scale = (cell.scale, cell.zero))
+        scale == (cell.scale, cell.zero) || throw(ArgumentError("The arrays of field $j have the scales and the zeros $(scale[1]) and " *
+            "$(scale[2]), and $(cell.scale) and $(cell.zero), but a field has one TSCAL$j and one TZERO$j."))
     end
-    cards
+    scale
 end
-function scalecards!(::Type{Bintable}, cards::Cards, data::ScaledTable)
-    for (j, name) in enumerate(datanames(data))
-        haskey(data.scales, name) || continue
-        setscalecard!(cards, "TSCAL$j", data.scales[name][1], 1)
-        setscalecard!(cards, "TZERO$j", data.scales[name][2], 0)
+columnscale(column, j::Integer) = nothing
+
+#  The TSCALn and TZEROn cards of the fields that are the physical values of floating-point stored values, which have the scale and the zero of
+#  the data, which are columns or records
+function scalecards!(::Type{Bintable}, cards::Cards, data::Union{NamedTuple, Tuple, AbstractArray})
+    for (j, column) in enumerate(columnsof(data))
+        scale = columnscale(column, j)
+        isnothing(scale) && continue
+        setscalecard!(cards, "TSCAL$j", scale[1], 1)
+        setscalecard!(cards, "TZERO$j", scale[2], 0)
     end
     cards
 end

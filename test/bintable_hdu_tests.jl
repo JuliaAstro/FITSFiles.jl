@@ -1972,7 +1972,8 @@
             @test hdu.cards["TFORM1"] == "1$tform"
             bytes = written(hdu)
             again = read(IOBuffer(bytes), HDU)
-            @test again.data.a isa FITSFiles.ScaledArray && again.data.a == 1 .+ 2 .* type.(stored) && eltype(again.data.a) == type
+            #  the values of single precision, whose TZEROn is not 0, are double precision
+            @test again.data.a isa FITSFiles.ScaledArray && again.data.a == 1 .+ 2 .* type.(stored) && eltype(again.data.a) == promote_type(type, Float64)
             @test written(again) == bytes
             #  the values that are changed are inverted
             again.data.a[1] = type(5)
@@ -1982,6 +1983,53 @@
             plain = read(IOBuffer(bytes), HDU; scale = false).data.a
             @test !(plain isa FITSFiles.ScaledArray) && plain == type.(stored)
         end
+        #  a large TZEROn keeps the stored values, and an HDU that is made from the data has the format of the field
+        for (type, form) in ((Float32, "E"), (ComplexF32, "C")), zero_ in (2460000.5, 2460000.6)
+            stored = type[0.123456, 0.987654]
+            bytes = written(HDU(Bintable, (a = stored,), Card{<:Any}[Card("TZERO1", zero_)]))
+            for record in (false, true)
+                again = read(IOBuffer(bytes), HDU; record)
+                values = record ? [row.a for row in again.data] : again.data.a
+                @test values == zero_ .+ promote_type(type, Float64).(stored)
+                @test written(again) == bytes && written(HDU(Bintable, again.data, again.cards)) == bytes
+                made = read(IOBuffer(written(HDU(Bintable, again.data))), HDU)
+                @test made.cards["TFORM1"] == "1$form" && made.data.a == values
+                #  a copy of the records keeps the types of the stored values
+                record && @test HDU(Bintable, copy(again.data)).cards["TFORM1"] == "1$form"
+            end
+        end
+        #  the arrays of fixed and variable length keep their format too, and so do those of no rows
+        for (form, values) in (("3E", Float32[0.1 0.2 0.3; 0.4 0.5 0.6]), ("1PE(3)", [Float32[0.1, 0.2], Float32[0.3, 0.4, 0.5]]),
+                               ("1QE(3)", [Float32[0.1], Float32[0.3, 0.4, 0.5]]), ("1E", Float32[]))
+            bytes = written(HDU(Bintable, (a = values,), Card{<:Any}[Card("TFORM1", form), Card("TZERO1", 2460000.5)]))
+            again = read(IOBuffer(bytes), HDU)
+            @test again.cards["TFORM1"] == form && written(again) == bytes && written(HDU(Bintable, again.data, again.cards)) == bytes
+            records = read(IOBuffer(bytes), HDU; record = true)
+            @test written(records) == bytes
+            isempty(values) || @test written(HDU(Bintable, records.data, records.cards)) == bytes
+        end
+
+        #  an HDU that is made from the data alone has the TSCALn and TZEROn of the arrays of a variable-length field, whose arrays have one scale
+        #  and zero, so it has the stored values of the data that were read
+        for (form, stored) in (("1PE(2)", [Float32[1], Float32[2, 3]]), ("1QD(2)", [[1.0], [2.0, 3.0]]), ("1PC(2)", [ComplexF32[1 + 1im], ComplexF32[2, 3]]))
+            bytes = written(HDU(Bintable, (v = stored,), Card{<:Any}[Card("TFORM1", form), Card("TSCAL1", 2.0f0), Card("TZERO1", 2460000.5)]))
+            for record in (false, true)
+                again = read(IOBuffer(bytes), HDU; record)
+                values = record ? [row.v for row in again.data] : again.data.v
+                made = HDU(Bintable, again.data)
+                @test made.cards["TSCAL1"] == 2 && made.cards["TZERO1"] == 2460000.5
+                @test reread(made).data.v == values && reread(made; scale = false).data.v == stored
+            end
+        end
+        #  and if the arrays have the same length, so that the field is not variable-length, it has them too
+        bytes = written(HDU(Bintable, (v = [Float32[1], Float32[2]],), Card{<:Any}[Card("TFORM1", "1PE(1)"), Card("TZERO1", 2460000.5)]))
+        made = HDU(Bintable, read(IOBuffer(bytes), HDU).data)
+        @test made.cards["TFORM1"] == "1E" && reread(made; scale = false).data.v == Float32[1, 2]
+        #  arrays that have different scales or zeros are not those of one field
+        arrays = [FITSFiles.ScaledArray([1.0], 1.0f0, 2.0, Float32), FITSFiles.ScaledArray([3.0, 4.0], 1.0f0, 5.0, Float32)]
+        @testthrows ArgumentError r"The arrays of field 1 have the scales and the zeros" HDU(Bintable, (v = arrays,))
+        @testthrows ArgumentError r"The arrays of field 1 have the scales and the zeros" HDU(Bintable, [(v = arrays[1],), (v = arrays[2],)])
+
         #  the arrays of the fields, the variable-length arrays, and the records
         hdu = HDU(Bintable, (a = Float32[1 2 3; 4 5 6], v = [Float64[1, 2], Float64[3]]), Card{<:Any}[Card("TSCAL1", 0.5f0), Card("TZERO1", 2.0f0),
             Card("TSCAL2", 3.0), Card("TZERO2", -1.0)])

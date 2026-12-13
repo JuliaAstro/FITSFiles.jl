@@ -15,13 +15,19 @@ value of the parameter (Sect. 6.1.2 of the standard), so that the parameters are
 `sum(data.DATE; dims = 2)` (`sum(record.DATE)` in a record) is the value of the parameter `DATE`. The data
 are written by position, so the names of the data do not have to be the names of the header.
 
-The parameters and the array have the same type, which is the type of BITPIX (Sect. 6.3). The data are read with
+In the file, the parameters and the array have the same type, which is the type of BITPIX (Sect. 6.3). The data are read with
 PSCALn and PZEROn applied to the parameters and BSCALE and BZERO to the array, unless `scale = false` is given, and the
 values that are not of the type of BITPIX are written as the stored values (see [`Base.write(io::IO, hdu::HDU)`](@ref)).
 A parameter with the PSCALn of 1 and the PZEROn of the offsets of Table 11 (Sect. 5.2.5, which Sect. 6.3 gives to
 the parameters), and the array with the BSCALE of 1 and the BZERO of the offsets, are the unsigned integers or the signed
 bytes: `UInt16`, `UInt32`, `UInt64`, or `Int8`, for the values of 16-, 32-, or 64-bit integers, or bytes. Data of those
 types have the PZEROn and BZERO keywords of the offsets when the HDU is made.
+
+A sum of `Float32` values, or of a `Float32` and a large PZEROn, loses precision, e.g., the time of day of a date. So the values of a
+parameter of `Float32` groups (`BITPIX = -32`) are `Float64` if its PZEROn is not 0, or if it has the name of another parameter, whether the
+date is split into a PZEROn and the stored value, or into two parameters (Sect. 6.1.2). A parameter of integer groups that has the name of
+another, one of which has floating-point physical values, is a `Float64` too. The array is not widened. `HDU(Random, data)` takes such
+`Float64` parameters beside a `Float32` array.
 
 A header with an NAXIS of 1 has no axes in the array of a group, and so one value in each group (Eq. 6 of the standard), which is
 a vector of the groups in the data, and a number in a record. Data of a vector are a table by default, so make them with `HDU(Random, data)`.
@@ -82,10 +88,11 @@ union!(RESERVEDKEYS, ["PTYPE", "PSCAL", "PZERO", "EXTEND", "BLOCKED", "BSCALE", 
     "DATAMIN"])
 
 """
-    RandomField(name, index, type, slice, leng, shape, zero, scale, miss)
+    RandomField(name, index, type, slice, leng, shape, zero, scale, miss, wide)
 
 Random array element descriptor. `miss` is the value of BLANK, the stored value of an undefined element, for the array
-of a group (Sect. 4.4.2.5), and is nothing for a parameter and for an array without a BLANK.
+of a group (Sect. 4.4.2.5), and is nothing for a parameter and for an array without a BLANK. `wide` is true for a parameter
+whose values are `Float64` because it shares its name with another (see `widenshared!`).
 """
 struct RandomField <: AbstractField
     "The name of the field"
@@ -106,10 +113,12 @@ struct RandomField <: AbstractField
     scale::Union{AbstractFloat, Missing}
     "The value representing a missing value of the field"
     miss::Union{Integer, Nothing}
+    "Are the values of the field Float64, whatever its scale and zero are"
+    wide::Bool
 end
 
-RandomField(name, index, type, slice, leng, shape, zero, scale) =
-    RandomField(name, index, type, slice, leng, shape, zero, scale, nothing)
+RandomField(name, index, type, slice, leng, shape, zero, scale, miss = nothing) =
+    RandomField(name, index, type, slice, leng, shape, zero, scale, miss, false)
 
 #  The keywords of the cards that are given with the data of an HDU that is made are verified (see `verifycardkeys`)
 #  The number of parameters of random groups is that of the data, and the keywords of the parameters are verified with it
@@ -211,7 +220,7 @@ function Base.read(io::IO, ::Type{Random}, format::DataFormat,
         #  and have the PSCALn and PZEROn, or the BSCALE and BZERO, of the parameters of the name, or the array
         if physicalfloat(fields) && scale
             columns = [ScaledArray(column, length(ndx) > 1 ? [fields[i].scale for i in ndx] : fields[first(ndx)].scale,
-                length(ndx) > 1 ? [fields[i].zero for i in ndx] : fields[first(ndx)].zero)
+                length(ndx) > 1 ? [fields[i].zero for i in ndx] : fields[first(ndx)].zero, format.type)
                 for (column, (name, ndx)) in zip(columns, ndxs)]
         end
         data = (; [Symbol(name) => column for ((name, ndx), column) in zip(ndxs, columns)]...)
@@ -223,12 +232,17 @@ end
 #  of the scale and the zero (Eqs. 3 and 5), or the stored value if `scale` is false, and is `missing` if the stored value is the BLANK of the field; `decode`
 #  of the stored values, which is the same for an array of them, and `probe`, whose stored values have the type of the values that are decoded
 function fielddecoder(field, scale::Bool)
-    decode(raw) = (v = setmissing(raw, field.miss); scale ? physical(v, field.type, field.scale, field.zero) : v)
+    #  A parameter that is wide is a Float64, even if it has no scale, whose values are otherwise the stored values
+    towide = scale && field.wide ? widenvalues : identity
+    decode(raw) = (v = setmissing(raw, field.miss); towide(scale ? physical(v, field.type, field.scale, field.zero) : v))
     physical1 = scale ? physicalfunction(field.type, field.scale, field.zero) : identity
     value = undefinedfunction(physical1, field.type, field.miss)
+    scale && field.wide && (value = widen64 ∘ value)
     probe = field.miss isa Integer && typemin(field.type) <= field.miss <= typemax(field.type) ? field.type[0, field.miss] : zeros(field.type, 1)
     (; value, decode, probe, type = eltype(decode(probe)))
 end
+
+widenvalues(values) = widen64.(values)
 
 #  The bytes of the groups that are read at a time, the parameters of each and then the array
 const GROUPBLOCKBYTES = 1 << 20
@@ -862,7 +876,7 @@ function mapdata(::Type{Random}, data::LazyArray)
 	#  The physical values of floating-point stored values have the type of the stored values, so the columns say that they are
 	if physicalfloat(fields) && scale
 		columns = [ScaledArray(column, length(ndx) > 1 ? [fields[i].scale for i in ndx] : fields[first(ndx)].scale,
-			length(ndx) > 1 ? [fields[i].zero for i in ndx] : fields[first(ndx)].zero)
+			length(ndx) > 1 ? [fields[i].zero for i in ndx] : fields[first(ndx)].zero, format.type)
 			for (column, (name, ndx)) in zip(columns, ndxs)]
 	end
 	(; [Symbol(name) => column for ((name, ndx), column) in zip(ndxs, columns)]...)
@@ -997,7 +1011,7 @@ function randomfields(format::DataFormat, reskeys::AbstractDict, names, array::A
     for j = 1:P
         name  = String(names[j])
         index = indices[name] = get!(indices, name, 0) + 1
-        pzero = leastfloat(get(reskeys, "PZERO$j", zero_))
+        pzero = offsetzero(type, leastfloat(get(reskeys, "PZERO$j", zero_)))
         scale = leastfloat(get(reskeys, "PSCAL$j", 1.0f0))
         fields[j] = RandomField(name, index, type, k+1:k+bytes, 1, (1,), pzero, scale)
         k += bytes
@@ -1008,6 +1022,24 @@ function randomfields(format::DataFormat, reskeys::AbstractDict, names, array::A
     #  The undefined elements of an array of integers are the elements of the value of BLANK (Sect. 4.4.2.5)
     miss  = type in MISSTYPE ? get(reskeys, "BLANK", nothing) : nothing
     fields[end] = RandomField(array, 1, type, k+1:k+leng*bytes, leng, format.shape, bzero, scale, miss)
+    widenshared!(fields, indices)
+end
+
+#  The type of the physical values of the stored values of a field (see `physical`)
+physicaltype(field::RandomField) = typeof(physicalfunction(field.type, field.scale, field.zero)(zero(field.type)))
+
+#  The parameters of one name are summed, to have more precision than a parameter has (Sect. 6.1.2), which the sum of Float32 values does not, so
+#  those of a name of which one has floating-point physical values are Float64. `counts` is the number of the parameters of each name. The
+#  parameters that are all integers, whose sum is exact, are as they are.
+function widenshared!(fields::Vector{RandomField}, counts::AbstractDict)
+    any(>(1), values(counts)) || return fields
+    floating = Set(fields[j].name for j = 1:length(fields)-1 if counts[fields[j].name] > 1 && physicaltype(fields[j]) <: AbstractFloat)
+    for j = 1:length(fields)-1
+        field = fields[j]
+        field.name in floating || continue
+        fields[j] = RandomField(field.name, field.index, field.type, field.slice, field.leng, field.shape, widen64(field.zero),
+            widen64(field.scale), field.miss, true)
+    end
     fields
 end
 
@@ -1021,18 +1053,38 @@ end
 #  The type of the values of the groups, which is the type of the array of the groups, and is the type that BITPIX
 #  gives: the parameters and the elements of the array have the same representation (Sect. 6.3 of the standard), so it is
 #  an error if a parameter has another type. `values` are the parameters and the array, and `names` their names. The type
-#  is the integer of the same size for an unsigned integer or a signed byte (Table 11).
+#  is the integer of the same size for an unsigned integer or a signed byte (Table 11). A parameter may be a Float64 beside
+#  an array of Float32, as it is read (see `checkparamtypes`).
 function randomtype(values, names)
     type = nonmissingtype(eltype(values[end]))
     haskey(TYPE2BITS, get(RAWTYPE, type, type)) || throw(ArgumentError("The array $(names[end]) has the type $type, " *
         "but random groups have the types of BITPIX (Table 8): $(join(sort!(string.(collect(keys(TYPE2BITS)))), ", "))."))
     for (j, value) in enumerate(values[1:end-1])
-        nonmissingtype(eltype(value)) == type || throw(ArgumentError("The parameter $(names[j]) has the type " *
-            "$(nonmissingtype(eltype(value))), but the array $(names[end]) has the type $type: the parameters and " *
-            "the array of random groups have the same type, which is BITPIX (Sect. 6.3). Convert them to one type."))
+        other = nonmissingtype(eltype(value))
+        other == type || (other === Float64 && type === Float32) || throw(mixedtypes(names[j], other, names[end], type))
     end
     #  The stored type of the unsigned integers and the signed bytes of Table 11
     get(RAWTYPE, type, type)
+end
+
+mixedtypes(name, type::Type, array, arraytype::Type) = ArgumentError("The parameter $name has the type $type, but the array " *
+    "$array has the type $arraytype: the parameters and the array of random groups have the same type, which is BITPIX (Sect. 6.3). " *
+    "Convert them to one type.")
+
+#  A parameter that is a Float64 beside an array of Float32 is one that is read as a Float64 (see `randomfields`), which has a PZEROn that is not 0, or
+#  a PSCALn that is a Float64, or shares its name, or it is a ScaledArray, which has them. The values of another would lose precision without a sign of
+#  it when they are written, so it is an error. `values` are the parameters of the data, or of a group.
+function checkparamtypes(format::DataFormat, fields::Vector{RandomField}, values)
+    format.type === Float32 || return nothing
+    k = 0
+    for value in values
+        n = paramcount(value)
+        if !(value isa ScaledArray) && nonmissingtype(eltype(value)) === Float64
+            all(field -> field.wide || physicaltype(field) === Float64, view(fields, k+1:k+n)) ||
+                throw(mixedtypes(fields[k+1].name, Float64, fields[end].name, format.type))
+        end
+        k += n
+    end
 end
 
 #  The data of a type of Table 11, which are the stored values with the offset
@@ -1087,7 +1139,10 @@ function FieldFormat(::Type{Random}, format::DataFormat, reskeys::Dict{S, V},
     #  The names of the parameters are the keys of the records, or the PTYPEn keywords
     names = data[1] isa NamedTuple ? [valuenames(groupnames(data[1])[1:end-1], Tuple(data[1])[1:end-1]); groupnames(data[1])[end]] :
         [paramnames(reskeys, format.param); "data"]
-    randomfields(format, reskeys, names[1:end-1], names[end]; offset = offsetdata(data[1][end]))
+    fields = randomfields(format, reskeys, names[1:end-1], names[end]; offset = offsetdata(data[1][end]))
+    #  The records of a ScaledRecords have the scales and the zeros of their parameters
+    data isa ScaledRecords || foreach(group -> checkparamtypes(format, fields, Tuple(group)[1:end-1]), data)
+    fields
 end
 
 function DataFormat(::Type{Random}, data::U, mankeys::Dict{S, V}) where
@@ -1119,7 +1174,9 @@ function FieldFormat(::Type{Random}, format::DataFormat, reskeys::Dict{S, V},
 
     names = data isa NamedTuple ? [valuenames(groupnames(data)[1:end-1], Tuple(data)[1:end-1]); groupnames(data)[end]] :
         [paramnames(reskeys, format.param); "data"]
-    randomfields(format, reskeys, names[1:end-1], names[end]; offset = offsetdata(data[end]))
+    fields = randomfields(format, reskeys, names[1:end-1], names[end]; offset = offsetdata(data[end]))
+    checkparamtypes(format, fields, Tuple(data)[1:end-1])
+    fields
 end
 
 function createcards!(::Type{Random}, format::DataFormat,

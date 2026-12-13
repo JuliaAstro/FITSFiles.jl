@@ -306,8 +306,8 @@
         @test mapped.UU isa FITSFiles.MappedField{Float32, 1} && mapped.DATE isa FITSFiles.MappedColumns && mapped.data isa FITSFiles.MappedField{Float32, 3}
         @test size(mapped.UU) == (3,) && size(mapped.DATE) == (3, 2) && size(mapped.data) == (3, 3, 4)
         @test copy(mapped.data) == eager.data && copy(mapped.data) isa Array{Float32, 3} && copy(mapped.UU) == eager.UU
-        @test mapped.data[2, 3, 4] === Float32(35) && mapped.DATE[3, 2] === 6f0 && mapped.UU[3] === 3f0 && mapped.data[:, 1, 1] == Float32[1, 2, 3]
-        @test mapped.data[2, :, :] isa Matrix{Float32} && mapped.UU[2:3] isa Vector{Float32} && mapped.DATE[:, 2] isa Vector{Float32}
+        @test mapped.data[2, 3, 4] === Float32(35) && mapped.DATE[3, 2] === 6.0 && mapped.UU[3] === 3f0 && mapped.data[:, 1, 1] == Float32[1, 2, 3]
+        @test mapped.data[2, :, :] isa Matrix{Float32} && mapped.UU[2:3] isa Vector{Float32} && mapped.DATE[:, 2] isa Vector{Float64}
         #  the offsets of Table 11 of the parameters and the array, the scales, and the undefined values of the array, with the integers that are scaled
         for cards in (Card{<:Any}[Card("PZERO1", 32768), Card("PZERO2", 32768), Card("BZERO", 32768)],
             Card{<:Any}[Card("PSCAL1", 0.1), Card("PZERO1", 1.0), Card("PSCAL2", 0.5), Card("BSCALE", 0.25), Card("BZERO", 2.0)],

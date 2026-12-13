@@ -891,6 +891,69 @@
         @test reading(datebytes; record = true).data[2].DATE == Float32[3 2]
         @test reading(datebytes; scale = false).data.DATE == Int16[1 2; 3 4]
 
+        ####    Float32 parameters that have a PZEROn, or share their name, are Float64, so that a date keeps its time of day
+
+        frac = Float32[0.123456, 0.987654]
+        dayfrac = 2460000.5 .+ Float64.(frac)
+        float32hdr(pcount, extra) = grouphdr(; bitpix = -32, pcount, extra)
+        names2 = [kw("PTYPE1", "'DATE'"), kw("PTYPE2", "'DATE'")]
+        values32(params) = bytesof(Float32[params[1]..., 1, 2, 3, params[2]..., 4, 5, 6])
+        datesum(data) = data.DATE isa AbstractMatrix ? vec(sum(data.DATE; dims = 2)) : data.DATE
+        layouts = [
+            #  the Julian day is the PZEROn, of which the value is a Float32 or is not
+            (float32hdr(1, [kw("PTYPE1", "'DATE'"), kw("PZERO1", "2460000.5")]), [[frac[1]], [frac[2]]], dayfrac),
+            (float32hdr(1, [kw("PTYPE1", "'DATE'"), kw("PZERO1", "2460000.6")]), [[frac[1]], [frac[2]]], 2460000.6 .+ Float64.(frac)),
+            #  or the PZEROn of the first of two parameters of the name, of which the second is the fraction of the day
+            (float32hdr(2, [names2; kw("PZERO1", "2460000.5")]), [[0f0, frac[1]], [0f0, frac[2]]], dayfrac),
+            #  or the first of two parameters, which have no scale and zero
+            (float32hdr(2, names2), [[2460000.5f0, frac[1]], [2460000.5f0, frac[2]]], dayfrac),
+        ]
+        for (header, params, dates) in layouts
+            bytes = filebytes(header, values32(params))
+            read_ = reading(bytes)
+            @test eltype(read_.data.DATE) == Float64 && datesum(read_.data) == dates
+            @test eltype(read_.data.data) == Float32
+            records = reading(bytes; record = true)
+            @test [sum(record.DATE) for record in records.data] == dates && records.data[1].DATE[1] isa Float64
+            @test written(read_; check = true) == bytes && written(records; check = true) == bytes
+            #  the data are the same when they are made into an HDU, with and without the cards
+            for source in (read_, records)
+                @test written(HDU(Random, source.data, source.cards))[2881:end] == bytes[2881:end]
+                again = reading(written(HDU(Random, source.data)))
+                @test datesum(again.data) == dates && eltype(again.data.data) == Float32
+            end
+            #  the data that are mapped are the same
+            path = joinpath(mktempdir(), "dates.fits")
+            write(path, bytes)
+            mapped = mapdata(fits(path)[1])
+            @test eltype(mapped.DATE) == Float64 && datesum(mapped) == dates
+            @test mapped.DATE[2:2, ntuple(_ -> :, ndims(mapped.DATE) - 1)...] == read_.data.DATE[2:2, ntuple(_ -> :, ndims(mapped.DATE) - 1)...]
+            #  the stored values are Float32
+            @test eltype(reading(bytes; scale = false).data.DATE) == Float32
+        end
+        #  a parameter that has no PZEROn, or one of 0, and a name of its own, is as it is stored
+        single = reading(filebytes(float32hdr(1, [kw("PSCAL1", "0.5"), kw("PZERO1", "0.0")]), values32([[2f0], [4f0]])))
+        @test eltype(single.data.param1) == Float32 && single.data.param1 == Float32[1, 2]
+        #  the parameters of a name of integer groups are Float64 if one of them has floating-point values, and are exact integers if not
+        pair(scales) = filebytes(grouphdr(extra = [names2; kw.(["PSCAL1", "PSCAL2"], scales)]),
+            bytesof(Int16[30000, 12345, 1, 2, 3, 30000, 12345, 4, 5, 6]))
+        for (scales, total, type) in ((["65536.0", "1.0"], 65536.0 * 30000 + 12345, Float64),
+                                      (["1.0", "0.000030517578125"], 30000 + 12345 / 32768, Float64), (["1", "1"], 42345, Int16))
+            summed = reading(pair(scales))
+            @test eltype(summed.data.DATE) == type && sum(summed.data.DATE[1, :]) == total
+            @test written(summed; check = true) == pair(scales)
+        end
+        #  plain Float64 values are those of a parameter that is read as Float64: it has a PZEROn, or shares its name
+        array = Float32[1 2 3; 4 5 6]
+        offset = Card{<:Any}[Card("PTYPE1", "DATE"), Card("PZERO1", 2460000.5)]
+        made = reading(written(HDU(Random, (DATE = [2460000.75, 2460001.0], data = array), offset); check = true))
+        @test made.data.DATE == [2460000.75, 2460001.0]
+        shared = reading(written(HDU(Random, (DATE = [2460000.5 0.25; 2460001.5 0.5], data = array)); check = true))
+        @test datesum(shared.data) == [2460000.75, 2460002.0]
+        #  and another would lose precision, so it is an error
+        @test_throws ArgumentError HDU(Random, (DATE = [2460000.75, 2460001.0], data = array))
+        @test_throws ArgumentError HDU(Random, (DATE = [1.0, 2.0], data = array), Card{<:Any}[Card("PTYPE1", "DATE"), Card("PSCAL1", 2.0f0)])
+
         ####    The parameters and the array have one type (Sect. 6.3)
 
         mixed = r"the parameters and the array of random groups have the same type, which is BITPIX \(Sect. 6.3\)"
@@ -1656,8 +1719,9 @@
             L = P + prod(shape)
             #  the values of each field are those that its stored values give, which are the numbers of the file, with its BLANK and its scale
             stored = reshape(ntoh.(reinterpret(T, read(path)[lazy.begpos + 1:lazy.begpos + sizeof(T) * L * G])), L, G)
+            #  (the parameters of a name that are wide are Float64)
             decode(k, x) = (x = isnothing(fields[k].miss) ? x : FITSFiles.setmissing(x, fields[k].miss);
-                scale ? FITSFiles.physical(x, T, fields[k].scale, fields[k].zero) : x)
+                scale ? (v = FITSFiles.physical(x, T, fields[k].scale, fields[k].zero); fields[k].wide ? Float64.(v) : v) : x)
             values = [decode(k, k <= P ? stored[k, :] : reshape(permutedims(stored[P + 1:end, :]), G, shape...)) for k in 1:P+1]
             names = unique(field.name for field in fields)
             ndxs = [findall(field -> field.name == name, fields) for name in names]

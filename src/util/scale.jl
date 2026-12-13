@@ -150,6 +150,11 @@ end
 iswide(type::Type, zero::Real) = type <: Integer && (sizeof(type) >= 4 || abs(zero) > 2^23)
 widen64(value::Real) = convert(promote_type(typeof(value), Float64), value)
 
+#  The zero of a column of a binary table, or of a parameter of random groups, whose stored values are of the type `type`. A Float32 (or ComplexF32)
+#  that has a zero that is not 0 is scaled as a Float64, since a large zero and a small stored value do not have a sum that is a Float32, e.g., a
+#  date whose Julian day is the TZEROn or PZEROn. An image and the array of random groups are not widened.
+offsetzero(type::Type, zero) = type <: Union{Float32, ComplexF32} && zero isa Real && zero != 0 ? widen64(zero) : zero
+
 #  The function of one stored value of the type `type` to its physical value, which is the value that `physical` gives for each value of an array of the
 #  type, with the same type: the value of the offset convention of Table 11, the stored value if the scale is 1 and the zero is 0, or the scaled
 #  value (Eq. 3), which is the value that `scaled` gives. A mapped array reads the values that it is indexed by.
