@@ -200,11 +200,14 @@ end
         @testthrows ArgumentError "more than one of which is" fits(IOBuffer(zipped("a.fits" => raw, "b.fits" => raw)))
         @testthrows ArgumentError "none of which is" fits(IOBuffer(zipped("dir/" => UInt8[])))
 
-        #  the workload of the extensions (which they run as they are compiled) reads each file that it writes, and the zip file that the extension of zip writes is read
-        FITSFiles.wholeworkload(bzipped, "file.fits.bz2")
-        FITSFiles.wholeworkload(xzipped, "file.fits.xz")
-        FITSFiles.wholeworkload(bytes -> Base.get_extension(FITSFiles, :ZipArchivesExt).zipfile(bytes), "file.zip")
-        @test read_(IOBuffer(Base.get_extension(FITSFiles, :ZipArchivesExt).zipfile(raw))) == expected
+        #  the workloads of the extensions (which they run as they are compiled) read each file that they write, and the zip file that the extension of zip writes is read
+        zipfile = Base.get_extension(FITSFiles, :ZipArchivesExt).zipfile
+        FITSFiles.wholeworkload(gzipped, "file.fits.gz")
+        FITSFiles.codecworkload(bzipped, "file.fits.bz2")
+        FITSFiles.codecworkload(xzipped, "file.fits.xz")
+        FITSFiles.codecworkload(zipfile, "file.zip")
+        @test read_(IOBuffer(zipfile(raw))) == expected
+        @test !isnothing(Base.get_extension(FITSFiles, :TranscodingStreamsExt))
 
         #  a file that is damaged is an error, and a file of a package that is not loaded says which one
         @testthrows ArgumentError "bzip2 file could not be uncompressed" fits(IOBuffer(vcat(UInt8[0x42, 0x5a, 0x68], rand(UInt8, 40))))

@@ -10,11 +10,11 @@ function __init__()
     FITSFiles.DECOMPRESSORS[:xz] = bytes -> transcode(XzDecompressor, bytes)
 end
 
-#  The reads of files are compiled with this package loaded (see `FITSFiles.wholeworkload`)
+#  The decompression of a file is compiled (the reads of files are compiled with TranscodingStreams, which this package loads, by the extension `TranscodingStreamsExt`)
 @setup_workload begin
     @compile_workload begin
         __init__()
-        FITSFiles.wholeworkload(bytes -> transcode(XzCompressor, bytes), "file.fits.xz")
+        FITSFiles.codecworkload(bytes -> transcode(XzCompressor, bytes), "file.fits.xz")
     end
 end
 
