@@ -242,8 +242,7 @@ function fielddecoder(field, scale::Bool)
     (; value, decode, probe, type = eltype(decode(probe)))
 end
 
-widenvalues(values::AbstractArray) = widen64.(values)
-widenvalues(value) = widen64(value)
+widenvalues(values) = widen64.(values)
 
 #  The bytes of the groups that are read at a time, the parameters of each and then the array
 const GROUPBLOCKBYTES = 1 << 20

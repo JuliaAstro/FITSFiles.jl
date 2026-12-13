@@ -1994,6 +1994,8 @@
                 @test written(again) == bytes && written(HDU(Bintable, again.data, again.cards)) == bytes
                 made = read(IOBuffer(written(HDU(Bintable, again.data))), HDU)
                 @test made.cards["TFORM1"] == "1$form" && made.data.a == values
+                #  a copy of the records keeps the types of the stored values
+                record && @test HDU(Bintable, copy(again.data)).cards["TFORM1"] == "1$form"
             end
         end
         #  the arrays of fixed and variable length keep their format too, and so do those of no rows
