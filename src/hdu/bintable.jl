@@ -185,7 +185,9 @@ function Base.write(io::IO, ::Type{Bintable}, data::Union{AbstractArray, NamedTu
                 for j = top:bottom
                     value = getcell(Bintable, data, field, j)
                     if isnothing(field.pntr)
-                        write(cell, field, flatten(value); physical = physicalscale(data, field), kwds...)
+                        #  The scale and the zero are those of the column, or of the array of the cell
+                        physical = value isa ScaledArray ? (value.scale, value.zero) : physicalscale(data, field)
+                        write(cell, field, flatten(value); physical, kwds...)
                     elseif field.leng > 0
                         writearray(cell, heap, field, value; check)
                     end
@@ -656,10 +658,14 @@ function columndescriptor(values, pntr::Union{Type, Nothing} = nothing, form = n
     (type, leng, byts, nothing, "", 0, value isa AbstractArray && ndims(value) > 1 ? size(value) : nothing)
 end
 
-#  The type of the stored values of a column whose values are the physical values of floating-point stored values, which may be of more precision
-#  than they are (see `offsetzero`), or nothing if the values do not say it
+#  The type of the stored values of a column whose values, or the arrays of whose cells, are the physical values of floating-point stored values,
+#  which may be of more precision than they are (see `offsetzero`), or nothing if the values do not say it
 storedcolumntype(values::ScaledArray) = values.stored
-storedcolumntype(values::AbstractVector{<:ScaledArray}) = isempty(values) ? nothing : first(values).stored
+function storedcolumntype(values::AbstractVector)
+    typeintersect(eltype(values), ScaledArray) === Union{} && return nothing
+    k = findfirst(cell -> cell isa ScaledArray, values)
+    isnothing(k) ? nothing : values[k].stored
+end
 storedcolumntype(values) = nothing
 
 #  The descriptor of the field `j` from the cells `values` of its column, and the keywords `keys`, whose TFORMn gives the type of the array
@@ -1341,7 +1347,8 @@ ScaledTable(records::AbstractVector, scales::AbstractDict) = ScaledTable(records
 function columnsof(data::ScaledTable)
     map(enumerate(datanames(data))) do (j, name)
         values = recordcolumn(data, j)
-        haskey(data.stored, name) ? ScaledArray(values, data.scales[name]..., data.stored[name]) : values
+        haskey(data.scales, name) || return values
+        ScaledArray(values, data.scales[name]..., get(data.stored, name, nonmissingtype(eltype(values))))
     end
 end
 
@@ -1352,21 +1359,31 @@ physicalscale(data::NamedTuple, field::BinaryField) = (column = data[Symbol(fiel
 physicalscale(data::ScaledTable, field::BinaryField) = get(data.scales, Symbol(field.name), nothing)
 physicalscale(data, field::BinaryField) = nothing
 
-#  The TSCALn and TZEROn cards of the fields that are the physical values of floating-point stored values, which have the scale and the zero of
-#  the data
-function scalecards!(::Type{Bintable}, cards::Cards, data::Union{NamedTuple, Tuple})
-    for (j, column) in enumerate(data)
-        column isa ScaledArray || continue
-        setscalecard!(cards, "TSCAL$j", column.scale, 1)
-        setscalecard!(cards, "TZERO$j", column.zero, 0)
+#  The scale and the zero of a column whose values are the physical values of floating-point stored values: those of the column, or those of the
+#  arrays of its cells, which are the arrays of a variable-length field and have one TSCALn and TZEROn, so it is an error if they differ. Nothing if
+#  the values are not scaled.
+columnscale(column::ScaledArray, j::Integer) = (column.scale, column.zero)
+function columnscale(column::AbstractVector, j::Integer)
+    scale = nothing
+    typeintersect(eltype(column), ScaledArray) === Union{} && return scale
+    for cell in column
+        cell isa ScaledArray || continue
+        isnothing(scale) && (scale = (cell.scale, cell.zero))
+        scale == (cell.scale, cell.zero) || throw(ArgumentError("The arrays of field $j have the scales and the zeros $(scale[1]) and " *
+            "$(scale[2]), and $(cell.scale) and $(cell.zero), but a field has one TSCAL$j and one TZERO$j."))
     end
-    cards
+    scale
 end
-function scalecards!(::Type{Bintable}, cards::Cards, data::ScaledTable)
-    for (j, name) in enumerate(datanames(data))
-        haskey(data.scales, name) || continue
-        setscalecard!(cards, "TSCAL$j", data.scales[name][1], 1)
-        setscalecard!(cards, "TZERO$j", data.scales[name][2], 0)
+columnscale(column, j::Integer) = nothing
+
+#  The TSCALn and TZEROn cards of the fields that are the physical values of floating-point stored values, which have the scale and the zero of
+#  the data, which are columns or records
+function scalecards!(::Type{Bintable}, cards::Cards, data::Union{NamedTuple, Tuple, AbstractArray})
+    for (j, column) in enumerate(columnsof(data))
+        scale = columnscale(column, j)
+        isnothing(scale) && continue
+        setscalecard!(cards, "TSCAL$j", scale[1], 1)
+        setscalecard!(cards, "TZERO$j", scale[2], 0)
     end
     cards
 end

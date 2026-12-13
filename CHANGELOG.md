@@ -13,6 +13,7 @@
 - A date that is split into a `PZEROn` of the Julian day and the fraction of the day, or into two parameters of the same name, no longer loses the time of day when it is read, or becomes 0 when random groups are made or written again (#179).
 - `HDU(Random, data, cards)` takes a `Float64` parameter beside a `Float32` array, if it is read as one.
 - An HDU that is made from a scaled single-precision column of a binary table keeps the `TFORMn` of the field, and does not change it to `D` or `M`.
+- An HDU that is made from the data of a scaled variable-length floating-point field, without its cards, has the `TSCALn` and `TZEROn` of the field, and is not an error.
 - A `HIERARCH` card with more than one space after `HIERARCH` is written as it is read.
 
 ## v0.4.0 (2026-12-09)
