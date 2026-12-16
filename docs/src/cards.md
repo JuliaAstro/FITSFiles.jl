@@ -162,6 +162,21 @@ A card is written with the units string that it was read or made with, so that a
 as it was read, e.g., `[a]` is not written as `[yr]`, nor `[photon]` as `[ph]`. Units that are
 changed, or are those of a `Quantity`, are written with their names.
 
+Other names of units, e.g., those that AIPS writes, are read after they are registered with
+[`FITSFiles.register!`](@ref), which gives each name its units string of the Standard:
+
+```julia
+julia> FITSFiles.register!("DEGREES" => "deg", "SEC" => "s")
+
+julia> FITSFiles.parseunit("DEGREES/SEC")
+° s⁻¹
+
+julia> card = Card("RATE", 3.5f0, "[DEGREES/SEC] slew"); card.units, card.comment
+(° s⁻¹, "slew")
+```
+
+A registered name is not a unit of the Standard, so it is still a warning in BUNIT and TUNITn.
+
 The common and natural logarithms of a unit, `log(x)` and `ln(x)` of Table 6, are logarithmic
 units of Unitful whose reference is `x`, e.g., 2.5 `[log(Hz)]` is 2.5 dex relative to 1 Hz,
 i.e., 10^2.5 Hz, which `Unitful.linear` gives.
