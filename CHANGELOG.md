@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `FITSFiles.register!` registers other names of units, e.g., `FITSFiles.register!("DEGREES" => "deg")`, which are then read by `parseunit`, in the comments of cards, and in CUNITn, with Unitful and DynamicQuantities. BUNIT and TUNITn are still checked against the units of the FITS Standard (#178).
+
 ### Changed
 
 - The values of a single-precision (`E` or `C`) field of a binary table that has a `TZEROn` that is not 0, and of a `Float32` parameter of random groups that has a `PZEROn` that is not 0 or has the name of another parameter, are `Float64` (or `ComplexF64`), and not `Float32`. A parameter of integer groups that shares its name with one of floating-point values is a `Float64` too. Images and the array of random groups are not widened (#179).

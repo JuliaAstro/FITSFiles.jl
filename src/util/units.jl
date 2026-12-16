@@ -214,11 +214,79 @@ const PARSEUNIT_CACHE = Dict{Any, Any}()
 const PARSEUNIT_LOCK = ReentrantLock()
 const PARSEUNIT_CACHE_SIZE = 1000
 
+####  Registered names of units  ####
+
+#  The names that are registered by `register!` and the units strings of the Standard that they are. The lock makes them safe when
+#  names are registered while cards are parsed by several threads.
+const UNIT_ALIASES = Dict{String, String}()
+const ALIAS_LOCK = ReentrantLock()
+
+#  The names of the functions of a units string (Table 6), which are not units
+const UNIT_FUNCTIONS = ("log", "ln", "exp", "sqrt")
+
+"""
+	FITSFiles.register!(name => units, ...)
+	FITSFiles.register!(dict)
+
+Register `name` as another name of the units string `units` of the FITS Standard (Sect. 4.3), e.g., the names that AIPS writes:
+
+```julia
+FITSFiles.register!("DEGREES" => "deg", "SEC" => "s", "MILLIBARS" => "10**2 Pa")
+```
+
+A name of letters is the name of a unit anywhere in a units string, e.g., `DEGREES/SEC` is then `deg/s`. A name that has other
+characters, e.g., `arc seconds`, is a whole units string. Names are case-sensitive, and are those of every backend (see
+[`parseunit`](@ref)), also of one that is loaded later. A package registers its names in its `__init__`.
+
+A registered name is read by `parseunit`, in the comment of a card, which is written with the name that it was read or made
+with, and in CUNITn of the world coordinates. It is not a unit of the Standard, so a BUNIT or TUNITn that has it is still a
+warning when read and an error when written, unless `check = false`.
+
+It is an `ArgumentError`, and none of the names is registered, if a name is a units string of the Standard or a function of one,
+e.g., `S` (siemens) or `log`, if its units are not a units string of the Standard, or if it is registered as other units.
+"""
+function register!(aliases::Pair{<:AbstractString, <:AbstractString}...)
+	@lock ALIAS_LOCK begin
+		added = Dict{String, String}()
+		for (alias, text) in aliases
+			name, units = String(strip(alias)), String(strip(text))
+			isempty(name) && throw(ArgumentError("The name of a unit cannot be empty."))
+			(name in UNIT_FUNCTIONS || !isnothing(standardunit(Val(:Unitful), name))) && throw(ArgumentError(
+				"$(repr(name)) cannot be registered, since it is a unit or a function of the FITS Standard (Sect. 4.3)."))
+			isnothing(standardunit(Val(:Unitful), units)) && throw(ArgumentError(
+				"$(repr(name)) cannot be registered as $(repr(units)), which is not a units string of the FITS Standard (Sect. 4.3)."))
+			old = get(added, name, get(UNIT_ALIASES, name, units))
+			old == units || throw(ArgumentError("$(repr(name)) is registered as $(repr(old)), and cannot be $(repr(units))."))
+			added[name] = units
+		end
+		merge!(UNIT_ALIASES, added)
+	end
+	nothing
+end
+
+register!(aliases::AbstractDict) = register!(aliases...)
+
+#  The units string with the registered names replaced by the units that they are. A name that is a whole string is replaced by its
+#  units, and a name in a string by its units, which are in parentheses if they are not one name, so that they are one factor.
+function expand(str::AbstractString)
+	@lock ALIAS_LOCK begin
+		isempty(UNIT_ALIASES) && return str
+		haskey(UNIT_ALIASES, str) && return UNIT_ALIASES[str]
+		replace(str, r"[A-Za-z]+(?:[+-]?\d+)?" => factor -> begin
+			name, power = match(r"^([A-Za-z]+)(.*)$", factor)
+			units = get(UNIT_ALIASES, name, nothing)
+			isnothing(units) ? String(factor) :
+				occursin(r"^[A-Za-z]+$", units) ? units * power : "($units)" * (isempty(power) ? "" : "**" * power)
+		end)
+	end
+end
+
 """
 	parseunit(string)
 
 Parse a unit string of the FITS standard (Sect. 4.3) and return the unit, or `nothing` if the
-string is not a valid unit string or has a unit that is not known. Units are multiplied by a
+string is not a valid unit string or has a unit that is not known. The names that are registered
+(see [`FITSFiles.register!`](@ref)) are known too. Units are multiplied by a
 space, `.`, or `*`, and divided by `/`, which may begin the string. A unit is raised to a power by
 an integer following the unit, by a decimal number or a ratio in parentheses following the unit,
 or by `**` or `^` followed by an integer, a decimal number, or a ratio in parentheses.
@@ -235,6 +303,15 @@ Parse the unit string with the units of the `backend`, which is the module `Unit
 parseunit(backend::Module, str::AbstractString) = parseunit(Val(nameof(backend)), str)
 
 function parseunit(backend::Val, str::AbstractString)
+	unit = standardunit(backend, str)
+	isnothing(unit) || return unit
+	text = String(strip(str))
+	expanded = expand(text)
+	expanded == text ? nothing : standardunit(backend, expanded)
+end
+
+#  The unit of a units string of the Standard, without the registered names, or nothing. The units of the strings are cached.
+function standardunit(backend::Val, str::AbstractString)
 	str = String(strip(str))
 	key = cachekey(backend, str)
 	cached = @lock PARSEUNIT_LOCK get(PARSEUNIT_CACHE, key, missing)
@@ -245,7 +322,7 @@ function parseunit(backend::Val, str::AbstractString)
 		unit, i = parseunits(backend, str, firstindex(str))
 		unit = isnothing(unit) || i <= lastindex(str) ? nothing : unit
 	else
-		argument = parseunit(backend, m[2])
+		argument = standardunit(backend, m[2])
 		unit = argument isa Union{Nothing, Unitful.MixedUnits} ? nothing : levelunit(backend, LOGSCALES[Symbol(m[1])], argument)
 	end
 	@lock PARSEUNIT_LOCK begin

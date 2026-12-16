@@ -429,4 +429,47 @@
         write(io, fits(IOBuffer(bytes)))
         @test take!(io) == bytes
     end
+
+    #  other names of units are read after they are registered, but are not units of the Standard
+    @testset "registered names" begin
+        unit_ = FITSFiles.parseunit
+        try
+            @test unit_("DEGREES") === nothing
+            @test FITSFiles.register!("DEGREES" => "deg", "SEC" => "s", "M" => "m", "RAD" => "rad", "METER" => "m") === nothing
+            FITSFiles.register!(Dict("MILLIBARS" => "10**2 Pa", "arc seconds" => "arcsec", "VEL" => "m/s", "^16 /M^2" => "10**16 m-2"))
+            @test unit_("DEGREES") === u"°" && unit_("DEGREES/SEC") === unit_("deg/s") && unit_("M/SEC") === unit_("m/s")
+            @test unit_("RAD/METER**2") === unit_("rad/m2") && unit_("SEC2") === unit_("s2") && unit_("SEC-1") === unit_("s-1")
+            @test unit_("kg/VEL") === unit_("kg/(m/s)") && unit_("VEL2") === unit_("(m/s)**2") && unit_("log(SEC)") === unit_("log(s)")
+            @test unit_("MILLIBARS") == 100u"Pa" && unit_("arc seconds") === unit_("arcsec") && unit_("^16 /M^2") == unit_("10**16 m-2")
+            #  names are case-sensitive, and a whole string is not a name in a string
+            @test all(isnothing, unit_.(("Degrees", "sec s", "MDEGREES", "kg arc seconds", "M SECONDS")))
+
+            #  a card has the unit, and is written with the name, until the unit is changed
+            image(unit, value = "1.0") = rpad("X       =                  $value / [$unit] t", 80)
+            card = parse(Card, image("DEGREES/SEC"))
+            @test units(card) === unit_("deg/s") && string(card) == image("DEGREES/SEC")
+            @test string(Card("X", 1.0, "[DEGREES/SEC] t")) == image("DEGREES/SEC")
+            @test string(FITSFiles.setvalue!(card, 2.0)) == image("DEGREES/SEC", "2.0")
+            @test string(FITSFiles.setvalue!(card, 2.0u"s")) == image("s", "2.0")
+            #  a scale factor is not the unit of a card
+            @test isnothing(units(parse(Card, image("MILLIBARS"))))
+
+            #  BUNIT and TUNITn are those of the Standard
+            cards = Card{<:Any}[Card("BUNIT", "DEGREES")]
+            hdu = @test_logs (:warn, r"BUNIT must be a units string") HDU(Primary, Float32[1], cards)
+            @test_throws ArgumentError write(IOBuffer(), hdu)
+            @test_logs (:warn, r"BUNIT must be a units string") match_mode = :any write(IOBuffer(), hdu; check = false)
+
+            #  a unit of the Standard, and another meaning of a name, are errors, and none of the names is registered
+            for pair in ("S" => "s", "m" => "km", "log" => "m", "" => "s", "FOO" => "BAR", "DEGREES" => "rad")
+                @test_throws ArgumentError FITSFiles.register!("AA" => "m", pair)
+                @test unit_("AA") === nothing
+            end
+            @test_throws ArgumentError FITSFiles.register!("AA" => "m", "AA" => "s")
+            @test FITSFiles.register!("DEGREES" => "deg") === nothing
+        finally
+            empty!(FITSFiles.UNIT_ALIASES)
+        end
+        @test unit_("DEGREES") === nothing
+    end
 end

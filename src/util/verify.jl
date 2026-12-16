@@ -195,7 +195,7 @@ function verifyunit(keys::AbstractDict, pattern::Regex)
 		occursin(pattern, key) && value isa AbstractString && !isempty(strip(value)) || continue
 		#  exp(x) is a units string (Table 6), although it has no unit
 		argument = match(r"^exp *\((.*)\)$", strip(value))
-		isnothing(parseunit(Unitful, isnothing(argument) ? value : argument[1])) &&
+		isnothing(standardunit(Val(:Unitful), isnothing(argument) ? value : argument[1])) &&
 			@problem "$key must be a units string (Sect. 4.3), but its value is $(repr(value)). It is read as it is."
 	end
 	nothing

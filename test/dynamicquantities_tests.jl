@@ -86,4 +86,16 @@
             @test string(FITSFiles.setvalue!(card, 2.0 * DQ.us"s")) == image("s", "2.0")
         end
     end
+
+    @testset "registered names" begin
+        try
+            FITSFiles.register!("DEGREES" => "deg", "SEC" => "s")
+            @test FITSFiles.parseunit(DQ, "DEGREES/SEC") == FITSFiles.parseunit(DQ, "deg/s")
+            image = rpad("X       =                  1.0 / [DEGREES/SEC] t", 80)
+            card = parse(Card, image; units = DQ)
+            @test card.units isa DQ.AbstractQuantity && string(card) == image
+        finally
+            empty!(FITSFiles.UNIT_ALIASES)
+        end
+    end
 end
