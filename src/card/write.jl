@@ -79,7 +79,7 @@ function formathierarch(key::K, value::V, units, comment::C,
 	slash = format.slsh > 0 ? "/" : " "
 	if format.ubeg > 0
 		padr = repeat(" ", max(0, format.ubeg-1 - format.slsh))
-		unts = "[$(formunit(units, format.ufmt))]"
+		unts = "[$(unitimage(units, format))]"
 		padu = repeat(" ", max(0, format.cbeg-1 - format.uend))
 	else
 		padr = repeat(" ", max(0, (format.cbeg-1) - format.slsh))
@@ -146,7 +146,7 @@ function formatvalue(key::K, value::I, units, comment::C,
 	I <: Integer,
 	C <: AbstractString, F <: CardFormat}
 
-	units = formunit(units, format.ufmt)
+	units = unitimage(units, format)
 	isempty(format.vfmt) || return rpadimage(key, alignnumber(printfmt(format.vfmt, value), format),
 		units, comment, format)
 	#  Fixed format integer value ends at index 30
@@ -164,7 +164,7 @@ function formatvalue(key::K, value::V, units, comment::C,
 
 	#  Fixed format float value ends at index 30
 	#  Replace (lowercase) 'e' and 'f' with (uppercase) 'E'
-	units = formunit(units, format.ufmt)
+	units = unitimage(units, format)
 	isempty(format.vfmt) || return rpadimage(key, alignnumber(printfmt(format.vfmt, value), format),
 		units, comment, format)
 	value = replace(string(value), "f" => "E", "e" => "E")
@@ -182,7 +182,7 @@ function formatvalue(key::K, value::V, units, comment::C,
 
 	#  Fixed format float value ends at index 30
 	#  Replace (lowercase) 'e' with the exponent letter of the format.
-	units = formunit(units, format.ufmt)
+	units = unitimage(units, format)
 	isempty(format.vfmt) || return rpadimage(key, alignnumber(printfmt(format.vfmt, value), format),
 		units, comment, format)
 	value = replace(string(value), "e" => string(format.expn))
@@ -204,7 +204,7 @@ function formatvalue(key::K, value::V, units, comment::C,
 	C <: AbstractString, F <: CardFormat}
 
 	#  Fixed format complex values do not exist.
-	units = formunit(units, format.ufmt)
+	units = unitimage(units, format)
 	isempty(format.vfmt) || return rpadimage(key, alignnumber(printfmt(format.vfmt, value), format),
 		units, comment, format)
 	value = "($(string(real(value))), $(string(imag(value))))"
@@ -219,7 +219,7 @@ function formatvalue(key::K, value::V, units, comment::C,
 
 	#  Fixed format complex values do not exist.
 	#  Replace (lowercase) 'e' and 'f' with (uppercase) 'E'.
-	units = formunit(units, format.ufmt)
+	units = unitimage(units, format)
 	isempty(format.vfmt) || return rpadimage(key, alignnumber(printfmt(format.vfmt, value), format),
 		units, comment, format)
 	real_ = replace(string(real(value)), "f" => "E", "e" => "E")
@@ -237,7 +237,7 @@ function formatvalue(key::K, value::V, units, comment::C,
 
 	#  Fixed format complex values do not exist.
 	#  Replace (lowercase) 'e' with the exponent letter of the format.
-	units = formunit(units, format.ufmt)
+	units = unitimage(units, format)
 	isempty(format.vfmt) || return rpadimage(key, alignnumber(printfmt(format.vfmt, value), format),
 		units, comment, format)
 	real_ = replace(string(real(value)), "e" => string(format.expn))

@@ -7,7 +7,7 @@ module DynamicQuantitiesExt
 
 using FITSFiles
 using DynamicQuantities
-import FITSFiles: FITS_PREFIXES, FITS_UNIT_BASES, formunit, isunit, joinunits, lookupunit, splitunits
+import FITSFiles: FITS_PREFIXES, FITS_UNIT_BASES, formunit, isunit, joinunits, lookupunit, sameunit, splitunits
 
 const DQ = DynamicQuantities
 
@@ -96,6 +96,9 @@ end
 isunit(unit::DQ.AbstractQuantity) = DQ.dimension(unit) isa DQ.SymbolicDimensions && isone(DQ.ustrip(unit))
 
 splitunits(value::DQ.AbstractQuantity) = (DQ.ustrip(value), DQ.Quantity(one(DQ.ustrip(value)), DQ.dimension(value)))
+
+#  The symbolic dimensions of two units are equal if they have the same symbols
+sameunit(a::DQ.AbstractQuantity, b::DQ.AbstractQuantity) = DQ.ustrip(a) == DQ.ustrip(b) && DQ.dimension(a) == DQ.dimension(b)
 
 #  The FITS name of the symbol of a unit.
 function fitsname(symbol::Symbol)

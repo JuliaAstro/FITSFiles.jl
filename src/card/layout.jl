@@ -108,7 +108,7 @@ end
 #  is counted from the first position of the value field, i.e., byte 11. A comment that does not fit
 #  is truncated, or is an error if `truncate` is false, and a separator that is not on the card
 #  has no comment.
-function formatcomment!(comment::S, vend::I, format::F; units = missing, last::Integer =
+function formatcomment!(comment::S, vend::I, format::F; units = missing, unit = nothing, last::Integer =
 	CARDLENGTH - TOKENLEN, kwds...) where {S <: AbstractString, I <: Integer, F <: CardFormat}
 
 	#  Left padding has priority over the slash index.
@@ -120,6 +120,7 @@ function formatcomment!(comment::S, vend::I, format::F; units = missing, last::I
 		uend > last && throw(ArgumentError("Units do not fit on the card."))
 		format.slsh = Int8(slash)
 		format.ubeg, format.uend = Int8(ubeg), Int8(uend)
+		format.utext, format.unit = units, unit
 	end
 	#  Add comment
 	if !isempty(comment)

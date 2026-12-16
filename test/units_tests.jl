@@ -401,4 +401,32 @@
         end
     end
 
+    #  the units string of a comment is written as it is read or made, and not as the name of the unit, while the units are the same
+    @testset "the spelling of units" begin
+        image(unit, value = "1.0") = rpad("X       =                  $value / [$unit] t", 80)
+        for text in ("a", "photon", "pixel", "count", "sqrt(Hz)", " km/s ", "(kg m)/s2", "/m3", "Ea", "GsolMass", "log(count)")
+            card = parse(Card, image(text))
+            @test !isnothing(units(card)) && string(card) == image(text) && string(copy(card)) == image(text)
+            #  another value has the units of the card, and another unit has its own name
+            @test string(FITSFiles.setvalue!(card, 2.0)) == image(text, "2.0")
+            @test string(FITSFiles.setvalue!(card, 2.0 * units(card))) == image(text, "2.0")
+            @test string(FITSFiles.setvalue!(card, 2.0u"s")) == image("s", "2.0")
+            #  a card that is made with the string keeps it too
+            @test string(Card("X", 1.0, "[$text] t")) == image(text)
+        end
+        #  a quantity has the name of its unit
+        @test string(Card("X", 1.0u"yr", "t")) == image("yr")
+        #  the units that are read with units = false are read from the comment when the value is set
+        card = parse(Card, image("a"); units = false)
+        @test string(FITSFiles.setvalue!(card, 2.0)) == image("a", "2.0")
+        hierarch = rpad("HIERARCH ESO X = 1.0 / [photon] t", 80)
+        @test string(parse(Card, hierarch)) == hierarch
+        #  a file that is read and written is the same file
+        cards = ["SIMPLE  =                    T", "BITPIX  =                    8", "NAXIS   =                    0",
+            "EXPTIME =                  1.0 / [a] t", "END"]
+        bytes = Vector{UInt8}(rpad(join(rpad.(cards, 80)), 2880))
+        io = IOBuffer()
+        write(io, fits(IOBuffer(bytes)))
+        @test take!(io) == bytes
+    end
 end

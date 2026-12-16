@@ -242,6 +242,7 @@ function parsecomment!(format::F, values::R, offsets::N; units::Union{Bool, Modu
 				unit, comment = parsed, comment[(length(m.match)+1):end]
 				format.ubeg, format.uend = Int8(cbeg), Int8(cbeg+length(m.match)-length(m[2])-1)
 				format.ufmt = unitstyle(m[1])
+				format.utext, format.unit = String(m[1]), parsed
 				format.cbeg, format.cend = isempty(comment) ? (Int8(0), Int8(0)) :
 					(Int8(cbeg+length(m.match)), Int8(cbeg+clen-1))
 			end

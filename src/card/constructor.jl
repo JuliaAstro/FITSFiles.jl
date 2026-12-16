@@ -27,9 +27,9 @@ function Card(key::K = "", value::V = missing, comment::C = ""; fixed::B = true,
 	#  The card is made by a function of the units, so a number without units is made by a method that
 	#  knows that there are no units, and the units of a comment are another method.
 	if startswith(comment, '[')
-		cunits, ccomment, cpad, cstyle = commentunits(upkey, value, units, comment, upad)
+		cunits, ccomment, cpad, ctext = commentunits(upkey, value, units, comment, upad)
 		isnothing(units) && !isnothing(cunits) &&
-			return makecard(upkey, value, cunits, ccomment, cstyle; fixed, append, slash, lpad, rpad,
+			return makecard(upkey, value, cunits, ccomment, ctext; fixed, append, slash, lpad, rpad,
 				upad = cpad, truncate, splitat, exponent)
 	end
 	makecard(upkey, value, units, comment, ""; fixed, append, slash, lpad, rpad, upad, truncate, splitat,
@@ -40,8 +40,12 @@ end
 checkexponent(exponent::Char) = exponent in ('D', 'E') ||
 	throw(ArgumentError("The exponent letter is 'D' or 'E', not '$exponent'."))
 
+#  The style and the string of the units of a card that is made, where `utext` is the units string of the comment, which is
+#  kept, or is empty for the units of a quantity, which are named.
+unitlayout(units, utext::AbstractString) = isempty(utext) ? ("", unitstring(units, "")) : (unitstyle(utext), String(utext))
+
 #  Make a card, or the cards of a long string, from the keyword, the value, the units, and the comment.
-function makecard(upkey::AbstractString, value, units, comment::AbstractString, ufmt::AbstractString;
+function makecard(upkey::AbstractString, value, units, comment::AbstractString, utext::AbstractString;
 	fixed::Bool, append::Bool, slash::Integer, lpad::Integer, rpad::Integer, upad::Integer,
 	truncate::Bool, splitat::Union{Char, Nothing}, exponent::Char = 'D')
 
@@ -63,6 +67,7 @@ function makecard(upkey::AbstractString, value, units, comment::AbstractString, 
 	#
 	cards  = nothing
 	format = CardFormat(fixed, 0, 0)
+	ufmt, ustring = unitlayout(units, utext)
 	if isendkey(upkey)
 		#  Verify END card
 		type = End
@@ -88,7 +93,7 @@ function makecard(upkey::AbstractString, value, units, comment::AbstractString, 
 		#  Create Value card
 		type = Value{typeof(value)}
 		format = layoutcard(type, value, comment; fixed, append,
-			slash, lpad, rpad, upad, truncate, units = unitstring(units, ufmt), ufmt)
+			slash, lpad, rpad, upad, truncate, units = ustring, unit = units, ufmt)
 	elseif isvalidkey(upkey) &&
 		(splitslash = longstringslash(String(value), comment, slash, lpad, rpad, truncate)) !== nothing
 		#  Create a list of cards from from a long string.
@@ -104,7 +109,7 @@ function makecard(upkey::AbstractString, value, units, comment::AbstractString, 
 		type = Value{typeof(value)}
 		value = formatxtensionvalue(upkey, value)
 		format = layoutcard(type, value, comment; fixed, append,
-			slash, lpad, rpad, upad, truncate, units = unitstring(units, ufmt), ufmt)
+			slash, lpad, rpad, upad, truncate, units = ustring, unit = units, ufmt)
 	end
 
 	typeof(cards) <: AbstractArray && return cards
@@ -130,16 +135,16 @@ function Card(key::K, tokens::T, value::V, comment::C;
 	issupported(value) || throw(ArgumentError("Value type $(typeof(value)) is not supported."))
 	#  The units of a number are the units at the beginning of the comment, as they are for an image.
 	if startswith(comment, '[')
-		cunits, ccomment, cpad, cstyle = commentunits(upkey, value, units, comment, upad)
+		cunits, ccomment, cpad, ctext = commentunits(upkey, value, units, comment, upad)
 		isnothing(units) && !isnothing(cunits) &&
-			return makehierarch(upkey, uptoken, value, cunits, ccomment, cstyle; fixed, slash, lpad, rpad, upad = cpad, exponent)
+			return makehierarch(upkey, uptoken, value, cunits, ccomment, ctext; fixed, slash, lpad, rpad, upad = cpad, exponent)
 	end
 	makehierarch(upkey, uptoken, value, units, comment, ""; fixed, slash, lpad, rpad, upad, exponent)
 end
 
 #  Make a HIERARCH card from the keyword, the tokens, the value, the units, and the comment.
 function makehierarch(upkey::AbstractString, uptoken::AbstractString, value, units, comment::AbstractString,
-	ufmt::AbstractString; fixed::Bool, slash::Integer, lpad::Integer, rpad::Integer, upad::Integer,
+	utext::AbstractString; fixed::Bool, slash::Integer, lpad::Integer, rpad::Integer, upad::Integer,
 	exponent::Char = 'D')
 
 	#  Check for invalid characters in key, value string, and comment.
@@ -157,6 +162,7 @@ function makehierarch(upkey::AbstractString, uptoken::AbstractString, value, uni
 	#  The Hierarch type is parametric type of Missing, Number, and String types.
 	#
 	format = CardFormat(fixed, 0, 0)
+	ufmt, ustring = unitlayout(units, utext)
 
 	if ishierarch(upkey) && isvalidkey(upkey)
 		if !occursin(HIERARCH_LENIENT_TOKENS, uptoken)
@@ -164,7 +170,7 @@ function makehierarch(upkey::AbstractString, uptoken::AbstractString, value, uni
 		end
 		type = Hierarch{typeof(value)}
 		format = layoutcard(type, uptoken, value, comment; fixed, slash, lpad, rpad, upad,
-			units = unitstring(units, ufmt), ufmt)
+			units = ustring, unit = units, ufmt)
 	else
 		throw(ArgumentError("Invalid card"))
 	end

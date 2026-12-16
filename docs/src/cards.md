@@ -158,6 +158,10 @@ Table 5 for the units that take them, e.g., `a`, the Julian year, `Ma`, `R`, the
 Standard, remains in the comment. The units of a card are
 not read if the keyword `units = false` is given to `parse`.
 
+A card is written with the units string that it was read or made with, so that a file is written
+as it was read, e.g., `[a]` is not written as `[yr]`, nor `[photon]` as `[ph]`. Units that are
+changed, or are those of a `Quantity`, are written with their names.
+
 The common and natural logarithms of a unit, `log(x)` and `ln(x)` of Table 6, are logarithmic
 units of Unitful whose reference is `x`, e.g., 2.5 `[log(Hz)]` is 2.5 dex relative to 1 Hz,
 i.e., 10^2.5 Hz, which `Unitful.linear` gives.
