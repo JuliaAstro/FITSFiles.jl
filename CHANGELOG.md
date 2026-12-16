@@ -15,6 +15,7 @@
 - An HDU that is made from a scaled single-precision column of a binary table keeps the `TFORMn` of the field, and does not change it to `D` or `M`.
 - An HDU that is made from the data of a scaled variable-length floating-point field, without its cards, has the `TSCALn` and `TZEROn` of the field, and is not an error.
 - A `HIERARCH` card with more than one space after `HIERARCH` is written as it is read.
+- The units in the comment of a card are written as they are read or made, while the units are the same, e.g., `[a]` is not written as `[yr]`, nor `[photon]` as `[ph]`. Units that are read but have no FITS name of their own, e.g., `GsolMass`, are written without an error.
 
 ## v0.4.0 (2026-12-09)
 

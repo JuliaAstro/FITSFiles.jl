@@ -75,4 +75,15 @@
         hdu = read(IOBuffer(text * " "^(2880 - 400)), HDU)
         @test units(hdu.cards, "EXPTIME") == u"s"
     end
+
+    @testset "the spelling of units" begin
+        image(unit, value = "1.0") = rpad("X       =                  $value / [$unit] t", 80)
+        for text in ("a", "photon", "Angstrom", "MAngstrom", "sqrt(Hz)", " km/s ", "/m3")
+            card = parse(Card, image(text); units = DQ)
+            @test card.units isa DQ.AbstractQuantity && string(card) == image(text) && string(copy(card)) == image(text)
+            @test string(FITSFiles.setvalue!(card, 2.0)) == image(text, "2.0")
+            @test string(FITSFiles.setvalue!(card, 2.0 * card.units)) == image(text, "2.0")
+            @test string(FITSFiles.setvalue!(card, 2.0 * DQ.us"s")) == image("s", "2.0")
+        end
+    end
 end

@@ -16,6 +16,14 @@ of a power, `d` for digits following the unit, `^`, or `*` for `**`. The default
 formunit(unit::Unitful.Units, ufmt::AbstractString = "") =
 	joinunits([(fitsname(f), Rational(f.power)) for f in typeof(unit).parameters[1]], ufmt)
 
+#  Whether two units are the same unit, and not only equal, so that the units string of the one is that of the other. The
+#  extension of a backend adds the methods for its units.
+sameunit(a, b) = a === b
+
+#  The units string of a card, which is the string that it is read or made with while its units are those of the string, so that
+#  e.g. `a` is not written as `yr`, and otherwise the name of the units in the style of the card.
+unitimage(units, format) = sameunit(units, format.unit) ? format.utext : formunit(units, format.ufmt)
+
 #  Join the names and the powers of units in the style of the units.
 function joinunits(factors::AbstractVector, ufmt::AbstractString = "")
 	sep, div, pow = isempty(ufmt) ? (' ', '-', 'd') : (ufmt[1], ufmt[2], ufmt[3])
