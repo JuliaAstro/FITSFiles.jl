@@ -8,7 +8,7 @@
 
 ### Changed
 
-- A whole number written as a real for `MJDREFI` or `JDREFI`, e.g., `MJDREFI = 51910.` in Fermi-LAT files, is a warning when it is read, not an error; the value is read as it is. Writing it is still an error unless `check = false`.
+- A whole floating-point value of `MJDREFI` or `JDREFI`, which must be integers (Sect. 9.2.2 of the FITS Standard), is a warning when it is read, not an error; the value is read as it is. Writing it is still an error unless `check = false`.
 - The values of a single-precision (`E` or `C`) field of a binary table that has a `TZEROn` that is not 0, and of a `Float32` parameter of random groups that has a `PZEROn` that is not 0 or has the name of another parameter, are `Float64` (or `ComplexF64`), and not `Float32`. A parameter of integer groups that shares its name with one of floating-point values is a `Float64` too. Images and the array of random groups are not widened (#179).
 - A `HIERARCH` card whose keyword has other characters than `A-Z`, `0-9`, `-`, and `_`, e.g., `key.subkey`, `eso det gain`, or `ESO DET (X)`, is read as a keyword, as CFITSIO and astropy read it, and not as commentary text, and `Card` makes one. The keyword keeps its case, and a lookup is without regard to case. A card with such a keyword whose value is malformed is an `Invalid` card.
 - Reading a header that has such a keyword, or making an HDU that has one, is a warning, and writing it is an error, unless `strict = false` (or `check = false`) is given to `write`. A file that has one was written without complaint before.

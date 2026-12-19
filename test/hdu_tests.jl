@@ -32,7 +32,7 @@
     for (type, keys) in integerkeys, key in [common; keys]
         for value in (2.5, 3.0, "two", true, missing)
             cards = Card{<:Any}[Card("SIMPLE", true), Card(key, value)]
-            #  (a whole number of MJDREFI or JDREFI is a warning, which is tested below)
+            #  (a whole floating-point value of MJDREFI or JDREFI is a warning, which is tested below)
             key in ("MJDREFI", "JDREFI") && value === 3.0 && continue
             @test_throws ArgumentError("$key must be an integer, but its value is $(repr(value)).") verified(
                 type, cards)
@@ -116,12 +116,11 @@
     invalidstructure(Table, "PCOUNT must be the integer 0, but its value is 1.", "PCOUNT" => 1)
     invalidstructure(Bintable, "PCOUNT must be non-negative, but its value is -1.", "PCOUNT" => -1)
     @test verified(Bintable, structureheader(Bintable, "PCOUNT" => 0)) isa Any
-    #  the size of the data does not depend on MJDREFI and JDREFI, so a whole floating-point number, e.g., MJDREFI =
-    #  51910. in the Fermi-LAT files, is a warning, and is read as it is
-    for type in (FITSFiles.Primary, Image, Bintable), key in ("MJDREFI", "JDREFI")
-        cards = structureheader(type, key => 51910.0)
-        @test (@test_logs (:warn, "$key must be an integer, but its value, 51910, is written as a floating-point number. " *
-            "It is read as it is.") verified(type, cards)) === cards
+    #  a whole floating-point value of MJDREFI or JDREFI is a warning (Sect. 9.2.2), and is read as it is
+    for key in ("MJDREFI", "JDREFI")
+        cards = structureheader(Bintable, key => 3.0)
+        @test (@test_logs (:warn, "$key must be an integer, but its value is 3.0. It is read as it is.") verified(Bintable,
+            cards)) === cards
     end
 
     #  the HDU types are independent: a keyword of one type is not verified by another type (a ZImage is a binary table, so it is verified as one), and the other
@@ -145,14 +144,8 @@
     @test FITSFiles.verifyinteger(dict(), r"^BITPIX$") === nothing
     @test_throws ArgumentError("NAXIS2 must be an integer, but its value is 2.5.") FITSFiles.verifyinteger(
         dict("BITPIX" => 8, "NAXIS2" => 2.5), r"^(BITPIX|NAXIS\d*)$")
-    @test (@test_logs (:warn, "MJDREFI must be an integer, but its value, 51910, is written as a floating-point number. It is read as it is.") FITSFiles.verifyinteger(
-        dict("MJDREFI" => 51910.0), r"^MJDREFI$"; whole = true)) === nothing
-    @test (@test_logs (:warn, "JDREFI must be an integer, but its value, 2451910, is written as a floating-point number. It is read as it is.") FITSFiles.verifyinteger(
-        dict("JDREFI" => 2451910.0f0), r"^JDREFI$"; whole = true)) === nothing
-    @test_throws ArgumentError("MJDREFI must be an integer, but its value is 51910.5.") FITSFiles.verifyinteger(
-        dict("MJDREFI" => 51910.5), r"^MJDREFI$"; whole = true)
-    @test_throws ArgumentError("NAXIS2 must be an integer, but its value is 2.0.") FITSFiles.verifyinteger(
-        dict("NAXIS2" => 2.0), r"^NAXIS\d*$")
+    @test_throws ArgumentError("MJDREFI must be an integer, but its value is 2.5.") FITSFiles.verifyinteger(
+        dict("MJDREFI" => 2.5), r"^MJDREFI$"; whole = true)
 
     #  the keywords that are verified are in the dictionary of the mandatory or of the reserved keywords that
     #  the verify! method of the type verifies

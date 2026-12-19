@@ -22,8 +22,7 @@ function verify!(::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, res
 	#  type of HDU, e.g., TFIELDS or BLANK, are verified by the verify! method of that type.
 	verifyinteger(mankeys, r"^(BITPIX|NAXIS\d*|PCOUNT|GCOUNT)$")
 	verifyinteger(reskeys, r"^(EXTVER|EXTLEVEL|WCSAXES[A-Z]?)$")
-	#  The size of the data does not depend on MJDREFI and JDREFI, and some writers write them as a whole floating-point
-	#  number, e.g., MJDREFI = 51910. in the Fermi-LAT files, so such a value is a warning, and is read as it is
+	#  Sect. 9.2.2 requires an integer, so a whole floating-point value is a warning
 	verifyinteger(reskeys, r"^(MJDREFI|JDREFI)$"; whole = true)
 	#  The descriptive keywords of Sects. 4.4.2.1 to 4.4.2.3 are character strings, and the dates are dates.
 	#  The level of an extension is 1 for the highest level, and the levels of the extensions below it have higher values
@@ -80,16 +79,15 @@ Raise an `ArgumentError` that names the keyword and its value if the value of a 
 `keys` is the dictionary of the mandatory keywords, `mankeys`, or of the reserved keywords, `reskeys`, of a
 header (see `MANDATORYKEYS` and `RESERVEDKEYS`), and a verify! method calls `verifyinteger` once for each. A
 floating-point value, even of a whole number, is not an integer, and the size of the data cannot be determined
-from it, so the HDU cannot be read. The values of other keywords are not checked. With `whole = true`, for a
-keyword that the size of the data does not depend on, a floating-point value of a whole number, e.g., MJDREFI = 51910.,
-is a warning, and is read as it is (see `problem`).
+from it, so the HDU cannot be read. The values of other keywords are not checked. With `whole = true`, a whole
+floating-point value is a warning, and is read as it is.
 """
 function verifyinteger(keys::AbstractDict, pattern::Regex; whole::Bool = false)
 	for (key, value) in keys
 		occursin(pattern, key) || continue
 		value isa Integer && !(value isa Bool) && continue
 		if whole && value isa AbstractFloat && isinteger(value)
-			@problem "$key must be an integer, but its value, $(BigInt(value)), is written as a floating-point number. It is read as it is."
+			@problem "$key must be an integer, but its value is $(repr(value)). It is read as it is."
 			continue
 		end
 		throw(ArgumentError("$key must be an integer, but its value is $(repr(value))."))
