@@ -418,7 +418,7 @@ function datetomjd(text::AbstractString)
     #  The days since the epoch of the Modified Julian Date (the Gregorian calendar, with the year from March)
     a = month <= 2 ? 1 : 0
     y, mm = year + 4800 - a, month + 12a - 3
-    jdn = day + (153mm + 2) ÷ 5 + 365y + y ÷ 4 - y ÷ 100 + y ÷ 400 - 32045
+    jdn = day + (153mm + 2) ÷ 5 + 365y + fld(y, 4) - fld(y, 100) + fld(y, 400) - 32045
     fraction = isnothing(m[4]) ? 0.0 : (parse(Int, m[4]) + parse(Int, m[5]) / 60 + parse(Float64, m[6]) / 3600) / 24
     Float64(jdn - 2400001) + fraction
 end
@@ -441,7 +441,10 @@ end
 #  A description that is an alternative to the primary description is specified only if the primary description is (Sect. 8.2.1).
 function verifywcs(cards::Cards)
     versions = wcsversions(cards)
-    isempty(versions) && return cards
+    if isempty(versions)
+        verifytime(cards)
+        return cards
+    end
     scales = Pair{Char, String}[]
     for version in versions
         keywords = wcskeywords(cards, version)

@@ -30,6 +30,9 @@ verifycards!(::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::Abstra
 imagekeys(mankeys::AbstractDict) =
     vcat(["XTENSION", "BITPIX", "NAXIS"], ["NAXIS$j" for j = 1:get(mankeys, "NAXIS", 0)], ["PCOUNT", "GCOUNT"])
 
+#  (verifywcs verifies the time keywords)
+verifytime(::Type{Image}, cards) = nothing
+
 function verify!(::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     #  A header that is being created does not have the keywords yet, and is arranged when it is created.
     created = !haskey(mankeys, "XTENSION")

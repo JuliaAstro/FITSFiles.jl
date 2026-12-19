@@ -332,6 +332,8 @@ function correctcards!(::Type{Bintable}, cards::Cards, data, format::DataFormat,
     cards
 end
 
+verifytime(::Type{Bintable}, cards) = verifytime(cards; table = true)
+
 function verify!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     #  A header that is being created does not have the keywords yet, and is arranged when it is created.
     created = !haskey(mankeys, "XTENSION")

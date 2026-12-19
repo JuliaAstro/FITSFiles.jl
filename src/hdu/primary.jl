@@ -21,6 +21,9 @@ union!(RESERVEDKEYS, ["EXTEND", "BLOCKED", "BSCALE", "BZERO", "BUNIT", "BLANK", 
 verifycards!(::Type{Primary}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) =
     verifycardkeys(Primary, cards, mankeys, reskeys)
 
+#  (verifywcs verifies the time keywords)
+verifytime(::Type{Primary}, cards) = nothing
+
 function verify!(::Type{Primary}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Primary, cards,
         mankeys, reskeys)

@@ -216,6 +216,8 @@ end
 verifycards!(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) =
     verifycardkeys(Table, cards, mankeys, reskeys)
 
+verifytime(::Type{Table}, cards) = verifytime(cards; table = true)
+
 function verify!(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     #  A header that is being created does not have the keywords yet, and is arranged when it is created.
     created = !haskey(mankeys, "XTENSION")

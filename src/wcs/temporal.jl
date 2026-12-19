@@ -19,6 +19,14 @@ const WCSTIMESCALES = ["TAI", "TT", "TDT", "ET", "IAT", "UT1", "UTC", "GMT", "GP
 const WCSTIMEPOSITIONS = ["TOP", "GEO", "BAR", "REL", "CUS", "HEL", "GAL", "EMB", "MER", "VEN", "MAR", "JUP", "SAT", "URA", "NEP"]
 const WCSTIMEUNITS = ["s", "d", "a", "cy", "min", "h", "yr", "ta", "Ba"]
 
+#  The time reference direction is the names of the longitude and latitude (Sect. 9.2.4)
+const WCSTIMEDIRECTION = r"^[^,]+,[^,]+$"
+#  The two forms of the coordinates of the observatory, of which a header has one (Sect. 9.2.3)
+const WCSGEOCENTRIC = ["OBSGEO-X", "OBSGEO-Y", "OBSGEO-Z"]
+const WCSGEODETIC = ["OBSGEO-B", "OBSGEO-L", "OBSGEO-H"]
+#  The numbers of Table 35 that are fields of a WCS
+const WCSTIMENUMBERS = [WCSGEOCENTRIC; "MJD-OBS"; "MJD-AVG"]
+
 #  The time scale of a coordinate type, which is one of Table 30 with a realization in parentheses that may follow it, e.g., TT(TAI), or TIME, which is the time scale of
 #  TIMESYS, or `nothing` if it is not a time axis
 function timescale(ctype::AbstractString)
@@ -63,8 +71,7 @@ end
 
 #  The time keywords of the cards that have them, with the problems that they have in an image (Sect. 9). The keywords of a table, which has the form of a column, are those of the column
 #  of the form: TRPOSn and TRDIRn override TREFPOS and TREFDIR, and TIMEOFFS, TIMEDEL, and TIMEPIXR are allowed (Sects. 9.4 and 9.2.3)
-function readtime(cards, @nospecialize(problem); form::WCSForm = ImageForm())
-    table = !(form isa ImageForm)
+function readtime(cards, @nospecialize(problem); form::WCSForm = ImageForm(), table::Bool = !(form isa ImageForm))
     time = Dict{String, Union{Float64, String}}()
     named = Dict{String, String}()
     for keyword in WCSTIMEORDER
@@ -74,6 +81,8 @@ function readtime(cards, @nospecialize(problem); form::WCSForm = ImageForm())
         isnothing(k) && (name = keyword; k = findfirst(card -> card.key == keyword, cards))
         isnothing(k) && continue
         value = joinvalue(cards, k)
+        #  (a keyword may have no value, Sect. 4.1.2.3)
+        ismissing(value) && continue
         if type == String
             value isa AbstractString ? (time[keyword] = String(strip(value))) : problem("$name must be a character string, but its value is $(repr(value)). It is not used.")
         elseif value isa Real && !(value isa Bool) && (type == Float64 || isinteger(value))
@@ -84,8 +93,12 @@ function readtime(cards, @nospecialize(problem); form::WCSForm = ImageForm())
         named[keyword] = name
     end
     #  The reference position has three significant characters (Sect. 9.2.3), and the unit is one of Table 34 (Sect. 9.3)
-    haskey(time, "TREFPOS") && !(uppercase(first(time["TREFPOS"], 3)) in WCSTIMEPOSITIONS) && problem("$(named["TREFPOS"]) must be one of the reference positions of Table 31 of " *
-        "the standard, e.g., 'TOPOCENTER' or 'BARYCENTER', but its value is $(repr(time["TREFPOS"])). It is read as it is.")
+    haskey(time, "TREFPOS") && verifyposition(named["TREFPOS"], time["TREFPOS"], problem)
+    haskey(time, "TREFDIR") && verifydirection(named["TREFDIR"], time["TREFDIR"], problem)
+    haskey(time, "TIMESYS") && uppercase(time["TIMESYS"]) == "TIME" && problem("TIMESYS must be a time scale, e.g., 'UTC', and not 'TIME' (Sect. 9.2.1). It is read as it is.")
+    present(names) = any(card -> card.key in names && !ismissing(card.value), cards)
+    present(WCSGEOCENTRIC) && present(WCSGEODETIC) && problem("The header has both OBSGEO-X, -Y, -Z and OBSGEO-B, -L, -H, but only one set of coordinates is allowed (Sect. 9.2.3). " *
+        "It is read as it is.")
     haskey(time, "TIMEUNIT") && !(time["TIMEUNIT"] in WCSTIMEUNITS) && problem("TIMEUNIT must be one of $(join(WCSTIMEUNITS, ", ", ", or ")) (Table 34 of the standard), " *
         "but its value is $(repr(time["TIMEUNIT"])). It is read as it is.")
     haskey(time, "TIMEPIXR") && !(0 <= time["TIMEPIXR"] <= 1) && problem("TIMEPIXR must be from 0.0 to 1.0 (Sect. 9.4.2), but its value is $(time["TIMEPIXR"]). It is read as it is.")
@@ -95,6 +108,42 @@ function readtime(cards, @nospecialize(problem); form::WCSForm = ImageForm())
     end
     time
 end
+
+#  The reference position has three significant characters, and is case-sensitive (Sect. 9.2.3)
+function verifyposition(name::AbstractString, value::AbstractString, @nospecialize(problem))
+    first(value, 3) in WCSTIMEPOSITIONS || problem("$name must be one of the reference positions of Table 31 of the standard, e.g., 'TOPOCENTER' or 'BARYCENTER', " *
+        "but its value is $(repr(value)). It is read as it is.")
+    nothing
+end
+
+function verifydirection(name::AbstractString, value::AbstractString, @nospecialize(problem))
+    occursin(WCSTIMEDIRECTION, value) || problem("$name must be the names of the longitude and the latitude, separated by a comma (Sect. 9.2.4), but its value is " *
+        "$(repr(value)). It is read as it is.")
+    nothing
+end
+
+#  The keywords of the columns that override TREFPOS and TREFDIR
+const WCSTIMECOLUMNS = [r"^TRPOS\d{1,3}$" => verifyposition, r"^TRDIR\d{1,3}$" => verifydirection]
+
+#  Warn about the time keywords of a header that are not those of a WCS
+function verifytime(cards; table::Bool = false)
+    any(card -> haskey(WCSTIMEKEYWORDS, card.key), cards) && readtime(cards, problem; table)
+    for card in cards
+        value = card.value
+        ismissing(value) && continue
+        card.key in WCSTIMENUMBERS && !(value isa Real && !(value isa Bool)) &&
+            problem("$(card.key) must be a floating-point number, but its value is $(repr(value)). It is read as it is.")
+        table || continue
+        for (pattern, verifier) in WCSTIMECOLUMNS
+            occursin(pattern, card.key) || continue
+            value isa AbstractString ? verifier(card.key, String(strip(value)), problem) :
+                problem("$(card.key) must be a character string, but its value is $(repr(value)). It is read as it is.")
+        end
+    end
+    nothing
+end
+
+verifytime(::Type{<:AbstractHDU}, cards) = verifytime(cards)
 
 #  The time keywords of a WCS from a dictionary, or a vector of pairs, of the keyword and the value
 function maketime(given)
