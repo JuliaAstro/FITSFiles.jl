@@ -192,11 +192,11 @@ elapsed time since the reference time, in `CUNIT` or, if the header has none, `T
 
 The global keywords of the time, which have no version code, are in the `time` of the WCS, only if the header has them: `TIMESYS` (the time scale of the keywords, `UTC` if it is
 absent), `MJDREF`, `JDREF`, `DATEREF`, and the parts `MJDREFI`, `MJDREFF`, `JDREFI`, and `JDREFF` of the reference time, `TREFPOS` (the position where the times are valid,
-`TOPOCENTER` if it is absent, of which only the first three characters count), `TREFDIR`, `PLEPHEM`, `TIMEUNIT`, `TIMSYER` and `TIMRDER` (the errors), `DATE-BEG`, `DATE-END`,
+`TOPOCENTER` if it is absent, of which only the first three characters count, and which are case-sensitive), `TREFDIR`, `PLEPHEM`, `TIMEUNIT`, `TIMSYER` and `TIMRDER` (the errors), `DATE-BEG`, `DATE-END`,
 `MJD-BEG`, `MJD-END`, `TSTART`, `TSTOP`, `XPOSURE`, `TELAPSE`, `JEPOCH`, `BEPOCH`, the geodetic position of the observatory `OBSGEO-B`, `OBSGEO-L`, `OBSGEO-H`, and `OBSORBIT`. A value that
 is not of its type is a warning and is not used, and so is a reference position that is not one of Table 31, a unit that is not one of Table 34, and the `TIMEOFFS`, `TIMEDEL`, and
 `TIMEPIXR` keywords, which are for tables, in an image. The keywords that are already fields of the WCS, `DATE-OBS`, `MJD-OBS`, `DATE-AVG`, `MJD-AVG`, and `OBSGEO-X`, `-Y`, and `-Z`,
-stay where they are. The reference time is the single value if there is one, else the parts, and `MJDREF` has precedence over `JDREF`, which has it over `DATEREF`;
+stay where they are. These keywords are verified in every header, with or without a WCS. The reference time is the single value if there is one, else the parts, and `MJDREF` has precedence over `JDREF`, which has it over `DATEREF`;
 [`timereference`](@ref) gives it in MJD, as the integer part and the fractional part, so that the precision is not lost.
 
 ```julia

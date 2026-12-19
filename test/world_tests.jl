@@ -696,6 +696,9 @@
         #  (the time axis is linear: the elapsed time since the reference time, which is the reference value at the reference pixel)
         @test w([1.0, 1.0, 1.0])[3] == 2375.341 && w([1.0, 1.0, 12.0])[3] ≈ 2375.341 + 11 * 13.3629 && WCS(header, 'A')([1.0, 1.0, 3.0])[3] ≈ 2440.525 + 2 * 13.3629
 
+        #  the MJD of a date is that of the proleptic Gregorian calendar (Sect. 9.1.1)
+        @test FITSFiles.datetomjd.(["-99999-01-01", "-05001-03-01", "-04713-11-24T12:00:00", "+12000-12-31"]) == [-37202825, -2505459, -2400000.5, 3704334]
+
         #  the time keywords have the precedence of Sect. 9.2.2: MJDREF, JDREF, DATEREF, the single value, and the integer and fractional parts, and 0.0
         reference(pairs...) = timereference(WCS(; ctype = ["TIME"], time = pairs))
         @test reference() == (0, 0.0) && reference("MJDREF" => 54746.25) == (54746, 0.25) && reference("MJDREFI" => 54746, "MJDREFF" => 0.25) == (54746, 0.25)
@@ -737,6 +740,59 @@
         @test_throws ArgumentError("The time keyword MJDREFI of a WCS is an integer, but it is 5.5.") WCS(; ctype = ["TIME"], time = ["MJDREFI" => 5.5])
         @test_throws ArgumentError("The time keyword TSTART of a WCS is a floating-point number, but it is \"soon\".") WCS(; ctype = ["TIME"], time = ["TSTART" => "soon"])
         @test_throws ArgumentError("The keys of the phase keywords of a WCS are (:zero, i) for CZPHSia and (:period, i) for CPERIia, but a key is (:start, 1).") WCS(; ctype = ["PHASE"], phase = [(:start, 1) => 1.0])
+    end
+
+    @testset "time keywords of every header" begin
+        primary(pairs...) = HDU(Primary, missing, cards(pairs...))
+        image(pairs...) = HDU(Image, ones(Int16, 3), cards(pairs...))
+        table(pairs...) = HDU(Table, (a = Float32[1],), cards(pairs...))
+        #  (a binary table that is made from data is verified when it is written, and read)
+        function binary(pairs...)
+            buffer = IOBuffer()
+            hdu = HDU(Bintable, (a = Float32[1],), cards(pairs...))
+            @testthrows ArgumentError r"Use check = false" write(IOBuffer(), [HDU(Primary), hdu])
+            Base.CoreLogging.with_logger(() -> write(buffer, [HDU(Primary), hdu]; check = false), Base.CoreLogging.NullLogger())
+            seekstart(buffer)
+            fits(buffer)
+        end
+
+        #  (Sect. 9) each problem is one warning, with or without a WCS
+        for (pattern, pairs) in (r"TIMESYS must be a character string" => ["TIMESYS" => 5],
+                r"TIMESYS must be a time scale, e\.g\., 'UTC', and not 'TIME' \(Sect\. 9\.2\.1\)" => ["TIMESYS" => "time"],
+                r"MJDREF must be a floating-point number" => ["MJDREF" => "soon"],
+                r"TSTART must be a floating-point number" => ["TSTART" => "soon"],
+                r"MJD-OBS must be a floating-point number" => ["MJD-OBS" => "soon"],
+                r"TREFPOS must be one of the reference positions" => ["TREFPOS" => "barycenter"],
+                r"TREFDIR must be the names of the longitude and the latitude, separated by a comma \(Sect\. 9\.2\.4\)" => ["TREFDIR" => "RA_OBJ"],
+                r"TIMEUNIT must be one of" => ["TIMEUNIT" => "weeks"],
+                r"only one set of coordinates is allowed \(Sect\. 9\.2\.3\)" => ["OBSGEO-X" => 1.0, "OBSGEO-B" => 1.0]),
+                make in (primary, image, table)
+            @test_logs (:warn, pattern) make(pairs...)
+        end
+        for (pattern, pairs) in (r"TREFPOS must be" => ["TREFPOS" => "MOON"], r"TIMEUNIT must be" => ["TIMEUNIT" => "weeks"])
+            @test_logs (:warn, pattern) binary(pairs...)
+        end
+        for make in (primary, image, table)
+            @test_logs make("TIMESYS" => "TT", "MJDREF" => 55197.0, "TREFPOS" => "BARYCENTER", "TREFDIR" => "RA_OBJ, DEC_OBJ", "OBSGEO-X" => 1.0, "TSTART" => missing)
+        end
+
+        #  TIMEOFFS, TIMEDEL, and TIMEPIXR are for tables, and TRPOSn and TRDIRn are those of the columns (Sects. 9.2 and 9.4)
+        @test_logs table("TIMEOFFS" => 1.0, "TIMEDEL" => 0.1, "TIMEPIXR" => 0.0, "TRPOS1" => "GEOCENTER", "TRDIR1" => "RA,DEC")
+        @test_logs (:warn, r"TIMEDEL must be used in a table") primary("TIMEDEL" => 0.1)
+        @test_logs (:warn, r"TRPOS1 must be one of the reference positions") table("TRPOS1" => "MOON")
+        @test_logs (:warn, r"TRDIR1 must be the names") table("TRDIR1" => "RA")
+        @test_logs (:warn, r"TRPOS1 must be a character string") table("TRPOS1" => 5)
+        @test_logs (:warn, r"TRPOS1 must be one of the reference positions") binary("TRPOS1" => "MOON")
+
+        #  they are warnings when a file is read, and errors when it is written, unless check = false
+        for hdus in (() -> [primary("TREFPOS" => "MOON")], () -> [HDU(Primary), table("TREFPOS" => "MOON")])
+            made = @test_logs (:warn, r"TREFPOS") hdus()
+            @testthrows ArgumentError r"TREFPOS .* Use check = false" write(IOBuffer(), made)
+            buffer = IOBuffer()
+            write(buffer, made; check = false)
+            seekstart(buffer)
+            @test_logs (:warn, r"TREFPOS") fits(buffer)
+        end
     end
 
     @testset "TNX and ZPX" begin
