@@ -9,13 +9,13 @@ Verify the values of the mandatory and reserved keywords of a header, `mankeys` 
 the data format is created from them. Return the cards. A verify! method of an HDU type corrects the cards and the
 mandatory keywords, `mankeys`, when it is possible, and otherwise raises an error that names
 the keyword and its value. The generic method raises an error if the value of a keyword that
-must be an integer is not (see [`verifyinteger`](@ref)), and warns if the XTENSION value is
-not padded.
+must be an integer is not (see [`verifyinteger`](@ref)), warns about the time keywords (Sect. 9), and warns if
+the XTENSION value is not padded.
 
 The verify! methods that also have a data format argument are for the HDU types that create
 the format from data and then correct the header to match the data.
 """
-function verify!(::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+function verify!(type::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
 	#  The integer keywords that are common to all HDUs: BITPIX, NAXIS, NAXISn, PCOUNT, and GCOUNT (Sects. 4.4.1.1,
 	#  4.4.1.2, and 6.1.1) are mandatory, and EXTVER and EXTLEVEL (Sect. 4.4.2.6), WCSAXES, with an optional alternate
 	#  version letter (Sect. 8.2), and MJDREFI and JDREFI (Sect. 9.2.2) are reserved. The integer keywords of one
@@ -32,6 +32,7 @@ function verify!(::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, res
 		"but its value is $level. It is read as it is."
 	verifystring(reskeys, r"^(ORIGIN|TELESCOP|INSTRUME|OBSERVER|OBJECT|AUTHOR|REFERENC|EXTNAME|CHECKSUM|DATASUM)$")
 	verifydate(reskeys, r"^DATE")
+	verifytime(type, cards)
 	verifyindexes(cards)
 	verifyxtension!(cards)
 end
@@ -157,7 +158,7 @@ end
 
 #  Is `text` a date of the form YYYY-MM-DD, YYYY-MM-DDThh:mm:ss[.sss...], or, before 2000, DD/MM/YY (Sect. 4.4.2.1)?
 function isdatestring(text::AbstractString)
-	m = match(r"^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?)?$", text)
+	m = match(r"^(\d{4}|[+-]\d{5})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?)?$", text)
 	if !isnothing(m)
 		year, month, day = parse.(Int, m.captures[1:3])
 		time = isnothing(m[4]) ? (0, 0, 0) : parse.(Int, m.captures[4:6])

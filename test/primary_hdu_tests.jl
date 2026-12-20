@@ -492,12 +492,14 @@
         ####    DATE, DATE-OBS, and the other DATExxxx are dates (Sects. 4.4.2.1 and 4.4.2.2)
 
         for text in ("2020-01-31", "2020-02-29", "2020-01-31T12:30:00", "2020-01-31T12:30:00.123", "2020-12-31T23:59:60",
-            "31/01/99", " 2020-01-31 ")
+            "31/01/99", " 2020-01-31 ",
+            "+12000-01-31", "-04713-11-24T12:00:00")
             @test FITSFiles.isdatestring(strip(text))
             silent(["DATE    = '$text'", "DATE-OBS= '$text'", "DATE-END= '$text'"])
         end
         for text in ("2021-02-29", "2020-13-01", "2020-00-10", "2020-01-32", "2020-1-1", "20200131", "2020-01-31T24:00:00",
-            "2020-01-31T12:60:00", "2020-01-31 12:30:00", "31/02/99", "31/01/1999", "yesterday", "")
+            "2020-01-31T12:60:00", "2020-01-31 12:30:00", "31/02/99", "31/01/1999", "yesterday", "",
+            "12000-01-31", "+2020-01-31", "-4713-11-24")
             @test !FITSFiles.isdatestring(text)
             for key in ("DATE", "DATE-OBS", "DATE-END")
                 warned(["$(rpad(key, 8))= '$text'"], Regex("$key must be a date of the form YYYY-MM-DD"))
