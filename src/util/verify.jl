@@ -21,7 +21,9 @@ function verify!(type::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict,
 	#  version letter (Sect. 8.2), and MJDREFI and JDREFI (Sect. 9.2.2) are reserved. The integer keywords of one
 	#  type of HDU, e.g., TFIELDS or BLANK, are verified by the verify! method of that type.
 	verifyinteger(mankeys, r"^(BITPIX|NAXIS\d*|PCOUNT|GCOUNT)$")
-	verifyinteger(reskeys, r"^(EXTVER|EXTLEVEL|WCSAXES[A-Z]?|MJDREFI|JDREFI)$")
+	verifyinteger(reskeys, r"^(EXTVER|EXTLEVEL|WCSAXES[A-Z]?)$")
+	#  Sect. 9.2.2 requires an integer, so a whole floating-point value is a warning
+	verifyinteger(reskeys, r"^(MJDREFI|JDREFI)$"; whole = true)
 	#  The descriptive keywords of Sects. 4.4.2.1 to 4.4.2.3 are character strings, and the dates are dates.
 	#  The level of an extension is 1 for the highest level, and the levels of the extensions below it have higher values
 	#  (Sect. 4.4.2.6)
@@ -78,12 +80,17 @@ Raise an `ArgumentError` that names the keyword and its value if the value of a 
 `keys` is the dictionary of the mandatory keywords, `mankeys`, or of the reserved keywords, `reskeys`, of a
 header (see `MANDATORYKEYS` and `RESERVEDKEYS`), and a verify! method calls `verifyinteger` once for each. A
 floating-point value, even of a whole number, is not an integer, and the size of the data cannot be determined
-from it, so the HDU cannot be read. The values of other keywords are not checked.
+from it, so the HDU cannot be read. The values of other keywords are not checked. With `whole = true`, a whole
+floating-point value is a warning, and is read as it is.
 """
-function verifyinteger(keys::AbstractDict, pattern::Regex)
+function verifyinteger(keys::AbstractDict, pattern::Regex; whole::Bool = false)
 	for (key, value) in keys
 		occursin(pattern, key) || continue
 		value isa Integer && !(value isa Bool) && continue
+		if whole && value isa AbstractFloat && isinteger(value)
+			@problem "$key must be an integer, but its value is $(repr(value)). It is read as it is."
+			continue
+		end
 		throw(ArgumentError("$key must be an integer, but its value is $(repr(value))."))
 	end
 	nothing

@@ -32,6 +32,8 @@
     for (type, keys) in integerkeys, key in [common; keys]
         for value in (2.5, 3.0, "two", true, missing)
             cards = Card{<:Any}[Card("SIMPLE", true), Card(key, value)]
+            #  (a whole floating-point value of MJDREFI or JDREFI is a warning, which is tested below)
+            key in ("MJDREFI", "JDREFI") && value === 3.0 && continue
             @test_throws ArgumentError("$key must be an integer, but its value is $(repr(value)).") verified(
                 type, cards)
         end
@@ -114,6 +116,12 @@
     invalidstructure(Table, "PCOUNT must be the integer 0, but its value is 1.", "PCOUNT" => 1)
     invalidstructure(Bintable, "PCOUNT must be non-negative, but its value is -1.", "PCOUNT" => -1)
     @test verified(Bintable, structureheader(Bintable, "PCOUNT" => 0)) isa Any
+    #  a whole floating-point value of MJDREFI or JDREFI is a warning (Sect. 9.2.2), and is read as it is
+    for key in ("MJDREFI", "JDREFI")
+        cards = structureheader(Bintable, key => 3.0)
+        @test (@test_logs (:warn, "$key must be an integer, but its value is 3.0. It is read as it is.") verified(Bintable,
+            cards)) === cards
+    end
 
     #  the HDU types are independent: a keyword of one type is not verified by another type (a ZImage is a binary table, so it is verified as one), and the other
     #  keywords are not checked
@@ -136,6 +144,8 @@
     @test FITSFiles.verifyinteger(dict(), r"^BITPIX$") === nothing
     @test_throws ArgumentError("NAXIS2 must be an integer, but its value is 2.5.") FITSFiles.verifyinteger(
         dict("BITPIX" => 8, "NAXIS2" => 2.5), r"^(BITPIX|NAXIS\d*)$")
+    @test_throws ArgumentError("MJDREFI must be an integer, but its value is 2.5.") FITSFiles.verifyinteger(
+        dict("MJDREFI" => 2.5), r"^MJDREFI$"; whole = true)
 
     #  the keywords that are verified are in the dictionary of the mandatory or of the reserved keywords that
     #  the verify! method of the type verifies
