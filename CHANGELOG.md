@@ -8,6 +8,8 @@
 
 ### Changed
 
+- Compressed images and tables are read several times faster where the Rice algorithm, floating-point values that are quantized, or compressed tables are used, and they allocate much less.
+- Rice bytes that end before the last pixel of their tile, and a gzip stream of a tile that other bytes follow, are errors. Pixels that were not in the bytes were read before.
 - The level of `Gzip` is 1 by default, as in CFITSIO, and not 6, so compressed images and tables that use gzip are written faster. Their files differ a little in size from those written before.
 - The tiles of a compressed table have up to 10 MB of rows by default, as in CFITSIO, and not 100 MB.
 - The time keywords (Sect. 9 of the FITS Standard) are verified in every header, and not only with the WCS of an image. Also verified are the case of `TREFPOS` and `TRPOSn`, `TIMESYS = 'TIME'`, the form of `TREFDIR` and `TRDIRn`, and a header that has both `OBSGEO-X`, `-Y`, `-Z` and `OBSGEO-B`, `-L`, `-H`. A problem is a warning when read, and writing it is an error unless `check = false`.
