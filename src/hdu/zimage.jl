@@ -746,23 +746,25 @@ function writetile!(columns::NamedTuple, writer::TileWriter{V}, encoder::TileEnc
     end
 end
 
+#  Compress the tiles of the rows `rows` of the table, whose places in the image are `indices`, with the arrays of one task
+function writerows!(columns::NamedTuple, writer::TileWriter{V, I, N}, indices::CartesianIndices{N}, rows) where {V, I, N}
+    image, extent = writer.image, writer.tile
+    encoder = TileEncoder(writer)
+    try
+        for row in rows
+            index = indices[row]
+            ranges = ntuple(d -> (index[d] - 1) * extent[d] + 1:min(index[d] * extent[d], size(image, d)), Val(N))
+            writetile!(columns, writer, encoder, view(image, ranges...), row)
+        end
+    finally
+        close(encoder)
+    end
+end
+
 #  The tiles are compressed on the threads, each task with its own arrays, and each has its own row of the columns
 function writetiles!(columns::NamedTuple, writer::TileWriter{V, I, N}) where {V, I, N}
-    image, extent = writer.image, writer.tile
-    indices = CartesianIndices(ntuple(d -> cld(size(image, d), extent[d]), Val(N)))
-    Threads.@threads for rows in taskranges(length(indices))
-        encoder = TileEncoder(writer)
-        try
-            for row in rows
-                index = indices[row]
-                ranges = ntuple(d -> (index[d] - 1) * extent[d] + 1:min(index[d] * extent[d], size(image, d)), Val(N))
-                writetile!(columns, writer, encoder, view(image, ranges...), row)
-            end
-        finally
-            close(encoder)
-        end
-    end
-    columns
+    indices = CartesianIndices(ntuple(d -> cld(size(writer.image, d), writer.tile[d]), Val(N)))
+    Threads.@threads for rows in taskranges(length(indices)) writerows!(columns, writer, indices, rows) end
 end
 
 #  The table of the tiles of an image, whose rows are the tiles in the order of the axes of the image, the first fastest, as the table of the compressed HDU has them, and the keyword ZBLANK
