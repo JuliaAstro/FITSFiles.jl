@@ -5,10 +5,9 @@ This page compares the speed of FITSFiles with those of [cfitsio](https://heasar
 
 - **Uncompressed reads:** For images FITSFiles is as fast as cfitsio (up to 1.3 times slower), and 1.8 to 3.7 times faster than astropy. For tables of numbers it is 4.7 to 7.2 times faster than
   cfitsio, and 1.2 times faster than astropy. For random groups it is 1.4 times faster than astropy (cfitsio is not compared).
-- **Compressed reads:** With 1 thread FITSFiles is 1.4 to 7.3 times slower than cfitsio, and 1.1 to 4.3 times slower than astropy. With 14 threads it is 1.2 to 2.9 times faster than both, except for a
-  quantized `Float32` image (2 times slower than cfitsio, and 1.2 times slower than astropy).
-- **Writes:** For uncompressed images and tables of numbers FITSFiles is 2.6 to 8.4 times faster than cfitsio, and 1.8 to 3.5 times faster than astropy. For compressed images with 14 threads it is 2.4 to
-  8.4 times faster than both. With 1 thread it is 1.2 to 2.2 times slower than cfitsio, and between 1.4 times slower and 1.2 times faster than astropy. A table with a column of strings is written 5.5 times
+- **Compressed reads:** With 1 thread FITSFiles is as fast as cfitsio to 1.6 times faster, and 1.3 to 2.5 times faster than astropy. With 14 threads it is 7.5 to 15 times faster than both.
+- **Writes:** For uncompressed images and tables of numbers FITSFiles is 2.6 to 8.4 times faster than cfitsio, and 1.8 to 3.5 times faster than astropy. For compressed images with 14 threads it is 3.9 to
+  11 times faster than both. With 1 thread it is as fast as cfitsio to 1.5 times faster, and 1.6 to 2.2 times faster than astropy. A table with a column of strings is written 5.5 times
   slower than with cfitsio, and 1.5 times faster than with astropy. Random groups of values of the type of the file are written 2.2 times faster than with astropy.
 - **Headers:** To read a header of 1000 keywords FITSFiles is 23 to 52 times slower than cfitsio. It is 2.3 times faster than astropy to read all of the keywords, and 2.7 times slower to read one.
 
@@ -143,11 +142,11 @@ and cfitsio, and are given to astropy, whose defaults are others. The compressed
 
 | Operation                | FITSFiles, 1 thread | FITSFiles, 14 threads | cfitsio | astropy |
 |:-------------------------|--------------------:|----------------------:|--------:|--------:|
-| read `RICE_1` `Int16`    |                  61 |                    14 |      16 |      25 |
-| read `RICE_1` `Float32`  |                 138 |                    39 |      19 |      32 |
-| read `GZIP_1` `Int16`    |                  43 |                    13 |      30 |      38 |
-| write `RICE_1` `Int16`   |                  37 |                     7 |      17 |      26 |
-| write `RICE_1` `Float32` |                 130 |                    22 |     104 |     139 |
-| write `GZIP_1` `Int16`   |                 145 |                    20 |     107 |     169 |
+| read `RICE_1` `Int16`    |                10.7 |                   1.7 |    16.6 |    25.3 |
+| read `RICE_1` `Float32`  |                13.1 |                   2.1 |    18.7 |    32.9 |
+| read `GZIP_1` `Int16`    |                31.2 |                   4.0 |    30.1 |    39.2 |
+| write `RICE_1` `Int16`   |                11.8 |                   4.2 |    16.2 |    26.3 |
+| write `RICE_1` `Float32` |                69.2 |                  14.1 |   106.0 |   141.9 |
+| write `GZIP_1` `Int16`   |               108.3 |                  16.1 |   107.8 |   171.3 |
 
 Julia uses one thread unless it is started with more, with the option `-t` (e.g., `julia -t auto`) or the environment variable `JULIA_NUM_THREADS`.
