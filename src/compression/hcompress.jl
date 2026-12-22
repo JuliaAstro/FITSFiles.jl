@@ -55,6 +55,59 @@ function hlog2(n::Integer)
     n > (1 << log2n) ? log2n + 1 : log2n
 end
 
+####    The arrays that are reused
+
+#  The arrays that the noise of a tile is estimated with: the differences of a row, the pixels of a row, and the medians of the rows
+struct NoiseSpace{T}
+    differences2::Vector{T}
+    differences3::Vector{T}
+    differences5::Vector{T}
+    row::Vector{T}
+    medians2::Vector{Float64}
+    medians3::Vector{Float64}
+    medians5::Vector{Float64}
+end
+NoiseSpace{T}() where T = NoiseSpace(T[], T[], T[], T[], Float64[], Float64[], Float64[])
+
+#  The arrays of a tile whose rows have `nx` pixels: the differences are zeros, and there are no medians
+function Base.resize!(space::NoiseSpace{T}, nx::Integer) where T
+    for differences in (space.differences2, space.differences3, space.differences5)
+        fill!(resize!(differences, nx), zero(T))
+    end
+    resize!(space.row, nx)
+    foreach(empty!, (space.medians2, space.medians3, space.medians5))
+    space
+end
+
+#  Put the medians of the `nvals` differences of a row, `nvals2` of which are of the 2nd order, in the medians of the rows. The 2nd order differences have values of the rows before, so their
+#  order is that of the C code (`quickselect!`), but the others are all of this row
+function Base.push!(space::NoiseSpace, nvals::Integer, nvals2::Integer)
+    if nvals == 1
+        nvals2 == 1 && push!(space.medians2, space.differences2[1])
+        push!(space.medians3, space.differences3[1])
+        push!(space.medians5, space.differences5[1])
+    else
+        nvals2 > 1 && push!(space.medians2, quickselect!(space.differences2, nvals))
+        push!(space.medians3, partialsort!(view(space.differences3, 1:nvals), (nvals + 1) ÷ 2))
+        push!(space.medians5, partialsort!(view(space.differences5, 1:nvals), (nvals + 1) ÷ 2))
+    end
+    space
+end
+
+#  The arrays that a tile is encoded or decoded with: the coefficients of its transform, those that a shuffle puts aside, the 4-bit values of the blocks of a quadtree, the bytes of its codes,
+#  the bits that are written, and the arrays of its noise
+struct HCompressSpace
+    coefficients::Vector{Int64}
+    shuffled::Vector{Int64}
+    blocks::Vector{UInt8}
+    codes::Vector{UInt8}
+    bits::BitFill
+    noise::NoiseSpace{Int64}
+end
+HCompressSpace() = HCompressSpace(Int64[], Int64[], UInt8[], UInt8[], BitFill(0), NoiseSpace{Int64}())
+Workspace(::HCompress) = Workspace(HCompressSpace())
+Base.close(::Workspace{HCompressSpace}) = nothing
+
 ####    The bits that are written and read
 
 #  (the bits are written with `putbits!` of `BitFill` of compression.jl)
@@ -76,7 +129,7 @@ end
 
 function takebytes!(r::BitReader, n::Integer)
     r.next + n - 1 <= length(r.bytes) || throw(HCompressError("The H-compress bytes end before the image is complete."))
-    bytes = r.bytes[r.next:r.next + n - 1]
+    bytes = view(r.bytes, r.next:r.next + n - 1)
     r.next += n
     bytes
 end
@@ -135,11 +188,26 @@ function shuffle!(a::AbstractVector{Int64}, first::Integer, n::Integer, stride::
     nothing
 end
 
+#  `shuffle!` of the first `nytop` pixels of each of the first `nxtop` rows (the stride of a row is `ny`) across the rows, a row at a time: the rows of the even indices are first, and then those
+#  of the odd indices, which are put aside in `tmp`
+function separate!(a::Vector{Int64}, nxtop::Integer, nytop::Integer, ny::Integer, tmp::Vector{Int64})
+    odd = nxtop ÷ 2
+    for k in 1:odd
+        copyto!(tmp, (k - 1) * nytop + 1, a, (2k - 1) * ny + 1, nytop)
+    end
+    for p in 1:(nxtop - 1) ÷ 2
+        copyto!(a, p * ny + 1, a, 2p * ny + 1, nytop)
+    end
+    for k in 1:odd
+        copyto!(a, ((nxtop + 1) ÷ 2 + k - 1) * ny + 1, tmp, (k - 1) * nytop + 1, nytop)
+    end
+end
+
 #  The H-transform of the image of `nx` rows of `ny` pixels (the pixel of the row `i` and column `j` is a[i * ny + j + 1])
-function htrans!(a::Vector{Int64}, nx::Integer, ny::Integer)
+function htrans!(a::Vector{Int64}, nx::Integer, ny::Integer, tmp::Vector{Int64} = Int64[])
     nmax = max(nx, ny)
     log2n = hlog2(nmax)
-    tmp = Vector{Int64}(undef, (nmax + 1) ÷ 2)
+    resize!(tmp, max((nmax + 1) ÷ 2, (nx ÷ 2) * ny))
     shift = 0
     mask = -2
     mask2 = mask << 1
@@ -203,9 +271,7 @@ function htrans!(a::Vector{Int64}, nx::Integer, ny::Integer)
         for i in 0:nxtop - 1
             shuffle!(a, i * ny, nytop, 1, tmp)
         end
-        for j in 0:nytop - 1
-            shuffle!(a, j, nxtop, ny, tmp)
-        end
+        separate!(a, nxtop, nytop, ny, tmp)
         #  the image is reduced by 2 (and rounded up), and the divisors are 2 times larger
         nxtop = (nxtop + 1) >> 1
         nytop = (nytop + 1) >> 1
@@ -389,6 +455,22 @@ function qtreeencode!(w, a::Vector{Int64}, first::Integer, n::Integer, nqx::Inte
     nothing
 end
 
+#  Put the signs of the values that are not 0, a bit of 1 for a negative one, 32 at a time
+function putsigns!(w, a::Vector{Int64})
+    signs, count = UInt64(0), 0
+    for value in a
+        nonzero = value != 0
+        signs = (signs << nonzero) | UInt64(value < 0)
+        count += nonzero
+        if count == 32
+            putbits!(w, signs, 32)
+            count = 0
+        end
+    end
+    count > 0 && putbits!(w, signs, count)
+    w
+end
+
 #  The bits of the transformed and digitized image `a` of `nx` columns and `ny` rows (`first`, which is the sum of all the pixels, is not compressed, and is 0 in `a`, and the signs are those of the values), which
 #  are put in the writer: the header, the bit planes of the 3 quadrants, and the signs. `a` is not changed. The buffers of the quadtrees are made once.
 function hwrite!(w, a::Vector{Int64}, first::Integer, nx::Integer, ny::Integer, scale::Integer, nbitplanes, scratch::Vector{UInt8}, code::CodeBuffer)
@@ -412,11 +494,7 @@ function hwrite!(w, a::Vector{Int64}, first::Integer, nx::Integer, ny::Integer, 
     #  zero is the symbol of the end of the bit planes, and the signs of the non-zero values are after them, from the next byte
     putbits!(w, 0x0, 4)
     finishbits!(w)
-    for k in 1:length(a)
-        a[k] > 0 && putbits!(w, 0, 1)
-        a[k] < 0 && putbits!(w, 1, 1)
-    end
-    w
+    putsigns!(w, a)
 end
 
 ####    The scale of a tile: the noise of its pixels
@@ -472,16 +550,15 @@ The RMS noise of the background of the pixels `values` of an image whose rows ha
 that are `nullvalue` are not counted (`nothing` has none), and an image of rows of fewer than 9 pixels is one row. The noise is 0 if there are too few pixels.
 The medians are those of the C code, which takes that of the 2nd order differences from as many differences as those of the other orders, so that its few unset values count.
 """
-function hnoise(values::AbstractVector{<:Integer}, nx::Integer, nullvalue::Union{Integer, Nothing})
+function hnoise(values::AbstractVector{<:Integer}, nx::Integer, nullvalue::Union{Integer, Nothing}, space::NoiseSpace{Int64} = NoiseSpace{Int64}())
     npix = length(values)
     ny = npix ÷ nx
     if nx < 9
         nx, ny = npix, 1
     end
     nx < 9 && return 0.0
-    differences2, differences3, differences5 = zeros(Int64, nx), zeros(Int64, nx), zeros(Int64, nx)
-    diffs2, diffs3, diffs5 = Float64[], Float64[], Float64[]
-    row = Vector{Int64}(undef, nx)
+    resize!(space, nx)
+    differences2, differences3, differences5, row = space.differences2, space.differences3, space.differences5, space.row
     for j in 1:ny
         m = 0
         for i in 1:nx
@@ -503,17 +580,9 @@ function hnoise(values::AbstractVector{<:Integer}, nx::Integer, nullvalue::Union
             end
         end
         nvals == 0 && continue
-        if nvals == 1
-            nvals2 == 1 && push!(diffs2, differences2[1])
-            push!(diffs3, differences3[1])
-            push!(diffs5, differences5[1])
-        else
-            nvals2 > 1 && push!(diffs2, quickselect!(differences2, nvals))
-            push!(diffs3, quickselect!(differences3, nvals))
-            push!(diffs5, quickselect!(differences5, nvals))
-        end
+        push!(space, nvals, nvals2)
     end
-    noise2, noise3, noise5 = 1.0483579 * rowsmedian!(diffs2), 0.6052697 * rowsmedian!(diffs3), 0.1772048 * rowsmedian!(diffs5)
+    noise2, noise3, noise5 = 1.0483579 * rowsmedian!(space.medians2), 0.6052697 * rowsmedian!(space.medians3), 0.1772048 * rowsmedian!(space.medians5)
     noise2 != 0 && noise2 < noise3 && (noise3 = noise2)
     noise5 != 0 && noise5 < noise3 && (noise3 = noise5)
     noise3
@@ -525,12 +594,19 @@ end
 The integer that the coefficients of the transform of the tile `values` (rows of `nx` pixels) are divided by, which is that of cfitsio: the divisor of `hcompress` if it has one, and otherwise its scale times the noise of the tile (`hnoise`)
 as a 32-bit floating-point number, rounded. It is 0 if the compression is lossless.
 """
-function hscale(hcompress::HCompress, values::AbstractVector{<:Integer}, nx::Integer, nullvalue::Union{Integer, Nothing})
+function hscale(hcompress::HCompress, values::AbstractVector{<:Integer}, nx::Integer, nullvalue::Union{Integer, Nothing}, space::NoiseSpace{Int64} = NoiseSpace{Int64}())
     hcompress.divisor > 0 && return Int(hcompress.divisor)
     hcompress.scale > 0 || return 0
-    scale = Float32(Float64(hcompress.scale) * hnoise(values, nx, nullvalue))
+    scale = Float32(Float64(hcompress.scale) * hnoise(values, nx, nullvalue, space))
     scale > 0 || return 0
     trunc(Int, min(Float64(scale) + 0.5, Float64(typemax(Int32))))
+end
+
+#  The largest absolute values of the 3 quadrants of the coefficients of `nx` rows of `ny` pixels: the top left, the top right and bottom left, and the bottom right
+function maxima(a::Vector{Int64}, nx::Integer, ny::Integer)
+    nx2, ny2 = (nx + 1) >> 1, (ny + 1) >> 1
+    largest(rows, columns) = mapreduce(i -> maximum(abs, view(a, (i * ny + 1) .+ columns); init = 0), max, rows; init = 0)
+    (largest(0:nx2 - 1, 0:ny2 - 1), max(largest(0:nx2 - 1, ny2:ny - 1), largest(nx2:nx - 1, 0:ny2 - 1)), largest(nx2:nx - 1, ny2:ny - 1))
 end
 
 """
@@ -540,7 +616,7 @@ The bytes of the `image` that the H-compress algorithm gives with the scale of `
 values that are coded by quadtrees, with the signs. The first axis of the matrix is the fast one. The values are of 32 bits or less, and are not more than the transform can hold. A failure is an `HCompressError`.
 
 The arrays that it makes are the bytes that it returns, the copy of the image that the transform changes (the transform is in place, and the image is not changed), and the buffers of the quadtrees,
-which are a small part of the image. The bits are put in one pass in an array of the largest size that they can have, from which the bytes are copied.
+which `FITSFiles.encode!` reuses with a `FITSFiles.Workspace`. The bits are put in one pass in an array of the largest size that they can have, from which the bytes are copied.
 """
 encode(hcompress::HCompress, image::AbstractMatrix{<:Integer}) = encode!(UInt8[], hcompress, image)
 
@@ -548,36 +624,33 @@ function encode!(buffer::Vector{UInt8}, hcompress::HCompress, image::AbstractMat
     ny, nx = size(image)
     (ny >= 1 && nx >= 1) || throw(HCompressError("The H-compress image has $ny rows and $nx columns, but it has at least one of each."))
     nel = nx * ny
-    a = Vector{Int64}(undef, nel)
+    state = isnothing(space) ? HCompressSpace() : space.state
+    a = resize!(state.coefficients, nel)
     for (k, value) in enumerate(image)
         typemin(Int32) <= value <= typemax(Int32) || throw(HCompressError("The H-compress image has a value that is not a 32-bit integer."))
         a[k] = Int64(value)
     end
-    scale = hscale(hcompress, a, ny, nothing)
-    htrans!(a, nx, ny)
+    scale = hscale(hcompress, a, ny, nothing, state.noise)
+    htrans!(a, nx, ny, state.shuffled)
     digitize!(a, scale)
     #  the number of bit planes of each of the 3 quadrants (the first value is written apart, and is not a coefficient)
     first = a[1]
     a[1] = 0
     nx2, ny2 = (nx + 1) >> 1, (ny + 1) >> 1
-    vmax = (0, 0, 0)
-    for k in 0:nel - 1
-        q = (k % ny >= ny2) + (k ÷ ny >= nx2) + 1
-        vmax = Base.setindex(vmax, max(vmax[q], abs(Int(a[k + 1]))), q)
-    end
+    vmax = maxima(a, nx, ny)
     nbitplanes = map(v -> v > 0 ? 8 * sizeof(Int) - leading_zeros(v) : 0, vmax)
     #  the buffers of the quadtrees are those of the largest quadrant, which is the first
     nq2 = ((nx2 + 1) >> 1) * ((ny2 + 1) >> 1)
     bmax = (nq2 + 1) ÷ 2
-    scratch = Vector{UInt8}(undef, max(2 * bmax, nq2, 1))
-    code = CodeBuffer(Vector{UInt8}(undef, max(bmax, 1)), 1, 0, UInt64(0), 0)
+    blocks = resize!(state.blocks, max(2 * bmax, nq2, 1))
+    code = CodeBuffer(resize!(state.codes, max(bmax, 1)), 1, 0, UInt64(0), 0)
     #  (the bits are put in an array of the most that they can be, and are copied to the bytes that are returned: the header, for each plane of a quadrant the code and the blocks as they are, or the code of
     #  the quadtree, which is not more than the blocks, with the end of the byte, and the signs)
     nbits = 8 * 25 + 4 + 8 + nel
     for (nbitplane, nqx, nqy) in ((nbitplanes[1], nx2, ny2), (nbitplanes[2], nx2, ny ÷ 2), (nbitplanes[2], nx ÷ 2, ny2), (nbitplanes[3], nx ÷ 2, ny ÷ 2))
         nbits += nbitplane * (4 * ((nqx + 1) >> 1) * ((nqy + 1) >> 1) + 20)
     end
-    w = hwrite!(BitFill(nbits), a, first, nx, ny, scale, nbitplanes, scratch, code)
+    w = hwrite!(resize!(state.bits, nbits), a, first, nx, ny, scale, nbitplanes, blocks, code)
     finishbits!(w)
     copyto!(resize!(buffer, w.pos), 1, w.bytes, 1, w.pos)
 end
@@ -628,6 +701,20 @@ function unshuffle!(a::AbstractVector{Int64}, first::Integer, n::Integer, stride
         a[first + stride * i + 1] = tmp[t]
     end
     nothing
+end
+
+#  The inverse of `separate!`
+function interleave!(a::Vector{Int64}, nxtop::Integer, nytop::Integer, ny::Integer, tmp::Vector{Int64})
+    nhalf = (nxtop + 1) >> 1
+    for k in 1:nxtop - nhalf
+        copyto!(tmp, (k - 1) * nytop + 1, a, (nhalf + k - 1) * ny + 1, nytop)
+    end
+    for i in nhalf - 1:-1:1
+        copyto!(a, 2i * ny + 1, a, i * ny + 1, nytop)
+    end
+    for k in 1:nxtop - nhalf
+        copyto!(a, (2k - 1) * ny + 1, tmp, (k - 1) * nytop + 1, nytop)
+    end
 end
 
 #  Expand the 4-bit values of a (`(nx + 1) ÷ 2` rows of `(ny + 1) ÷ 2` values) to the bits of the 2x2 blocks of them, as `nx` rows of `ny` bits, in place from the end
@@ -709,13 +796,13 @@ function qtreebitins!(b::Vector{Int64}, first::Integer, n::Integer, a::Vector{UI
 end
 
 #  The bit planes of a quadrant of `nqx` rows and `nqy` columns that begins at `first` (the stride of a row is `n`) are read from the highest
-function qtreedecode!(r::BitReader, a::Vector{Int64}, first::Integer, n::Integer, nqx::Integer, nqy::Integer, nbitplanes::Integer)
+function qtreedecode!(r::BitReader, a::Vector{Int64}, first::Integer, n::Integer, nqx::Integer, nqy::Integer, nbitplanes::Integer, scratch::Vector{UInt8})
     nbitplanes == 0 && return nothing
     nqmax = max(nqx, nqy)
     log2n = hlog2(nqmax)
     nqx2, nqy2 = (nqx + 1) >> 1, (nqy + 1) >> 1
     #  (a quadrant that has no column has the bit planes of the other quadrant, which are expanded as if it had one)
-    scratch = Vector{UInt8}(undef, (nqx2 + 1) * (nqy2 + 1))
+    resize!(scratch, (nqx2 + 1) * (nqy2 + 1))
     for bit in nbitplanes - 1:-1:0
         #  the plane is the quadtree (0xF), or the 4-bit values of its blocks as they are (0)
         b = getbits!(r, 4)
@@ -831,12 +918,12 @@ function hsmooth!(a::Vector{Int64}, nxtop::Integer, nytop::Integer, ny::Integer,
 end
 
 #  The inverse of the H-transform of the image of `nx` rows of `ny` pixels, with the smoothing if `smooth` is true
-function hinv!(a::Vector{Int64}, nx::Integer, ny::Integer, smooth::Bool, scale::Integer)
+function hinv!(a::Vector{Int64}, nx::Integer, ny::Integer, smooth::Bool, scale::Integer, tmp::Vector{Int64} = Int64[])
     nmax = max(nx, ny)
     log2n = hlog2(nmax)
     #  (the image of one pixel is the sum of the pixels, which has not been transformed)
     log2n == 0 && return a
-    tmp = Vector{Int64}(undef, (nmax + 1) ÷ 2)
+    resize!(tmp, max((nmax + 1) ÷ 2, (nx ÷ 2) * ny))
     shift = 1
     bit0 = 1 << (log2n - 1)
     bit1 = bit0 << 1
@@ -879,9 +966,7 @@ function hinv!(a::Vector{Int64}, nx::Integer, ny::Integer, smooth::Bool, scale::
         for i in 0:nxtop - 1
             unshuffle!(a, ny * i, nytop, 1, tmp)
         end
-        for j in 0:nytop - 1
-            unshuffle!(a, j, nxtop, ny, tmp)
-        end
+        interleave!(a, nxtop, nytop, ny, tmp)
         smooth && hsmooth!(a, nxtop, nytop, ny, scale)
         oddx, oddy = nxtop % 2, nytop % 2
         i = 0
@@ -955,27 +1040,25 @@ function hinv!(a::Vector{Int64}, nx::Integer, ny::Integer, smooth::Bool, scale::
     a
 end
 
-"""
-    decode(hcompress::HCompress, bytes::AbstractVector{UInt8}) -> Matrix{Int32}
-
-The image that the H-compress `bytes` are of, smoothed if `hcompress.smooth` is true (the scale of the decoding is in the bytes). The first axis of the matrix is the fast one. A failure is an `HCompressError`.
-"""
-function decode(hcompress::HCompress, bytes::AbstractVector{UInt8})
+#  The image of the bytes, in the coefficients of `space`, and its dimensions. The image has `npix` pixels, if that is a number
+function invert!(space::HCompressSpace, hcompress::HCompress, bytes::AbstractVector{UInt8}, npix::Union{Integer, Nothing} = nothing)
     r = BitReader(bytes)
     takebytes!(r, 2) == HCOMPRESSMAGIC || throw(HCompressError("The bytes are not H-compress bytes: they do not begin with the magic bytes 0xDD99."))
     nx, ny, scale = getint!(r, 4), getint!(r, 4), getint!(r, 4)
     (nx >= 1 && ny >= 1 && nx * ny < 2^31) || throw(HCompressError("The H-compress bytes have an image of $ny rows and $nx columns, which is not an image of 1 to 2^31 pixels."))
     scale >= 0 || throw(HCompressError("The H-compress bytes have the scale $scale, but it is not negative."))
-    sumall = getint!(r, 8)
-    nbitplanes = [Int(b) for b in takebytes!(r, 3)]
     nel = nx * ny
-    a = zeros(Int64, nel)
+    isnothing(npix) || nel == npix || throw(ArgumentError("The H-compress bytes are those of $nel pixels, not of $npix."))
+    sumall = getint!(r, 8)
+    planes = takebytes!(r, 3)
+    nbitplanes = (Int(planes[1]), Int(planes[2]), Int(planes[3]))
+    a = fill!(resize!(space.coefficients, nel), 0)
     nx2, ny2 = (nx + 1) >> 1, (ny + 1) >> 1
     startbits!(r)
-    qtreedecode!(r, a, 0, ny, nx2, ny2, nbitplanes[1])
-    qtreedecode!(r, a, ny2, ny, nx2, ny ÷ 2, nbitplanes[2])
-    qtreedecode!(r, a, ny * nx2, ny, nx ÷ 2, ny2, nbitplanes[2])
-    qtreedecode!(r, a, ny * nx2 + ny2, ny, nx ÷ 2, ny ÷ 2, nbitplanes[3])
+    qtreedecode!(r, a, 0, ny, nx2, ny2, nbitplanes[1], space.blocks)
+    qtreedecode!(r, a, ny2, ny, nx2, ny ÷ 2, nbitplanes[2], space.blocks)
+    qtreedecode!(r, a, ny * nx2, ny, nx ÷ 2, ny2, nbitplanes[2], space.blocks)
+    qtreedecode!(r, a, ny * nx2 + ny2, ny, nx ÷ 2, ny ÷ 2, nbitplanes[3], space.blocks)
     #  zero is the symbol of the end of the bit planes
     getbits!(r, 4) == 0 || throw(HCompressError("The H-compress bytes have bit planes that do not end with the symbol 0."))
     #  the signs of the non-zero values, which are in the bytes after the bit planes
@@ -989,7 +1072,17 @@ function decode(hcompress::HCompress, bytes::AbstractVector{UInt8})
             a[k] = (Int(a[k]) * scale) % Int64
         end
     end
-    hinv!(a, nx, ny, hcompress.smooth, scale)
+    hinv!(a, nx, ny, hcompress.smooth, scale, space.shuffled)
+    a, ny, nx
+end
+
+"""
+    decode(hcompress::HCompress, bytes::AbstractVector{UInt8}) -> Matrix{Int32}
+
+The image that the H-compress `bytes` are of, smoothed if `hcompress.smooth` is true (the scale of the decoding is in the bytes). The first axis of the matrix is the fast one. A failure is an `HCompressError`.
+"""
+function decode(hcompress::HCompress, bytes::AbstractVector{UInt8})
+    a, ny, nx = invert!(HCompressSpace(), hcompress, bytes)
     reshape(a .% Int32, ny, nx)
 end
 
@@ -997,7 +1090,7 @@ Base.eltype(::Type{HCompress}) = Int32
 
 #  The pixels of the image, in the order of the image, into `data`
 function decode!(data::AbstractVector, hcompress::HCompress, bytes::AbstractVector{UInt8}; space = nothing)
-    image = decode(hcompress, bytes)
-    length(image) == length(data) || throw(ArgumentError("The H-compress bytes are those of $(length(image)) pixels, not of $(length(data))."))
-    copyto!(data, image)
+    state = isnothing(space) ? HCompressSpace() : space.state
+    a, = invert!(state, hcompress, bytes, length(data))
+    map!(value -> value % Int32, data, a)
 end

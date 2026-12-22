@@ -49,7 +49,7 @@ FITSFiles.uncompress
 
 The encoders work in one pass, for speed: the bits of `Rice` and `HCompress` and the codes of `PLIO` are put in an array of the largest size that they can have, from which those that are filled are
 copied to the array that is returned. `NoCompression` fills its array directly, and `Gzip` compresses with zlib (`Zlib_jll`) from a buffer of 2 kilobytes. `HCompress` also makes the copy of the image
-that its transform changes, and the buffers of its quadtrees. The decoders allocate the array that they return (`Gzip` reads its size from the end of the stream, and inflates into it).
+that its transform changes, and the buffers of its quadtrees, which a `FITSFiles.Workspace` keeps. The decoders allocate the array that they return (`Gzip` reads its size from the end of the stream, and inflates into it).
 
 `FITSFiles.encode!` compresses into a buffer that it is given, and `FITSFiles.decode!` decompresses into an array that it is given. Both reuse a `FITSFiles.Workspace`, which is how the tiles of an image
 or a table are written and read, one workspace for each task.

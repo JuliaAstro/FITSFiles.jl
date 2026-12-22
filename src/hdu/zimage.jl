@@ -532,18 +532,6 @@ end
 const NULLVALUE = -2147483647
 const RESERVEDVALUES = 10
 
-#  The arrays that the noise of a tile is estimated with, which are reused from tile to tile: the differences of a row, the pixels of a row, and the medians of the rows
-struct NoiseSpace{T}
-    differences2::Vector{T}
-    differences3::Vector{T}
-    differences5::Vector{T}
-    row::Vector{T}
-    medians2::Vector{Float64}
-    medians3::Vector{Float64}
-    medians5::Vector{Float64}
-end
-NoiseSpace{T}() where T = NoiseSpace(T[], T[], T[], T[], Float64[], Float64[], Float64[])
-
 #  The arrays that a tile is quantized with: those of its noise, the random numbers of its dither, and its integers
 struct QuantizeSpace{T}
     noise::NoiseSpace{T}
@@ -564,12 +552,8 @@ function floatnoise(values::AbstractVector{T}, nx::Integer, space::NoiseSpace{T}
         nx, ny = npix, 1
     end
     nx < 9 && return (0.0, 0.0, 0.0)
-    differences2, differences3, differences5 = space.differences2, space.differences3, space.differences5
-    for differences in (differences2, differences3, differences5)
-        fill!(resize!(differences, nx), zero(T))
-    end
-    diffs2, diffs3, diffs5 = empty!(space.medians2), empty!(space.medians3), empty!(space.medians5)
-    row = resize!(space.row, nx)
+    resize!(space, nx)
+    differences2, differences3, differences5, row = space.differences2, space.differences3, space.differences5, space.row
     for j in 1:ny
         m = 0
         for i in 1:nx
@@ -591,18 +575,9 @@ function floatnoise(values::AbstractVector{T}, nx::Integer, space::NoiseSpace{T}
             end
         end
         nvals == 0 && continue
-        if nvals == 1
-            nvals2 == 1 && push!(diffs2, differences2[1])
-            push!(diffs3, differences3[1])
-            push!(diffs5, differences5[1])
-        else
-            #  (the 2nd order differences have values of the rows before, so their order is that of the C code, but the others are all of this row)
-            nvals2 > 1 && push!(diffs2, quickselect!(differences2, nvals))
-            push!(diffs3, partialsort!(view(differences3, 1:nvals), (nvals + 1) ÷ 2))
-            push!(diffs5, partialsort!(view(differences5, 1:nvals), (nvals + 1) ÷ 2))
-        end
+        push!(space, nvals, nvals2)
     end
-    1.0483579 * rowsmedian!(diffs2), 0.6052697 * rowsmedian!(diffs3), 0.1772048 * rowsmedian!(diffs5)
+    1.0483579 * rowsmedian!(space.medians2), 0.6052697 * rowsmedian!(space.medians3), 0.1772048 * rowsmedian!(space.medians5)
 end
 
 #  The scale of the quantization of a tile of values (`defined` if some are not NaN) for a level: the absolute value of a negative level, or the least noise of the tile over a positive level, as cfitsio has it
@@ -665,8 +640,9 @@ compresstile!(buffer::Vector, compression::CompressionType, values::AbstractVect
 function compresstile!(buffer::Vector, compression::HCompress, values::AbstractVector{<:Integer}, extents; undefined = nothing, space = nothing)
     #  (the matrix is of a view of the values, since reshaping the vector itself would stop it being resized on Julia 1.10)
     image = reshape(view(values, :), extents[1], :)
-    (isnothing(undefined) || compression.scale <= 0) && return encode!(buffer, compression, image)
-    encode!(buffer, HCompress(; divisor = hscale(compression, values, extents[1], undefined), smooth = compression.smooth), image)
+    (isnothing(undefined) || compression.scale <= 0) && return encode!(buffer, compression, image; space)
+    noise = isnothing(space) ? NoiseSpace{Int64}() : space.state.noise
+    encode!(buffer, HCompress(; divisor = hscale(compression, values, extents[1], undefined, noise), smooth = compression.smooth), image; space)
 end
 
 #  The undefined pixels of a tile that a lossy compression would change are put aside in a mask (Sect. 10.2.2), and are replaced by the mean of the other pixels, which costs few bits. The
