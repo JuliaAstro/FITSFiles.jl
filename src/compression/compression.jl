@@ -23,6 +23,14 @@ parameters, so the method has two arguments, and the method that is called is th
 function encode end
 
 """
+    encode!(buffer::Vector, compression::CompressionType, data; space = nothing) -> buffer
+
+Compress the `data` of a tile into `buffer`, which is resized to the compressed bytes, or the 16-bit integers of `PLIO`. The keyword `space` is a [`FITSFiles.Workspace`](@ref) of the compression,
+which is reused from tile to tile; without it, what the algorithm needs is made and released by each call. The number of values of the tile is that of `data`.
+"""
+function encode! end
+
+"""
     decode(compression::CompressionType, buffer)
 
 The data of a tile that the compressed `buffer` was compressed from by the `compression` algorithm, which is the inverse of `encode`. The compression type has everything that the
@@ -42,7 +50,7 @@ function decode! end
 """
     Workspace(compression::CompressionType)
 
-The arrays and state that `decode!` of the `compression` algorithm reuses from tile to tile, so that it does not allocate them for each. A workspace is used by one task at a time, and
+The arrays and state that `encode!` and `decode!` of the `compression` algorithm reuse from tile to tile, so that they do not allocate them for each. A workspace is used by one task at a time, and
 `close` releases what it has.
 """
 struct Workspace{S}
@@ -50,6 +58,12 @@ struct Workspace{S}
 end
 Workspace(::CompressionType) = Workspace(nothing)
 Base.close(::Workspace{Nothing}) = nothing
+
+#  An algorithm that has no `encode!` of its own makes its buffer, which is copied
+function encode!(buffer::Vector, compression::CompressionType, data; space = nothing)
+    encoded = encode(compression, data)
+    copyto!(resize!(buffer, length(encoded)), encoded)
+end
 
 #  The signed integer type of a number of bytes, which `BYTEPIX` gives
 integertype(bytes::Integer) = bytes == 1 ? Int8 : bytes == 2 ? Int16 : bytes == 4 ? Int32 : bytes == 8 ? Int64 : throw(ArgumentError("There is no integer type of $bytes bytes."))

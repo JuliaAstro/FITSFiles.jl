@@ -21,60 +21,6 @@ struct Rice{T <: Union{Int8, Int16, Int32, Int64}} <: CompressionType
 end
 Rice{T}(; blocksize::Integer = 32, npix::Integer) where T <: Union{Int8, Int16, Int32, Int64} = Rice{T}(blocksize, npix)
 
-#  The bits of a block of the pixels `i1` to `i2` of `data`, whose first difference is from `lastpix`, are put in the writer: the code of the split `fs`, and the differences. The split is that of the mean of the
-#  differences (a difference is the pixel minus the one before, which wraps in the type, as a positive integer: 2d for a difference d that is positive and -2d - 1 for one that is negative), and the code
-#  is the one of cfitsio: `fsmax + 1` for the differences that are written as they are (the split is `fsmax` or more), 0 for a block whose differences are all 0, and the split plus 1 for the others, whose differences
-#  are written as the quotient of the difference by 2^fs in unary (as many 0 bits and a 1 bit), and its remainder in `fs` bits. The last pixel is returned.
-function riceblock!(w, data::AbstractVector{<:Integer}, i1::Integer, i2::Integer, lastpix::T, fsmax::Integer, fsbits::Integer) where T
-    pixelsum = 0.0
-    prev = lastpix
-    @inbounds for j in i1:i2
-        next = rawvalue(T, data[j])
-        pdiff = Int(next - prev)
-        pixelsum += (pdiff < 0) ? ~(pdiff << 1) : (pdiff << 1)
-        prev = next
-    end
-    n = i2 - i1 + 1
-    dpsum = (pixelsum - n ÷ 2 - 1) / n
-    dpsum < 0 && (dpsum = 0.0)
-    psum = (trunc(UInt, dpsum)) >> 1
-    fs = 0
-    while psum > 0
-        psum >>= 1
-        fs += 1
-    end
-    bbits = 1 << fsbits
-    if fs >= fsmax
-        #  the differences are written as they are
-        putbits!(w, fsmax + 1, fsbits)
-    elseif fs == 0 && pixelsum == 0
-        #  the differences are all 0
-        putbits!(w, 0, fsbits)
-        return prev
-    else
-        putbits!(w, fs + 1, fsbits)
-    end
-    prev = lastpix
-    @inbounds for j in i1:i2
-        next = rawvalue(T, data[j])
-        pdiff = Int(next - prev)
-        d = (pdiff < 0) ? ~(pdiff << 1) : (pdiff << 1)
-        if fs >= fsmax
-            putbits!(w, d, bbits)
-        else
-            q = d >> fs
-            while q >= 32
-                putbits!(w, 0, 32)
-                q -= 32
-            end
-            putbits!(w, 1, q + 1)
-            fs > 0 && putbits!(w, d & ((1 << fs) - 1), fs)
-        end
-        prev = next
-    end
-    prev
-end
-
 """
     ricefsmax(T::Type{<:Integer}) -> Int
 
@@ -83,41 +29,101 @@ in place of the split, so a file that cfitsio wrote has the same codes.
 """
 ricefsmax(::Type{T}) where T = sizeof(T) == 1 ? 6 : sizeof(T) == 2 ? 14 : sizeof(T) == 4 ? 25 : 8 * sizeof(T) - 7
 
-#  The first value, which is the integer in the bits of its type, and the blocks of the pixels, which are put in the writer
-function riceencode!(w, data::AbstractVector{<:Integer}, nblock::Integer, ::Type{T}) where T
-    typelen = sizeof(T) * 8
-    fsmax = ricefsmax(T)
-    fsbits = ndigits(typelen, base = 2) - 1
-    lastpix = rawvalue(T, data[1])
-    putbits!(w, unsigned(lastpix), typelen)
-    nx = length(data)
-    i = 0
-    while i < nx
-        lastpix = riceblock!(w, data, i + 1, min(i + nblock, nx), lastpix, fsmax, fsbits)
-        i += nblock
-    end
-    w
+#  The arrays that a Rice tile is encoded with: the bytes of the most that the tile can have, and the differences of a block
+struct RiceSpace{U <: Unsigned}
+    bytes::Vector{UInt8}
+    diffs::Vector{U}
 end
+Workspace(::Rice{T}) where T = Workspace(RiceSpace(UInt8[], unsignedtype(T)[]))
+Base.close(::Workspace{<:RiceSpace}) = nothing
 
 """
     encode(rice::Rice{T}, data::AbstractVector{<:Integer}) -> Vector{UInt8}
 
-Encodes the `npix` integers of `data` as integers of the type `T` with Rice coding in blocks of `rice.blocksize` pixels, in one pass. The bits are put in an array of the largest size that they can
-have, which is a little more than the bytes of the integers, and the bytes that they fill are copied to the array that is returned. An integer of `data` is a value of `T`, or is of the size of `T`
+Encodes the `npix` integers of `data` as integers of the type `T` with Rice coding in blocks of `rice.blocksize` pixels, in one pass. An integer of `data` is a value of `T`, or is of the size of `T`
 and has its bits (a `UInt8` for an `Int8`).
 """
-function encode(rice::Rice{T}, data::AbstractVector{<:Integer}) where T
+function encode(rice::Rice, data::AbstractVector{<:Integer})
     length(data) == rice.npix || throw(ArgumentError("The tile has $(length(data)) pixels, but the Rice compression is of $(rice.npix)."))
-    #  (a block of n pixels is at most the code of the split, and n differences of at most the bits of the type and 3, the largest of the differences written as they are and of the unary codes)
-    typelen = 8 * sizeof(T)
-    fsbits = ndigits(typelen, base = 2) - 1
-    nblocks = cld(rice.npix, rice.blocksize)
-    bound = cld(typelen + nblocks * fsbits + rice.npix * (typelen + 3), 8) + 8
-    w = riceencode!(BitFill(8 * bound), data, rice.blocksize, T)
-    finishbits!(w)
-    w.bytes[1:w.pos]
+    encode!(UInt8[], rice, data)
 end
 
+function encode!(buffer::Vector{UInt8}, rice::Rice{T}, data::AbstractVector{<:Integer}; space = nothing) where T
+    Base.require_one_based_indexing(data)
+    state = isnothing(space) ? Workspace(rice).state : space.state
+    npix = length(data)
+    width = 8 * sizeof(T)
+    fsbits = ndigits(width, base = 2) - 1
+    #  (a block of n pixels is at most the code of the split, and n differences of at most the bits of the type and 3, the largest of the differences written as they are and of the unary codes)
+    bytes = resize!(state.bytes, cld(width + cld(npix, rice.blocksize) * fsbits + npix * (width + 3), 8) + 8)
+    diffs = resize!(state.diffs, min(rice.blocksize, npix))
+    #  the first value is the integer in the bits of its type
+    last = rawvalue(T, data[1])
+    stream = writewide(bytes, BitStream(zero(UInt64), 0, 1), UInt64(unsigned(last)), width)
+    for first in 1:rice.blocksize:npix
+        n = min(rice.blocksize, npix - first + 1)
+        total, last = differences!(diffs, data, first, n, last)
+        stream = riceblock(bytes, stream, diffs, n, total, ricefsmax(T), fsbits, width)
+    end
+    len = flushbits!(bytes, stream)
+    copyto!(resize!(buffer, len), 1, bytes, 1, len)
+end
+
+#  The differences of the `n` pixels from `first` and the one before each, the first from `last`, as positive integers: 2d for a difference d that is positive and -2d - 1 for one that is negative (a
+#  difference wraps in the type). The sum of them, and the last pixel
+function differences!(diffs::Vector{U}, data::AbstractVector{<:Integer}, first::Int, n::Int, last::T) where {U <: Unsigned, T <: Signed}
+    S = sizeof(T) < sizeof(UInt64) ? UInt64 : Float64   # (the sum of 64-bit differences can be larger than an integer)
+    total = zero(S)
+    @inbounds for k in 1:n
+        value = rawvalue(T, data[first + k - 1])
+        d = value - last
+        u = ((d << 1) ⊻ (d >> (8 * sizeof(T) - 1))) % U
+        diffs[k] = u
+        total += S(u)
+        last = value
+    end
+    total, last
+end
+
+#  The bits of a block: the code of the split `fs`, and the differences. The split is that of the mean of the differences, and the code is the one of cfitsio: `fsmax + 1` for the differences that are written
+#  as they are (the split is `fsmax` or more), 0 for a block whose differences are all 0, and the split plus 1 for the others, whose differences are written as the quotient of the difference by 2^fs in unary
+#  (as many 0 bits and a 1 bit), and its remainder in `fs` bits
+function riceblock(bytes::Vector{UInt8}, stream, diffs::Vector, n::Int, total::Real, fsmax::Int, fsbits::Int, width::Int)
+    mean = clamp((Float64(total) - n ÷ 2 - 1) / n, 0.0, RICEMEANLIMIT)
+    fs = 8 * sizeof(UInt64) - leading_zeros(unsafe_trunc(UInt64, mean) >> 1)
+    if fs >= fsmax
+        #  the differences are written as they are
+        stream = writebits(bytes, stream, UInt64(fsmax + 1), fsbits)
+        @inbounds for k in 1:n
+            stream = writewide(bytes, stream, UInt64(diffs[k]), width)
+        end
+    elseif fs == 0 && iszero(total)
+        #  the differences are all 0
+        stream = writebits(bytes, stream, zero(UInt64), fsbits)
+    else
+        stream = writebits(bytes, stream, UInt64(fs + 1), fsbits)
+        one_ = UInt64(1) << fs
+        @inbounds for k in 1:n
+            d = UInt64(diffs[k])
+            q = d >> fs
+            while q >= 32
+                stream = writebits(bytes, stream, zero(UInt64), 32)
+                q -= 32
+            end
+            low = one_ | (d & (one_ - 1))
+            if q + fs + 1 <= 32
+                stream = writebits(bytes, stream, low, Int(q) + fs + 1)
+            else
+                stream = writebits(bytes, stream, zero(UInt64), Int(q))
+                stream = writewide(bytes, stream, low, fs + 1)
+            end
+        end
+    end
+    stream
+end
+
+#  A mean of the differences that is larger than this has a split that is larger than `fsmax` of any type, and is taken as it
+const RICEMEANLIMIT = 2.0^62
 
 #  The bits of the bytes of a Rice tile that are read ahead: the next bits of the stream are the highest of `bits`, `count` of which are counted, and `pos` is the first byte that is not counted
 struct BitStream
@@ -144,6 +150,37 @@ end
         end
     end
     BitStream(bits, count, pos)
+end
+
+#  An encoder writes the same stream: the bits that are not written yet are the lowest `count` of `bits`, and `pos` is the next byte. The stream after the `n` lowest bits of `value` (at most 32, and no
+#  others are set), which are written 32 at a time
+@inline function writebits(bytes::Vector{UInt8}, stream::BitStream, value::UInt64, n::Int)
+    bits, count, pos = (stream.bits << n) | value, stream.count + n, stream.pos
+    if count >= 32
+        count -= 32
+        checkbounds(bytes, pos:pos + 3)
+        GC.@preserve bytes unsafe_store!(Ptr{UInt32}(pointer(bytes, pos)), hton((bits >> count) % UInt32))
+        pos += 4
+    end
+    BitStream(bits, count, pos)
+end
+
+#  `writebits` of at most 64 bits, in two parts if they are more than it writes at once
+@inline function writewide(bytes::Vector{UInt8}, stream::BitStream, value::UInt64, n::Int)
+    n <= 32 && return writebits(bytes, stream, value, n)
+    stream = writebits(bytes, stream, value >> 32, n - 32)
+    writebits(bytes, stream, value & 0xffffffff, 32)
+end
+
+#  The bits that are left are written, those of the last byte in its high bits, whose other bits are zeros, and the number of the bytes of the stream is returned
+function flushbits!(bytes::Vector{UInt8}, stream::BitStream)
+    bits, count, pos = stream.bits, stream.count, stream.pos
+    while count > 0
+        bytes[pos] = (count >= 8 ? bits >> (count - 8) : bits << (8 - count)) % UInt8
+        pos += 1
+        count -= 8
+    end
+    pos - 1
 end
 
 @noinline truncated() = throw(ArgumentError("The Rice bytes end before the last pixel of the tile."))
@@ -179,7 +216,7 @@ end
     total + n, BitStream(stream.bits << (n + 1), stream.count - n - 1, stream.pos)
 end
 
-#  The difference of the positive integer of it (the inverse of the mapping of `riceblock!`), which wraps in the type
+#  The difference of the positive integer of it (the inverse of the mapping of `differences!`), which wraps in the type
 @inline resign(d::U) where U <: Unsigned = (d >> 1) ⊻ -(d & one(U))
 
 """

@@ -98,21 +98,28 @@ end
 """
     encode(plio::PLIO, input::AbstractVector{<:Integer}) -> Vector{Int16}
 
-Encodes the `plio.npix` pixels of the input vector using the PLIO algorithm, in one pass. The pixels are the integers from 0 to 2^24 (`PLIOMAX`), and any other value is an error. The codes are put in a list of the largest size that they can have (3 for a pixel), from which the codes are copied to the list that is returned.
+Encodes the `plio.npix` pixels of the input vector using the PLIO algorithm, in one pass. The pixels are the integers from 0 to 2^24 (`PLIOMAX`), and any other value is an error.
 """
 function encode(plio::PLIO, input::AbstractVector{<:Integer})
-    npix = plio.npix
-    length(input) == npix || throw(ArgumentError("The tile has $(length(input)) pixels, but the PLIO compression is of $npix."))
+    length(input) == plio.npix || throw(ArgumentError("The tile has $(length(input)) pixels, but the PLIO compression is of $(plio.npix)."))
+    encode!(Int16[], plio, input)
+end
+
+#  (the codes are put in a list of the largest size that they can have, 3 for a pixel, from which they are copied)
+Workspace(::PLIO) = Workspace(Int16[])
+Base.close(::Workspace{Vector{Int16}}) = nothing
+
+function encode!(buffer::Vector{Int16}, plio::PLIO, input::AbstractVector{<:Integer}; space = nothing)
+    list = isnothing(space) ? Int16[] : space.state
     #  (the header is 7 values, and the codes are after it)
-    fill = PLIOFill(Vector{Int16}(undef, 7 + 3 * npix + 1), 7)
+    fill = PLIOFill(resize!(list, 7 + 3 * length(input) + 1), 7)
     plioencode!(fill, input)
     total = fill.pos
-    list = fill.list
     list[1:3] .= (0, 7, -100)
     list[4] = total % (MAX_VAL*8)
     list[5] = div(total, MAX_VAL*8)
     list[6:7] .= (0, 0)
-    list[1:total]
+    copyto!(resize!(buffer, total), 1, list, 1, total)
 end
 
 """

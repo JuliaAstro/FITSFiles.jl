@@ -307,6 +307,38 @@ end
         @test occursin("HCompressError", sprint(showerror, HCompressError("the message"))) && occursin("the message", sprint(showerror, HCompressError("the message")))
     end
 
+    ####    Compression into buffers    ####
+
+    @testset "encode!" begin
+        #  every compression puts the bytes of `encode` in the buffer that it is given, which is resized, with a workspace that is reused for tiles of other sizes and values
+        values = Int16.(draw(3000, -300, 300))
+        tiles = (values, values[1:7], Int16.(draw(5000, -32768, 32767)), zeros(Int16, 100), values[1:1], abs.(values))
+        for compression in (Rice{Int16}(; npix = 1), Rice{Int16}(; npix = 1, blocksize = 16), Gzip{Int16}(), Gzip{Int16}(; shuffle = true, level = 6), NoCompression{Int16}(), PLIO(; npix = 1), HCompress())
+            space = FITSFiles.Workspace(compression)
+            for tile in tiles
+                data = compression isa PLIO ? abs.(max.(tile, -32767)) : compression isa HCompress ? reshape(tile, :, 1) : tile
+                whole = compression isa Rice ? Rice{Int16}(; npix = length(data), blocksize = compression.blocksize) : compression isa PLIO ? PLIO(; npix = length(data)) : compression
+                expected = encode(whole, data)
+                buffer = eltype(expected)[1, 2, 3]
+                @test FITSFiles.encode!(buffer, compression, data) === buffer && buffer == expected
+                @test FITSFiles.encode!(empty!(buffer), compression, data; space) == expected
+            end
+            close(space)
+        end
+        #  a workspace of gzip deflates at the level of the compression that it is given, and inflates too
+        space = FITSFiles.Workspace(Gzip{Int16}())
+        for level in (1, 9, 1)
+            bytes = FITSFiles.encode!(UInt8[], Gzip{Int16}(; level), values; space)
+            @test bytes == encode(Gzip{Int16}(; level), values) && FITSFiles.decode!(similar(values), Gzip{Int16}(), bytes; space) == values
+        end
+        close(space)
+        #  the 64-bit integers, whose differences are as large as they can be
+        for data in (Int64[0, typemax(Int64), typemin(Int64), -1, 0], Int64.(draw(100, -2^40, 2^40)), fill(Int64(5), 40))
+            rice = Rice{Int64}(; npix = length(data))
+            @test decode(rice, encode(rice, data)) == data
+        end
+    end
+
     ####    Decompression into arrays    ####
 
     @testset "decode!" begin
