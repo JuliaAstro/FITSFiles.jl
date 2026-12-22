@@ -28,7 +28,15 @@ Gzip{T}(; shuffle::Bool = false, level::Integer = GZIPLEVEL) where T <: Number =
 #  The bytes of the values that have `size` bytes each in order of decreasing significance of the byte, all of the first bytes (the most significant, since they are big-endian), then
 #  all of the second, and so on (Sect. 10.4.2), and the converse
 shufflebytes(bytes::AbstractVector{UInt8}, size::Integer) = size == 1 ? Vector{UInt8}(bytes) : vec(permutedims(reshape(bytes, size, :)))
-unshufflebytes(bytes::AbstractVector{UInt8}, size::Integer) = size == 1 ? Vector{UInt8}(bytes) : vec(permutedims(reshape(bytes, :, size)))
+unshufflebytes(bytes::AbstractVector{UInt8}, size::Integer) = unshufflebytes!(Vector{UInt8}(undef, length(bytes)), bytes, size)
+function unshufflebytes!(out::AbstractVector{UInt8}, bytes::AbstractVector{UInt8}, size::Integer)
+    n = length(bytes) ÷ size
+    n * size == length(bytes) == length(out) || throw(ArgumentError("The $(length(bytes)) shuffled bytes are not the bytes of $(length(out) ÷ size) values of $size bytes."))
+    for k in 1:size, i in 1:n
+        out[(i - 1) * size + k] = bytes[(k - 1) * n + i]
+    end
+    out
+end
 
 #  The z_stream of zlib, whose fields are those of the C structure, which `ccall` is given as a `Ref{ZStream}`. The compression and the decompression are calls of zlib, which is the library that
 #  the gzip of cfitsio is, so that the only array that they allocate is the one that they give: the bytes of the numbers are put in a small buffer, a chunk at a time, as the stream takes them, and
@@ -129,6 +137,114 @@ function encode(gzip::Gzip{T}, data::AbstractArray{<:Number}) where T
     end
 end
 
+#  A zlib stream that inflates, which is reset for each gzip stream that it is given, and the buffer of the bytes of a shuffled one
+struct Inflater
+    zs::ZStream
+    chunk::Vector{UInt8}
+end
+
+#  Release the memory of zlib. A stream that is released already is left as it is
+release(zs::ZStream) = (ccall((:inflateEnd, libz), Cint, (Ref{ZStream},), zs); nothing)
+
+function Inflater()
+    zs = ZStream()
+    zlibcheck(zs, ccall((:inflateInit2_, libz), Cint, (Ref{ZStream}, Cint, Ptr{UInt8}, Cint), zs, 31, zlibversion(), sizeof(ZStream)), Z_OK)
+    finalizer(release, zs)
+    Inflater(zs, Vector{UInt8}(undef, ZCHUNK))
+end
+Base.close(inflater::Inflater) = release(inflater.zs)
+
+Workspace(::Gzip) = Workspace(Inflater())
+Base.close(space::Workspace{Inflater}) = close(space.state)
+Base.eltype(::Type{Gzip{T}}) where T = T
+
+#  The number of bytes of the values of the gzip stream, which are its last four bytes (RFC 1952)
+function gzipsize(stream::Contiguous{UInt8}, ::Type{T}) where T
+    length(stream) >= 18 || throw(ArgumentError("The $(length(stream)) bytes are not a gzip stream, which has at least 18."))
+    n = length(stream)
+    isize = Int(stream[n - 3]) | Int(stream[n - 2]) << 8 | Int(stream[n - 1]) << 16 | Int(stream[n]) << 24
+    isize % sizeof(T) == 0 || throw(ArgumentError("The $isize bytes that were compressed are not the bytes of a whole number of the $(sizeof(T))-byte numbers of the type $T."))
+    isize <= 1032 * n || throw(ArgumentError("The gzip stream of $n bytes cannot be of $isize bytes."))
+    isize
+end
+
+"""
+    decode!(data::AbstractVector{T}, gzip::Gzip{T}, bytes; space = nothing) -> data
+
+The numbers of the gzip stream `bytes`, into `data`, an array or a view of a range of one, whose length is the number of numbers of the stream. The keyword `space` is a [`FITSFiles.Workspace`](@ref) of `gzip`, which has the
+stream of zlib that is reused from tile to tile.
+"""
+function decode!(data::Contiguous{T}, gzip::Gzip{T}, bytes::AbstractVector{UInt8}; space = nothing) where T
+    stream = contiguous(bytes)
+    isize = gzipsize(stream, T)
+    isize == length(data) * sizeof(T) || throw(ArgumentError("The gzip stream is of $isize bytes, but the $(length(data)) values of the type $T have $(length(data) * sizeof(T))."))
+    if isnothing(space)
+        inflater = Inflater()
+        try
+            inflate!(data, inflater, stream, gzip.shuffle && sizeof(T) > 1)
+        finally
+            close(inflater)
+        end
+    else
+        inflate!(data, space.state, stream, gzip.shuffle && sizeof(T) > 1)
+    end
+    data
+end
+
+#  Inflate the stream into the numbers, whose bytes are those that the stream is of: they are big-endian, and are shuffled if `shuffle` is true
+function inflate!(data::Contiguous{T}, inflater::Inflater, stream::Contiguous{UInt8}, shuffle::Bool) where T
+    zs, chunk = inflater.zs, inflater.chunk
+    size = sizeof(T)
+    n = length(data)
+    isize = n * size
+    little = ENDIAN_BOM == 0x04030201
+    #  (zlib is not given a null pointer to inflate into, which that of an empty array may be)
+    direct = !shuffle && isize > 0
+    ccall((:inflateReset, libz), Cint, (Ref{ZStream},), zs) == Z_OK || throw(ArgumentError("The gzip stream failed in zlib."))
+    GC.@preserve stream data chunk begin
+        target = Ptr{UInt8}(pointer(data))
+        zs.next_in = pointer(stream)
+        zs.avail_in = length(stream)
+        if direct
+            #  the stream is inflated into the array of the numbers, whose bytes are swapped in it afterwards
+            zs.next_out = target
+            zs.avail_out = isize
+            while true
+                code = zlibcheck(zs, ccall((:inflate, libz), Cint, (Ref{ZStream}, Cint), zs, Z_NO_FLUSH), Z_OK, Z_STREAM_END)
+                code == Z_STREAM_END && break
+                zs.avail_out == 0 && throw(ArgumentError("The gzip stream has more than the $isize bytes that it says."))
+            end
+            if little && size > 1
+                U = unsignedtype(T)
+                values = Ptr{U}(target)
+                @inbounds for j in 1:n
+                    unsafe_store!(values, bswap(unsafe_load(values, j)), j)
+                end
+            end
+        else
+            pos = 0
+            while true
+                zs.next_out = pointer(chunk)
+                zs.avail_out = ZCHUNK
+                code = zlibcheck(zs, ccall((:inflate, libz), Cint, (Ref{ZStream}, Cint), zs, Z_NO_FLUSH), Z_OK, Z_STREAM_END)
+                got = ZCHUNK - Int(zs.avail_out)
+                #  (zlib checks the size at the end of the stream, but the bytes are not put outside of the array before)
+                pos + got <= isize || throw(ArgumentError("The gzip stream has more than the $isize bytes that it says."))
+                for i in 1:got
+                    #  (the byte of the number `j` that is `k` of the significance, from the most significant: the plane `k` and the number `j` of a shuffle)
+                    j, k = shuffle ? (pos % n, pos ÷ n) : (pos ÷ size, pos % size)
+                    unsafe_store!(target, chunk[i], j * size + (little ? size - 1 - k : k) + 1)
+                    pos += 1
+                end
+                code == Z_STREAM_END && break
+            end
+        end
+    end
+    #  (the last four bytes of the bytes are not the size of the stream if bytes follow it)
+    Int(zs.total_out) == isize || throw(ArgumentError("The gzip stream has $(Int(zs.total_out)) bytes, not the $isize that the last bytes say."))
+    nothing
+end
+
 """
     decode(gzip::Gzip{T}, bytes::AbstractVector{UInt8}) -> Vector{T}
 
@@ -136,67 +252,8 @@ The numbers of the type `T` of the gzip stream `bytes`, whose number of bytes is
 the bytes of the stream a chunk at a time, which are put in the numbers where they belong (the bytes are big-endian, and shuffled if `gzip.shuffle` is true).
 """
 function decode(gzip::Gzip{T}, bytes::AbstractVector{UInt8}) where T
-    size = bytesof(T)
-    stream = bytes isa Vector{UInt8} ? bytes : Vector{UInt8}(bytes)
-    length(stream) >= 18 || throw(ArgumentError("The $(length(stream)) bytes are not a gzip stream, which has at least 18."))
-    isize = Int(stream[end - 3]) | Int(stream[end - 2]) << 8 | Int(stream[end - 1]) << 16 | Int(stream[end]) << 24
-    isize % size == 0 || throw(ArgumentError("The $isize bytes that were compressed are not the bytes of a whole number of the $size-byte numbers of the type $T."))
-    isize <= 1032 * length(stream) || throw(ArgumentError("The gzip stream of $(length(stream)) bytes cannot be of $isize bytes."))
-    n = isize ÷ size
-    shuffle = gzip.shuffle && size > 1
-    little = ENDIAN_BOM == 0x04030201
-    out = Vector{T}(undef, n)
-    zs = ZStream()
-    zlibcheck(zs, ccall((:inflateInit2_, libz), Cint, (Ref{ZStream}, Cint, Ptr{UInt8}, Cint), zs, 31, zlibversion(), sizeof(ZStream)), Z_OK)
-    try
-        if !shuffle && isize > 0
-            #  the stream is inflated into the array of the numbers, whose bytes are swapped in it afterwards
-            GC.@preserve stream out begin
-                zs.next_in = pointer(stream)
-                zs.avail_in = length(stream)
-                zs.next_out = Ptr{UInt8}(pointer(out))
-                zs.avail_out = isize
-                while true
-                    code = zlibcheck(zs, ccall((:inflate, libz), Cint, (Ref{ZStream}, Cint), zs, Z_NO_FLUSH), Z_OK, Z_STREAM_END)
-                    code == Z_STREAM_END && break
-                    zs.avail_out == 0 && throw(ArgumentError("The gzip stream has more than the $isize bytes that it says."))
-                end
-                if little && size > 1
-                    U = unsignedtype(T)
-                    target = Ptr{U}(pointer(out))
-                    @inbounds for j in 1:n
-                        unsafe_store!(target, bswap(unsafe_load(target, j)), j)
-                    end
-                end
-            end
-        else
-            chunk = Vector{UInt8}(undef, ZCHUNK)
-            GC.@preserve stream out chunk begin
-                target = Ptr{UInt8}(pointer(out))
-                zs.next_in = pointer(stream)
-                zs.avail_in = length(stream)
-                pos = 0
-                while true
-                    zs.next_out = pointer(chunk)
-                    zs.avail_out = ZCHUNK
-                    code = zlibcheck(zs, ccall((:inflate, libz), Cint, (Ref{ZStream}, Cint), zs, Z_NO_FLUSH), Z_OK, Z_STREAM_END)
-                    got = ZCHUNK - Int(zs.avail_out)
-                    #  (zlib checks the size at the end of the stream, but the bytes are not put outside of the array before)
-                    pos + got <= isize || throw(ArgumentError("The gzip stream has more than the $isize bytes that it says."))
-                    for i in 1:got
-                        #  (the byte of the number `j` that is `k` of the significance, from the most significant: the plane `k` and the number `j` of a shuffle)
-                        j, k = shuffle ? (pos % n, pos ÷ n) : (pos ÷ size, pos % size)
-                        unsafe_store!(target, chunk[i], j * size + (little ? size - 1 - k : k) + 1)
-                        pos += 1
-                    end
-                    code == Z_STREAM_END && break
-                end
-            end
-        end
-    finally
-        ccall((:inflateEnd, libz), Cint, (Ref{ZStream},), zs)
-    end
-    out
+    stream = contiguous(bytes)
+    decode!(Vector{T}(undef, gzipsize(stream, T) ÷ sizeof(T)), gzip, stream)
 end
 
 

@@ -1440,12 +1440,7 @@ function readarray(io::IO, field::BinaryField, heap::Integer, K::Integer, beg::I
     type = field.type
     empty = emptyarray(type)
     K == 0 && return empty
-    nbytes = type <: BitVector ? sizeofbitvector(K) : K*heapelementsize(type)
-    if K < 0 || beg < 0 || beg + nbytes > heaplen
-        @warn "The array descriptor ($K, $beg) of row $j of field $(field.name) is not in the heap of $heaplen bytes " *
-            "(Sect. 7.3.5), so the array is read as empty."
-        return empty
-    end
+    inheap(field, K, beg, heaplen, j) || return empty
     seek(io, heap + beg)
     if type <: Bool
         decode(Bool, read(io, K))
@@ -1460,6 +1455,64 @@ function readarray(io::IO, field::BinaryField, heap::Integer, K::Integer, beg::I
         map!(ntoh, values, values)
         nullcomplex(setmissing(values, field.null))
     end
+end
+
+#  Is the array of the descriptor (`K`, `beg`) of row `j` in the heap? A warning says that it is not (Sect. 7.3.5)
+function inheap(field::BinaryField, K::Integer, beg::Integer, heaplen::Integer, j::Integer)
+    nbytes = field.type <: BitVector ? sizeofbitvector(K) : K*heapelementsize(field.type)
+    K >= 0 && beg >= 0 && beg + nbytes <= heaplen && return true
+    @warn "The array descriptor ($K, $beg) of row $j of field $(field.name) is not in the heap of $heaplen bytes " *
+        "(Sect. 7.3.5), so the array is read as empty."
+    false
+end
+
+#  Can the arrays of a field be views of the bytes of the heap? They are arrays of numbers that are the stored values
+viewable(field::BinaryField) = !isnothing(field.pntr) && field.leng > 0 && field.type <: Union{UInt8, Int16} && isnothing(field.null) &&
+    isnothing(field.dims) && (isnothing(field.scale) || field.scale == 1 && field.zero == 0)
+
+#  The arrays of the rows of a viewable field, whose descriptors and heap are each read once: the places of the arrays in the heap, which are
+#  empty for an array that is not in it
+function arrayranges(io::IO, field::BinaryField, format::DataFormat, begpos::Integer, ::Type{P}, heaplen::Integer) where P <: Integer
+    L, M, N = format.shape[1], first(field.slice) - 1, format.shape[2]
+    descriptors = vec(fieldbytes(io, begpos, L, M, length(field.slice), N))
+    width = length(field.slice)
+    ranges = Vector{UnitRange{Int}}(undef, N)
+    for j in 1:N
+        K = Int(rawelement(P, descriptors, (j - 1)*width + 1, 1))
+        beg = Int(rawelement(P, descriptors, (j - 1)*width + sizeof(P) + 1, 1))
+        ranges[j] = K != 0 && inheap(field, K, beg, heaplen, j) ? (beg + 1:beg + K*heapelementsize(field.type)) : (1:0)
+    end
+    ranges
+end
+
+#  The arrays of the places `ranges` of the bytes of the heap: the bytes are views of the heap, and the other numbers are views of one array of all
+#  of them, in the byte order of the machine
+arrayviews(::Type{UInt8}, heap::Vector{UInt8}, ranges) = [view(heap, range) for range in ranges]
+function arrayviews(::Type{T}, heap::Vector{UInt8}, ranges) where T
+    values = Vector{T}(undef, sum(length, ranges; init = 0) ÷ sizeof(T))
+    #  the places of the arrays in the values, one after the other
+    ends = accumulate(+, (length(range) ÷ sizeof(T) for range in ranges); init = 0)
+    for (range, stop) in zip(ranges, ends), (k, pos) in enumerate(first(range):sizeof(T):last(range))
+        values[stop - length(range) ÷ sizeof(T) + k] = rawelement(T, heap, pos, 1)
+    end
+    [view(values, stop - length(range) ÷ sizeof(T) + 1:stop) for (range, stop) in zip(ranges, ends)]
+end
+
+#  The columns of the table of the stream, as `read` gives them, except that the arrays of the fields that `viewed` chooses, which are viewable, are
+#  views of the heap, which is read once. They are the last of the columns.
+function readviews(viewed, io::IO, format::DataFormat, fields::Vector{BinaryField})
+    begpos = position(io)
+    table = read(io, Bintable, format, filter(!viewed, fields))
+    chosen = filter(viewed, fields)
+    isempty(chosen) && return table
+    endpos = position(io)
+    heaplen = max(format.param - max(format.heap - format.shape[1]*format.shape[2], 0), 0)
+    seek(io, begpos + format.heap)
+    heap = read(io, heaplen)
+    length(heap) == heaplen || throw(ArgumentError("The file has fewer bytes than the header of the HDU says."))
+    columns = [Symbol(field.name) => arrayviews(field.type, heap, arrayranges(io, field, format, begpos, field.pntr, heaplen)) for field in chosen]
+    seek(io, endpos)
+    merge(table, (; columns...))
 end
 
 #  The stored values of the physical values of a cell: the values of the offsets of Table 19 have the offset, and the values that are

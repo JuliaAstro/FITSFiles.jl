@@ -10,7 +10,7 @@
     CompressionType
 
 The abstract type of the compression algorithms, whose fields and type parameters are the parameters of the algorithm. `encode(compression, data)` compresses the `data` of a tile,
-and `decode(compression, buffer)` decompresses the buffer of a tile.
+`decode(compression, buffer)` decompresses the buffer of a tile, and `decode!(data, compression, buffer)` decompresses it into an array.
 """
 CompressionType
 
@@ -30,6 +30,26 @@ algorithm needs to know and the buffer does not say (the number of pixels of a t
 and the method that is called is that of the type.
 """
 function decode end
+
+"""
+    decode!(data, compression::CompressionType, buffer; space = nothing) -> data
+
+Decompress the compressed `buffer` of a tile into the array `data`, whose length is the number of values of the tile and whose element type is that of the values. The keyword `space` is a
+[`FITSFiles.Workspace`](@ref) of the compression, which is reused from tile to tile; without it, what the algorithm needs is made and released by each call.
+"""
+function decode! end
+
+"""
+    Workspace(compression::CompressionType)
+
+The arrays and state that `decode!` of the `compression` algorithm reuses from tile to tile, so that it does not allocate them for each. A workspace is used by one task at a time, and
+`close` releases what it has.
+"""
+struct Workspace{S}
+    state::S
+end
+Workspace(::CompressionType) = Workspace(nothing)
+Base.close(::Workspace{Nothing}) = nothing
 
 #  The signed integer type of a number of bytes, which `BYTEPIX` gives
 integertype(bytes::Integer) = bytes == 1 ? Int8 : bytes == 2 ? Int16 : bytes == 4 ? Int32 : bytes == 8 ? Int64 : throw(ArgumentError("There is no integer type of $bytes bytes."))
@@ -79,6 +99,14 @@ end
 
 #  The value of an integer of the type `T` that an encoder is given: an integer that is of the size of `T` is the bits of it (a `UInt8` is an `Int8` of the same bits), and any other must be a value of `T`
 rawvalue(::Type{T}, x::Integer) where T <: Integer = (x isa Unsigned && sizeof(x) == sizeof(T)) ? x % T : T(x)
+
+#  Values that are one after the other in memory, which the decoders reach by a pointer: an array, or a view of a range of one
+const Contiguous{T} = Union{DenseVector{T}, SubArray{T, 1, <:DenseVector{T}, <:Tuple{AbstractUnitRange{Int}}, true}}
+contiguous(bytes::Contiguous{UInt8}) = bytes
+contiguous(bytes::AbstractVector{UInt8}) = Vector{UInt8}(bytes)
+
+#  The ranges of the numbers from 1 to `n`, one for each task that decompresses tiles, which has its own workspace
+taskranges(n::Integer) = collect(Iterators.partition(1:n, max(cld(n, Threads.nthreads()), 1)))
 
 include("nocompression.jl")
 include("gzip.jl")

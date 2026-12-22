@@ -121,10 +121,15 @@ end
 Decodes the PLIO encoded vector into the `plio.npix` pixels that it was encoded from. If `npix` is less than the number of encoded pixels, only that many are decoded, and if it is more,
 the remaining pixels are zeros.
 """
-function decode(plio::PLIO, list::AbstractVector)
-    npix = plio.npix
+decode(plio::PLIO, list::AbstractVector) = decode!(Vector{Int32}(undef, plio.npix), plio, list)
+
+Base.eltype(::Type{PLIO}) = Int32
+
+#  As `decode`, into the pixels of `output`, whose length is the number of pixels
+function decode!(output::AbstractVector{<:Integer}, plio::PLIO, list::AbstractVector; space = nothing)
+    npix = length(output)
     xstart = 1
-    output = zeros(Int32, npix)
+    fill!(output, zero(eltype(output)))
     if list[3] > 0
         len, firstpix = list[3], 4
     else
@@ -163,9 +168,6 @@ function decode(plio::PLIO, list::AbstractVector)
                         output[j] = hi
                     end
                 else
-                    for j in op:otop
-                        output[j] = 0
-                    end
                     if opcode == 5 && i2 == x2
                         output[otop] = hi
                     end
@@ -197,9 +199,6 @@ function decode(plio::PLIO, list::AbstractVector)
         if x1 > xend
             break
         end
-    end
-    for i in op:xend
-        output[i] = 0
     end
     output
 end

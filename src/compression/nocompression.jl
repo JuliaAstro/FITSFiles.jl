@@ -33,18 +33,24 @@ function tobytes(::Type{T}, data::AbstractArray{<:Number}) where T <: Number
 end
 tobytes(data::AbstractArray{T}) where T <: Number = tobytes(T, data)
 
-#  The values of a type of the bytes, which are in the big-endian order of FITS: the array of the values is the only one made, the bytes are copied to it, and are swapped in it if the machine is little-endian
-function frombytes(bytes::AbstractVector{UInt8}, ::Type{T}) where T <: Number
+#  The number of values of the type `T` that the bytes are of, which are a whole number of them
+function wholecount(bytes::AbstractVector{UInt8}, ::Type{T}) where T <: Number
     size = bytesof(T)
     length(bytes) % size == 0 || throw(ArgumentError("The $(length(bytes)) bytes are not the bytes of a whole number of the $size-byte numbers of the type $T."))
+    length(bytes) ÷ size
+end
+
+#  Copy the bytes, which are in the big-endian order of FITS, to the values, and swap them there if the machine is little-endian
+function decode!(values::Contiguous{T}, ::NoCompression{T}, bytes::AbstractVector{UInt8}; space = nothing) where T <: Number
+    n = wholecount(bytes, T)
+    n == length(values) || throw(ArgumentError("The $(length(bytes)) bytes are those of $n values, not of $(length(values))."))
     U = unsignedtype(T)
-    source = bytes isa DenseVector{UInt8} ? bytes : Vector{UInt8}(bytes)
-    values = Vector{T}(undef, length(source) ÷ size)
+    source = contiguous(bytes)
     GC.@preserve source values begin
         unsafe_copyto!(Ptr{UInt8}(pointer(values)), pointer(source), length(source))
-        if size > 1 && ENDIAN_BOM == 0x04030201
+        if sizeof(T) > 1 && ENDIAN_BOM == 0x04030201
             target = Ptr{U}(pointer(values))
-            @inbounds for j in 1:length(values)
+            @inbounds for j in 1:n
                 unsafe_store!(target, bswap(unsafe_load(target, j)), j)
             end
         end
@@ -52,5 +58,9 @@ function frombytes(bytes::AbstractVector{UInt8}, ::Type{T}) where T <: Number
     values
 end
 
+#  The values of a type of the bytes, which are in the big-endian order of FITS: the array of the values is the only one made
+frombytes(bytes::AbstractVector{UInt8}, ::Type{T}) where T <: Number = decode!(Vector{T}(undef, wholecount(bytes, T)), NoCompression{T}(), bytes)
+
 encode(::NoCompression{T}, data::AbstractArray{<:Number}) where T = tobytes(T, data)
 decode(::NoCompression{T}, bytes::AbstractVector{UInt8}) where T = frombytes(bytes, T)
+Base.eltype(::Type{NoCompression{T}}) where T = T
