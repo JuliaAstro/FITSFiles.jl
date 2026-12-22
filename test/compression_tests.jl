@@ -339,6 +339,27 @@ end
         end
     end
 
+    @testset "a workspace of H-compress" begin
+        #  its arrays are reused by tiles of other shapes, values, and scales, whose bytes and images are those of the tiles without it
+        space = FITSFiles.Workspace(HCompress())
+        buffer = UInt8[]
+        for (ny, nx) in ((64, 48), (3, 100), (100, 3), (1, 1), (33, 17), (17, 33), (128, 128), (9, 9)), options in ((;), (scale = 4,), (divisor = 7,))
+            codec = HCompress(; options...)
+            image = Int16[round(Int16, 50 * sin(i / 3) * cos(j / 4) + (7i + 3j) % 11) for i in 1:ny, j in 1:nx]
+            bytes = encode(codec, image)
+            @test FITSFiles.encode!(buffer, codec, image; space) == bytes
+            out = zeros(Int32, ny * nx)
+            @test FITSFiles.decode!(out, codec, bytes; space) == vec(decode(codec, bytes))
+        end
+        close(space)
+        #  the arrays of the noise are reused too
+        noise = FITSFiles.NoiseSpace{Int64}()
+        values = [Int32((i * 37) % 101 + j % 3) for i in 1:20, j in 1:15]
+        for nx in (20, 15, 30, 9)
+            @test FITSFiles.hnoise(vec(values), nx, nothing, noise) == FITSFiles.hnoise(vec(values), nx, nothing)
+        end
+    end
+
     ####    Decompression into arrays    ####
 
     @testset "decode!" begin

@@ -9,6 +9,7 @@
 ### Changed
 
 - Compressed images and tables are read several times faster where the Rice algorithm, floating-point values that are quantized, or compressed tables are used, and they allocate much less.
+- Images that are compressed with H-compress are written and read faster, and with much less memory. The files and the images that are read are the same.
 - Compressed images that use the Rice algorithm, and floating-point images that are quantized, are written faster, and compressed images use less memory when they are written. The files are the same, byte for byte.
 - Rice bytes that end before the last pixel of their tile, and a gzip stream of a tile that other bytes follow, are errors. Pixels that were not in the bytes were read before.
 - The level of `Gzip` is 1 by default, as in CFITSIO, and not 6, so compressed images and tables that use gzip are written faster. Their files differ a little in size from those written before.

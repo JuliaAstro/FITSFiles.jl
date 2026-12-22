@@ -79,6 +79,13 @@ mutable struct BitFill
 end
 BitFill(nbits::Integer) = BitFill(Vector{UInt8}(undef, cld(nbits, 8)), 0, UInt64(0), 0)
 
+#  An empty writer of at most `nbits` bits, with the array of another
+function Base.resize!(f::BitFill, nbits::Integer)
+    resize!(f.bytes, cld(nbits, 8))
+    f.pos, f.acc, f.nacc = 0, UInt64(0), 0
+    f
+end
+
 @inline function putbits!(f::BitFill, bits::Integer, n::Integer)
     if n > 32
         #  the bits that are more than the accumulator takes at once are put in two parts
