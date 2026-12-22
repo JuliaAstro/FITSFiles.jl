@@ -92,6 +92,10 @@ shufflesize(field::BinaryField) = field.type <: Union{Bool, AbstractString, BitV
 #  The bytes of an element of the field, which are those of a number, a character, a logical, or a byte of the bits
 elementbytes(field::BinaryField) = field.type <: Union{Bool, AbstractString, BitVector} ? 1 : sizeof(field.type)
 
+#  The bits of an element of the field, and the bytes of an array of `count` elements of `bits` bits, whose last byte is filled with zeros
+elementbits(field::BinaryField) = field.type <: BitVector ? 1 : 8 * elementbytes(field)
+arraybytes(bits::Integer, count::Integer) = cld(count * bits, 8)
+
 #  The big-endian integer of the bytes of a vector at the offset `offset` (the bytes before it are `offset`)
 function integerat(bytes::Vector{UInt8}, ::Type{T}, offset::Integer) where T <: Integer
     0 <= offset && offset + sizeof(T) <= length(bytes) || throw(ArgumentError("The data of the compressed table end before the descriptor of an array at byte $(offset + 1)."))
@@ -185,7 +189,7 @@ function decompresscolumn!(buffer::Vector{UInt8}, fields::ZTableField, bytes::Ve
         decode!(descriptors, Gzip{UInt8}(), cell; space = space.gzip)
         n, pair = length(rows), 2 * sizeof(field.pntr)
         length(descriptors) == n * (16 + pair) || throw(ArgumentError("The descriptors of the column $j of the tile $tile are $(length(descriptors)) bytes, but its $n rows have $(n * (16 + pair))."))
-        restorearrays!(buffer, field.pntr, descriptors, bytes, rows, width, first(field.slice), heap, fields.format.heap, algorithm, size, elementbytes(field), space, tile, j)
+        restorearrays!(buffer, field.pntr, descriptors, bytes, rows, width, first(field.slice), heap, fields.format.heap, algorithm, size, elementbits(field), space, tile, j)
     end
     nothing
 end
@@ -193,7 +197,7 @@ end
 #  The arrays of the rows of a tile of a variable-length column, which are decompressed to their places in the heap of the table that was compressed, whose offset is `start`, and their descriptors,
 #  of the type `P`, in the rows
 function restorearrays!(buffer::Vector{UInt8}, ::Type{P}, descriptors::Vector{UInt8}, bytes::Vector{UInt8}, rows::UnitRange{Int}, width::Int, place::Int, heap::Int, start::Int,
-    algorithm::String, size::Int, element::Int, space::ColumnSpace, tile::Integer, j::Integer) where P <: Integer
+    algorithm::String, size::Int, bits::Int, space::ColumnSpace, tile::Integer, j::Integer) where P <: Integer
 
     n, pair = length(rows), 2 * sizeof(P)
     for (i, row) in enumerate(rows)
@@ -202,8 +206,9 @@ function restorearrays!(buffer::Vector{UInt8}, ::Type{P}, descriptors::Vector{UI
         if ocount != 0
             packed = heapbytes(bytes, heap, coffset, ccount)
             #  an array that is not smaller compressed is not compressed, as cfitsio writes it, which has as many bytes as the elements of the array
-            asis = length(packed) == ocount * element
-            nbytes = asis ? length(packed) : decompressedsize(algorithm, packed, size, ocount)
+            original = arraybytes(bits, ocount)
+            asis = length(packed) == original
+            nbytes = asis ? original : decompressedsize(algorithm, packed, size, original ÷ size)
             first = start + ooffset
             nbytes == 0 || first >= 0 && first + nbytes <= length(buffer) || throw(ArgumentError("An array of the column $j of the tile $tile is $nbytes bytes at the offset $ooffset of the heap, which are not in the table."))
             if nbytes > 0
@@ -381,15 +386,18 @@ end
 #  The bytes of an integer in the big-endian order
 bigendian(value::Integer, ::Type{T}) where T <: Integer = collect(reinterpret(UInt8, [hton(T(value))]))
 
-#  The bytes of the elements of `size` bytes of a column compressed by the algorithm
-function compressbytes(algorithm::AbstractString, bytes::AbstractVector{UInt8}, size::Integer)
+#  The bytes of the elements of `size` bytes of a column compressed by the algorithm, with the arrays of `space`
+function compressbytes(algorithm::AbstractString, bytes::AbstractVector{UInt8}, size::Integer, space::ColumnSpace)
     if algorithm == "RICE_1"
-        values = frombytes(bytes, integertype(size))
+        #  (the integers are those of the big-endian bytes, which are put in an array and swapped there)
+        values = reinterpret(integertype(size), copyto!(resize!(space.shuffled, length(bytes)), bytes))
+        values .= ntoh.(values)
         encode(Rice{integertype(size)}(; npix = length(values)), values)
     elseif algorithm == "GZIP_1"
-        encode(Gzip{UInt8}(), bytes)
+        encode!(UInt8[], Gzip{UInt8}(), bytes; space = space.gzip)
     elseif algorithm == "GZIP_2"
-        encode(Gzip{UInt8}(), shufflebytes(bytes, size))
+        shuffled = shufflebytes!(resize!(space.shuffled, length(bytes)), bytes, size)
+        encode!(UInt8[], Gzip{UInt8}(), shuffled; space = space.gzip)
     else
         Vector{UInt8}(bytes)
     end
@@ -405,37 +413,43 @@ function compresstable(fields::ZTableField, cards::Cards, table::AbstractVector{
     cells = Vector{Vector{UInt8}}(undef, ntiles * ncols)
     arrays = Vector{Vector{Vector{UInt8}}}(undef, ntiles * ncols)
     originals = Vector{Vector{UInt8}}(undef, ntiles * ncols)
-    #  the columns of the tiles are compressed on the threads
-    Threads.@threads for k in 1:ntiles * ncols
-        tile, j = divrem(k - 1, ncols) .+ 1
-        range = (tile - 1) * tilelen + 1:min(tile * tilelen, nrows)
-        field = fields.fields[j]
-        algorithm = fields.algorithms[j]
-        if isnothing(field.pntr)
-            #  (the bytes of the column of the rows, which are made once)
-            span = length(field.slice)
-            raw = Vector{UInt8}(undef, span * length(range))
-            for (i, row) in enumerate(range)
-                copyto!(raw, (i - 1) * span + 1, table, (row - 1) * width + first(field.slice), span)
+    #  the columns of the tiles are compressed on the threads, each task with its own arrays
+    Threads.@threads for columns in taskranges(ntiles * ncols)
+        space = ColumnSpace()
+        try
+            for k in columns
+                tile, j = divrem(k - 1, ncols) .+ 1
+                range = (tile - 1) * tilelen + 1:min(tile * tilelen, nrows)
+                field = fields.fields[j]
+                algorithm = fields.algorithms[j]
+                if isnothing(field.pntr)
+                    #  (the bytes of the column of the rows, which are made once)
+                    span = length(field.slice)
+                    raw = resize!(space.raw, span * length(range))
+                    for (i, row) in enumerate(range)
+                        copyto!(raw, (i - 1) * span + 1, table, (row - 1) * width + first(field.slice), span)
+                    end
+                    cells[k] = compressbytes(algorithm, raw, shufflesize(field), space)
+                    arrays[k], originals[k] = Vector{UInt8}[], UInt8[]
+                else
+                    original, packed = IOBuffer(), Vector{UInt8}[]
+                    for row in range
+                        descriptor = table[(row - 1) * width + first(field.slice):(row - 1) * width + last(field.slice)]
+                        count, offset = integerat(descriptor, field.pntr, 0), integerat(descriptor, field.pntr, sizeof(field.pntr))
+                        nbytes = arraybytes(elementbits(field), count)
+                        start = fields.format.heap + offset
+                        count == 0 || start >= 0 && start + nbytes <= length(table) || throw(ArgumentError("An array of the column $j of the row $row is $nbytes bytes at the offset $offset of the heap, which are not in the table."))
+                        array = count == 0 ? view(table, 1:0) : view(table, start + 1:start + nbytes)
+                        compressed = count == 0 ? UInt8[] : compressbytes(algorithm, array, shufflesize(field), space)
+                        #  an array that is not smaller compressed is not compressed
+                        write(original, descriptor)
+                        push!(packed, length(compressed) < nbytes ? compressed : Vector{UInt8}(array))
+                    end
+                    arrays[k], originals[k] = packed, take!(original)
+                end
             end
-            cells[k] = compressbytes(algorithm, raw, shufflesize(field))
-            arrays[k], originals[k] = Vector{UInt8}[], UInt8[]
-        else
-            original, packed = IOBuffer(), Vector{UInt8}[]
-            for row in range
-                descriptor = table[(row - 1) * width + first(field.slice):(row - 1) * width + last(field.slice)]
-                count, offset = integerat(descriptor, field.pntr, 0), integerat(descriptor, field.pntr, sizeof(field.pntr))
-                nbytes = count * elementbytes(field)
-                start = fields.format.heap + offset
-                count == 0 || start >= 0 && start + nbytes <= length(table) || throw(ArgumentError("An array of the column $j of the row $row is $nbytes bytes at the offset $offset of the heap, which are not in the table."))
-                array = count == 0 ? UInt8[] : table[start + 1:start + nbytes]
-                #  an array that is not smaller compressed is not compressed
-                compressed = count == 0 ? UInt8[] : compressbytes(algorithm, array, shufflesize(field))
-                length(compressed) < nbytes || (compressed = array)
-                write(original, descriptor)
-                push!(packed, compressed)
-            end
-            arrays[k], originals[k] = packed, take!(original)
+        finally
+            close(space)
         end
     end
     #  the heap has the compressed arrays of all the tiles, and then the cells of the columns, since the descriptors of the arrays, which are in the cells, say where they are

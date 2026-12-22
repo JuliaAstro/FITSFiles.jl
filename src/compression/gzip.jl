@@ -27,8 +27,16 @@ Gzip{T}(; shuffle::Bool = false, level::Integer = GZIPLEVEL) where T <: Number =
 
 #  The bytes of the values that have `size` bytes each in order of decreasing significance of the byte, all of the first bytes (the most significant, since they are big-endian), then
 #  all of the second, and so on (Sect. 10.4.2), and the converse
-shufflebytes(bytes::AbstractVector{UInt8}, size::Integer) = size == 1 ? Vector{UInt8}(bytes) : vec(permutedims(reshape(bytes, size, :)))
 unshufflebytes(bytes::AbstractVector{UInt8}, size::Integer) = unshufflebytes!(Vector{UInt8}(undef, length(bytes)), bytes, size)
+shufflebytes(bytes::AbstractVector{UInt8}, size::Integer) = shufflebytes!(Vector{UInt8}(undef, length(bytes)), bytes, size)
+function shufflebytes!(out::AbstractVector{UInt8}, bytes::AbstractVector{UInt8}, size::Integer)
+    n = length(bytes) ÷ size
+    n * size == length(bytes) == length(out) || throw(ArgumentError("The $(length(bytes)) bytes are not the bytes of $(length(out) ÷ size) values of $size bytes."))
+    for k in 1:size, i in 1:n
+        out[(k - 1) * n + i] = bytes[(i - 1) * size + k]
+    end
+    out
+end
 function unshufflebytes!(out::AbstractVector{UInt8}, bytes::AbstractVector{UInt8}, size::Integer)
     n = length(bytes) ÷ size
     n * size == length(bytes) == length(out) || throw(ArgumentError("The $(length(bytes)) shuffled bytes are not the bytes of $(length(out) ÷ size) values of $size bytes."))
@@ -84,57 +92,83 @@ function deflatechunk!(zs::ZStream, chunk::Vector{UInt8}, len::Integer, flush::I
     nothing
 end
 
+#  A zlib stream that deflates at a level, which is reset for each array that it is given, the buffer of the bytes of the numbers, and the bytes of the most that a stream can have
+struct Deflater
+    zs::ZStream
+    chunk::Vector{UInt8}
+    bytes::Vector{UInt8}
+    level::Int
+end
+
+#  Release the memory of zlib. A stream that is released already is left as it is
+enddeflate(zs::ZStream) = (ccall((:deflateEnd, libz), Cint, (Ref{ZStream},), zs); nothing)
+
+function Deflater(level::Integer)
+    zs = ZStream()
+    zlibcheck(zs, ccall((:deflateInit2_, libz), Cint, (Ref{ZStream}, Cint, Cint, Cint, Cint, Cint, Ptr{UInt8}, Cint), zs, level, 8, 31, 8, 0, zlibversion(), sizeof(ZStream)), Z_OK)
+    finalizer(enddeflate, zs)
+    Deflater(zs, Vector{UInt8}(undef, ZCHUNK), UInt8[], level)
+end
+Base.close(deflater::Deflater) = enddeflate(deflater.zs)
+
 """
     encode(gzip::Gzip{T}, data::AbstractArray) -> Vector{UInt8}
 
-The gzip stream of the numbers of `data`, converted to the type `T`, in the order of the array, and shuffled if `gzip.shuffle` is true. The only array that it allocates is the bytes that it returns (the
-bound of the size of the stream, from which the stream is copied if it is much smaller), as the numbers are put as bytes in a buffer of a few kilobytes, which zlib compresses a chunk at a time.
+The gzip stream of the numbers of `data`, converted to the type `T`, in the order of the array, and shuffled if `gzip.shuffle` is true. The numbers are put as bytes in a buffer of a few kilobytes, which
+zlib compresses a chunk at a time.
 """
-function encode(gzip::Gzip{T}, data::AbstractArray{<:Number}) where T
+encode(gzip::Gzip, data::AbstractArray{<:Number}) = encode!(UInt8[], gzip, data)
+
+function encode!(buffer::Vector{UInt8}, gzip::Gzip, data::AbstractArray{<:Number}; space = nothing)
+    isnothing(space) || return deflate!(buffer, deflater!(space.state, gzip.level), gzip, data)
+    deflater = Deflater(gzip.level)
+    try
+        deflate!(buffer, deflater, gzip, data)
+    finally
+        close(deflater)
+    end
+end
+
+#  Deflate the numbers into the bytes of the deflater, and copy the stream to the buffer
+function deflate!(buffer::Vector{UInt8}, deflater::Deflater, gzip::Gzip{T}, data::AbstractArray{<:Number}) where T
     size = bytesof(T)
     U = unsignedtype(T)
     values = vec(data)
     n = length(values)
     shuffle = gzip.shuffle && size > 1
-    zs = ZStream()
-    zlibcheck(zs, ccall((:deflateInit2_, libz), Cint, (Ref{ZStream}, Cint, Cint, Cint, Cint, Cint, Ptr{UInt8}, Cint), zs, gzip.level, 8, 31, 8, 0, zlibversion(), sizeof(ZStream)), Z_OK)
-    try
-        bound = Int(ccall((:deflateBound, libz), Culong, (Ref{ZStream}, Culong), zs, n * size)) + 64
-        out = Vector{UInt8}(undef, bound)
-        chunk = Vector{UInt8}(undef, ZCHUNK)
-        GC.@preserve out chunk begin
-            zs.next_out = pointer(out)
-            zs.avail_out = bound
-            #  (a shuffled array is the first bytes of all of the numbers, then the second, and so on: a plane of bytes, which are put in chunks as the numbers are)
-            per = ZCHUNK ÷ size
-            if shuffle
-                target = pointer(chunk)
-                for plane in 1:size, first in 1:ZCHUNK:n
-                    m = min(ZCHUNK, n - first + 1)
-                    shift = 8 * (size - plane)
-                    @inbounds for i in 1:m
-                        unsafe_store!(target, (reinterpret(U, T(values[first + i - 1])) >> shift) % UInt8, i)
-                    end
-                    deflatechunk!(zs, chunk, m, Z_NO_FLUSH)
+    zs, chunk = deflater.zs, deflater.chunk
+    zlibcheck(zs, ccall((:deflateReset, libz), Cint, (Ref{ZStream},), zs), Z_OK)
+    bound = Int(ccall((:deflateBound, libz), Culong, (Ref{ZStream}, Culong), zs, n * size)) + 64
+    out = resize!(deflater.bytes, bound)
+    GC.@preserve out chunk begin
+        zs.next_out = pointer(out)
+        zs.avail_out = bound
+        #  (a shuffled array is the first bytes of all of the numbers, then the second, and so on: a plane of bytes, which are put in chunks as the numbers are)
+        per = ZCHUNK ÷ size
+        if shuffle
+            target = pointer(chunk)
+            for plane in 1:size, first in 1:ZCHUNK:n
+                m = min(ZCHUNK, n - first + 1)
+                shift = 8 * (size - plane)
+                @inbounds for i in 1:m
+                    unsafe_store!(target, (reinterpret(U, T(values[first + i - 1])) >> shift) % UInt8, i)
                 end
-            else
-                target = Ptr{U}(pointer(chunk))
-                for first in 1:per:n
-                    m = min(per, n - first + 1)
-                    @inbounds for i in 1:m
-                        unsafe_store!(target, hton(reinterpret(U, T(values[first + i - 1]))), i)
-                    end
-                    deflatechunk!(zs, chunk, m * size, Z_NO_FLUSH)
-                end
+                deflatechunk!(zs, chunk, m, Z_NO_FLUSH)
             end
-            deflatechunk!(zs, chunk, 0, Z_FINISH)
+        else
+            target = Ptr{U}(pointer(chunk))
+            for first in 1:per:n
+                m = min(per, n - first + 1)
+                @inbounds for i in 1:m
+                    unsafe_store!(target, hton(reinterpret(U, T(values[first + i - 1]))), i)
+                end
+                deflatechunk!(zs, chunk, m * size, Z_NO_FLUSH)
+            end
         end
-        #  (the array of the bound is the stream if it is about as large, or else the stream is copied, so that the array that is kept is of the size of the stream)
-        used = Int(zs.total_out)
-        used * 2 > bound ? resize!(out, used) : out[1:used]
-    finally
-        ccall((:deflateEnd, libz), Cint, (Ref{ZStream},), zs)
+        deflatechunk!(zs, chunk, 0, Z_FINISH)
     end
+    used = Int(zs.total_out)
+    copyto!(resize!(buffer, used), 1, out, 1, used)
 end
 
 #  A zlib stream that inflates, which is reset for each gzip stream that it is given, and the buffer of the bytes of a shuffled one
@@ -144,18 +178,42 @@ struct Inflater
 end
 
 #  Release the memory of zlib. A stream that is released already is left as it is
-release(zs::ZStream) = (ccall((:inflateEnd, libz), Cint, (Ref{ZStream},), zs); nothing)
+endinflate(zs::ZStream) = (ccall((:inflateEnd, libz), Cint, (Ref{ZStream},), zs); nothing)
 
 function Inflater()
     zs = ZStream()
     zlibcheck(zs, ccall((:inflateInit2_, libz), Cint, (Ref{ZStream}, Cint, Ptr{UInt8}, Cint), zs, 31, zlibversion(), sizeof(ZStream)), Z_OK)
-    finalizer(release, zs)
+    finalizer(endinflate, zs)
     Inflater(zs, Vector{UInt8}(undef, ZCHUNK))
 end
-Base.close(inflater::Inflater) = release(inflater.zs)
+Base.close(inflater::Inflater) = endinflate(inflater.zs)
 
-Workspace(::Gzip) = Workspace(Inflater())
-Base.close(space::Workspace{Inflater}) = close(space.state)
+#  The streams of zlib of a workspace, each made when it is first used, since a workspace is used to compress or to decompress
+mutable struct GzipStreams
+    inflater::Union{Inflater, Nothing}
+    deflater::Union{Deflater, Nothing}
+end
+
+Workspace(::Gzip) = Workspace(GzipStreams(nothing, nothing))
+
+function Base.close(space::Workspace{GzipStreams})
+    streams = space.state
+    isnothing(streams.inflater) || close(streams.inflater)
+    isnothing(streams.deflater) || close(streams.deflater)
+end
+
+function inflater!(streams::GzipStreams)
+    isnothing(streams.inflater) && (streams.inflater = Inflater())
+    streams.inflater
+end
+
+#  (a stream deflates at the level that it was made with)
+function deflater!(streams::GzipStreams, level::Integer)
+    deflater = streams.deflater
+    !isnothing(deflater) && deflater.level == level && return deflater
+    isnothing(deflater) || close(deflater)
+    streams.deflater = Deflater(level)
+end
 Base.eltype(::Type{Gzip{T}}) where T = T
 
 #  The number of bytes of the values of the gzip stream, which are its last four bytes (RFC 1952)
@@ -186,7 +244,7 @@ function decode!(data::Contiguous{T}, gzip::Gzip{T}, bytes::AbstractVector{UInt8
             close(inflater)
         end
     else
-        inflate!(data, space.state, stream, gzip.shuffle && sizeof(T) > 1)
+        inflate!(data, inflater!(space.state), stream, gzip.shuffle && sizeof(T) > 1)
     end
     data
 end

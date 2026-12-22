@@ -9,6 +9,7 @@
 ### Changed
 
 - Compressed images and tables are read several times faster where the Rice algorithm, floating-point values that are quantized, or compressed tables are used, and they allocate much less.
+- Compressed images that use the Rice algorithm, and floating-point images that are quantized, are written faster, and compressed images use less memory when they are written. The files are the same, byte for byte.
 - Rice bytes that end before the last pixel of their tile, and a gzip stream of a tile that other bytes follow, are errors. Pixels that were not in the bytes were read before.
 - The level of `Gzip` is 1 by default, as in CFITSIO, and not 6, so compressed images and tables that use gzip are written faster. Their files differ a little in size from those written before.
 - The tiles of a compressed table have up to 10 MB of rows by default, as in CFITSIO, and not 100 MB.
@@ -20,6 +21,7 @@
 
 ### Fixed
 
+- A compressed table with variable-length arrays of bits is written, and read. Writing one was an error (`ArgumentError`, that an array is not in the table).
 - The `level` of `Gzip` that a compressed image is made with is that of its tiles, which were written with the default level whatever it was.
 - A floating-point image that CFITSIO compressed without loss, whose header has `ZQUANTIZ = 'NONE'`, is read, with a warning, and is not an error.
 - A quantized floating-point image whose header has no `FZQVALUE`, as those of CFITSIO, is quantized again when its data are read and written, with the default level of 4. It was a `MethodError` for Rice and H-compress, and was compressed without loss by gzip, though the header said that it was quantized.

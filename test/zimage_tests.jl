@@ -467,6 +467,12 @@
             @test hdu.data == image
             hdu = written((COMPRESSED_DATA = [UInt8[] for _ in 1:4], GZIP_COMPRESSED_DATA = [FITSFiles.encode(Gzip{Int16}(), tile) for tile in tiles]), cards)
             @test hdu.data == image
+            #  a tile of another column that does not have the number of pixels of the tile is an error
+            short = [tile[1:5] for tile in tiles]
+            for columns in ((UNCOMPRESSED_DATA = short,), (GZIP_COMPRESSED_DATA = [FITSFiles.encode(Gzip{Int16}(), tile) for tile in short],))
+                hdu = written(merge((COMPRESSED_DATA = [UInt8[] for _ in 1:4],), columns), cards)
+                @testthrows inloop "has 5 values, but its size is 6×1" hdu.data
+            end
             hdu = written((COMPRESSED_DATA = [UInt8[] for _ in 1:4], OTHER = tiles), cards)
             @test_throws inloop hdu.data
             #  an HDU that is made from its cards has an image of zeros

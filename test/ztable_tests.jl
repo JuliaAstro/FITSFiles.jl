@@ -99,7 +99,17 @@
         @test sametable(made.data, vtable())
     end
 
-    @testset "the heap of the table that was compressed" begin
+@testset "variable-length arrays of bits" begin
+    #  the bytes of an array of bits are one for each eight bits, so an array that is not smaller compressed is kept as it is, and a long one of like bits is compressed
+    bits = [BitVector(isodd(i ÷ 3) for i in 1:n) for n in (0, 1, 7, 8, 9, 17, 64, 1000, 3, 20000)]
+    data = (b = bits, n = Int32.(1:10))
+    for compression in (nothing, "GZIP_1", "GZIP_2"), tilelen in (nothing, 3)
+        again = roundtrip(data; compression, tilelen, variable = (; b = 'P'))
+        @test again.data.b == bits && again.data.n == data.n
+    end
+end
+
+@testset "the heap of the table that was compressed" begin
         #  a gap that THEAP leaves before the heap is in ZPCOUNT and ZTHEAP, and the table that is restored is the original
         arrays = [Int16.(1:mod1(i, 5)) for i in 1:60]
         original = HDU(Bintable, (id = collect(1:60), v = arrays), Card{<:Any}[Card("THEAP", 16 * 60 + 100)]; variable = (; v = 'P'))

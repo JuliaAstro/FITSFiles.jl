@@ -532,21 +532,44 @@ end
 const NULLVALUE = -2147483647
 const RESERVEDVALUES = 10
 
+#  The arrays that the noise of a tile is estimated with, which are reused from tile to tile: the differences of a row, the pixels of a row, and the medians of the rows
+struct NoiseSpace{T}
+    differences2::Vector{T}
+    differences3::Vector{T}
+    differences5::Vector{T}
+    row::Vector{T}
+    medians2::Vector{Float64}
+    medians3::Vector{Float64}
+    medians5::Vector{Float64}
+end
+NoiseSpace{T}() where T = NoiseSpace(T[], T[], T[], T[], Float64[], Float64[], Float64[])
+
+#  The arrays that a tile is quantized with: those of its noise, the random numbers of its dither, and its integers
+struct QuantizeSpace{T}
+    noise::NoiseSpace{T}
+    randoms::Vector{Float64}
+    ints::Vector{Int32}
+end
+QuantizeSpace{T}() where T = QuantizeSpace(NoiseSpace{T}(), Float64[], Int32[])
+
 #  The noise of the pixels `values` of a tile whose rows have `nx` pixels, as FnNoise5_float and FnNoise5_double of cfitsio (R. White; Stoehr et al., 2007) estimate it: for each row of the pixels that
 #  are not NaN, the median of the absolute values of the differences `v5 - v7` (2nd order), `2 v5 - v3 - v7` (3rd), and `6 v5 - 4 v3 - 4 v7 + v1 + v9` (5th) of the pixels, which are not those of a constant
 #  region, and then the median of the rows, times 1.0483579, 0.6052697, and 0.1772048. The arithmetic is that of the type of the pixels, and the medians are those of the C code, which takes that of
 #  the 2nd order differences from as many differences as those of the other orders, so that its unset values count (see `hnoise`). A tile of rows of fewer than 9 pixels is one row, and the noises
 #  are 0 if there are too few pixels. The result is the 2nd, 3rd, and 5th order noises.
-function floatnoise(values::AbstractVector{T}, nx::Integer) where T <: AbstractFloat
+function floatnoise(values::AbstractVector{T}, nx::Integer, space::NoiseSpace{T} = NoiseSpace{T}()) where T <: AbstractFloat
     npix = length(values)
     ny = npix ÷ nx
     if nx < 9
         nx, ny = npix, 1
     end
     nx < 9 && return (0.0, 0.0, 0.0)
-    differences2, differences3, differences5 = zeros(T, nx), zeros(T, nx), zeros(T, nx)
-    diffs2, diffs3, diffs5 = Float64[], Float64[], Float64[]
-    row = Vector{T}(undef, nx)
+    differences2, differences3, differences5 = space.differences2, space.differences3, space.differences5
+    for differences in (differences2, differences3, differences5)
+        fill!(resize!(differences, nx), zero(T))
+    end
+    diffs2, diffs3, diffs5 = empty!(space.medians2), empty!(space.medians3), empty!(space.medians5)
+    row = resize!(space.row, nx)
     for j in 1:ny
         m = 0
         for i in 1:nx
@@ -573,9 +596,10 @@ function floatnoise(values::AbstractVector{T}, nx::Integer) where T <: AbstractF
             push!(diffs3, differences3[1])
             push!(diffs5, differences5[1])
         else
+            #  (the 2nd order differences have values of the rows before, so their order is that of the C code, but the others are all of this row)
             nvals2 > 1 && push!(diffs2, quickselect!(differences2, nvals))
-            push!(diffs3, quickselect!(differences3, nvals))
-            push!(diffs5, quickselect!(differences5, nvals))
+            push!(diffs3, partialsort!(view(differences3, 1:nvals), (nvals + 1) ÷ 2))
+            push!(diffs5, partialsort!(view(differences5, 1:nvals), (nvals + 1) ÷ 2))
         end
     end
     1.0483579 * rowsmedian!(diffs2), 0.6052697 * rowsmedian!(diffs3), 0.1772048 * rowsmedian!(diffs5)
@@ -583,10 +607,10 @@ end
 
 #  The scale of the quantization of a tile of values (`defined` if some are not NaN) for a level: the absolute value of a negative level, or the least noise of the tile over a positive level, as cfitsio has it
 #  (the 3rd order noise, unless the 2nd or the 5th order one is smaller and not 0, and 1 if no value is defined)
-function quantizescale(values::AbstractVector{<:AbstractFloat}, nx::Integer, level::Real, defined::Bool)
+function quantizescale(values::AbstractVector{<:AbstractFloat}, nx::Integer, level::Real, defined::Bool, space::NoiseSpace)
     level < 0 && return -level
     defined || return 1 / level
-    noise2, noise3, noise5 = floatnoise(values, nx)
+    noise2, noise3, noise5 = floatnoise(values, nx, space)
     minimum(noise -> iszero(noise) ? noise3 : noise, (noise2, noise3, noise5)) / level
 end
 
@@ -596,18 +620,18 @@ end
 #  if the integers are positive (they are all above `NULLVALUE`, if the tile has a NaN or the dither is the second), or the middle of the range if it is too wide. The rows of the tile have `nx`
 #  pixels. The result is nothing if the values cannot be quantized (a tile of one pixel, an infinite value, or a noise that is 0, or a range of more than 2^32 of the scale), which are compressed
 #  without loss.
-function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, dither::Integer, row::Integer, seed::Integer) where T <: AbstractFloat
+function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, dither::Integer, row::Integer, seed::Integer, space::QuantizeSpace{T} = QuantizeSpace{T}()) where T <: AbstractFloat
     npix = length(values)
     npix <= 1 && return nothing
     any(isinf, values) && return nothing
-    good = filter(!isnan, values)
+    ngood = count(!isnan, values)
     level = Float64(Float32(quantize))
     #  (the range of a tile of NaN only is, for cfitsio, that of a noise of 1, or the least above the greatest if the scale is absolute)
-    minval, maxval = isempty(good) ? (level < 0 ? (floatmax(T), -floatmax(T)) : (zero(T), one(T))) : extrema(good)
-    delta = quantizescale(values, nx, level, !isempty(good))
+    minval, maxval = ngood == 0 ? (level < 0 ? (floatmax(T), -floatmax(T)) : (zero(T), one(T))) : extrema(Iterators.filter(!isnan, values))
+    delta = quantizescale(values, nx, level, ngood > 0, space.noise)
     delta == 0 && return nothing
     (maxval - minval) / delta > 2 * 2147483647.0 - RESERVEDVALUES && return nothing
-    if length(good) != npix || dither == 2
+    if ngood != npix || dither == 2
         zero_ = fma(-delta, Float64(NULLVALUE + RESERVEDVALUES), Float64(minval))
     elseif (maxval - minval) / delta < 2147483647.0 - RESERVEDVALUES
         zero_ = trunc(Int64, Float64(minval) / delta + 0.5) * delta
@@ -615,9 +639,11 @@ function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, di
         zero_ = Float64(minval + maxval) / 2
     end
     nint(x) = x >= 0 ? trunc(Int32, x + 0.5) : trunc(Int32, x - 0.5)
-    randoms = dither > 0 ? ditherrandoms(npix, row, seed) : nothing
-    ints = Vector{Int32}(undef, npix)
-    for (k, value) in enumerate(values)
+    randoms = resize!(space.randoms, dither > 0 ? npix : 0)
+    dither > 0 && ditherrandoms!(randoms, row, seed)
+    ints = resize!(space.ints, npix)
+    for k in 1:npix
+        value = values[k]
         ints[k] = if isnan(value)
             NULLVALUE
         elseif dither == 2 && value == 0
@@ -631,16 +657,17 @@ function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, di
     (ints, delta, zero_)
 end
 
-#  The bytes of the tile of the integers or of the pixels `values` of the compression of a type
-compresstile(compression::Rice{T}, values::AbstractVector{<:Integer}, extents; undefined = nothing) where T = encode(compression, values)
+#  The tile of the integers or of the pixels `values`, whose size is `extents`, compressed into `buffer`
+compresstile!(buffer::Vector, compression::CompressionType, values::AbstractVector{<:Number}, extents; undefined = nothing, space = nothing) =
+    encode!(buffer, compression, values; space)
 #  (the tile of H-compress is the matrix of the first axis of the tile and the others, which have one pixel; the divisor of its coefficients is the scale times the noise of the pixels that are not `undefined`,
 #  which are those of BLANK or ZBLANK, if the scale is positive, as cfitsio has it)
-function compresstile(compression::HCompress, values::AbstractVector{<:Integer}, extents; undefined = nothing)
-    image = reshape(values, extents[1], :)
-    (isnothing(undefined) || compression.scale <= 0) && return encode(compression, image)
-    encode(HCompress(; divisor = hscale(compression, values, extents[1], undefined), smooth = compression.smooth), image)
+function compresstile!(buffer::Vector, compression::HCompress, values::AbstractVector{<:Integer}, extents; undefined = nothing, space = nothing)
+    #  (the matrix is of a view of the values, since reshaping the vector itself would stop it being resized on Julia 1.10)
+    image = reshape(view(values, :), extents[1], :)
+    (isnothing(undefined) || compression.scale <= 0) && return encode!(buffer, compression, image)
+    encode!(buffer, HCompress(; divisor = hscale(compression, values, extents[1], undefined), smooth = compression.smooth), image)
 end
-compresstile(compression::CompressionType, values::AbstractVector{<:Number}, extents; undefined = nothing) = encode(compression, values)
 
 #  The undefined pixels of a tile that a lossy compression would change are put aside in a mask (Sect. 10.2.2), and are replaced by the mean of the other pixels, which costs few bits. The
 #  tile is changed, and the mask is returned, which is nothing if no pixel is undefined
@@ -657,6 +684,87 @@ end
 #  The bytes of the mask of a tile, which is compressed without loss by the algorithm of ZMASKCMP, as the integers 0 (a pixel that is defined) and 1 (an undefined pixel) (Sect. 10.2.2)
 compressmask(algorithm::AbstractString, mask::AbstractVector{Bool}) = algorithm == "PLIO_1" ? encode(PLIO(; npix = length(mask)), Int16.(mask)) : encode(Gzip{UInt8}(), UInt8.(mask))
 
+#  A column of the compressed tiles, of `rows` empty vectors, which is of its type if it has no rows too
+emptycells(::Type{T}, rows::Integer) where T = Vector{T}[T[] for _ in 1:rows]
+
+#  What the tiles of an image are compressed with, which is the same for all of them, where `V` is the type of the values of a tile: the image, the compression of its tiles and that of the tiles that
+#  cannot be quantized, the size of a tile, the shift of the integers, the quantization, and the masks, which are not made if `maskcompression` is nothing
+struct TileWriter{V, I <: AbstractArray, N, C <: CompressionType, G <: Gzip, B, M}
+    image::I
+    compression::C
+    lossless::G
+    tile::NTuple{N, Int}
+    offset::Int
+    quantized::Bool
+    quantize::Float64
+    dither::Int
+    seed::Int
+    blank::B
+    miss::M
+    maskcompression::Union{String, Nothing}
+end
+TileWriter{V}(image::I, compression::C, lossless::G, tile::NTuple{N, Int}, offset, quantized, quantize, dither, seed, blank::B, miss::M, maskcompression) where {V, I, N, C, G, B, M} =
+    TileWriter{V, I, N, C, G, B, M}(image, compression, lossless, tile, offset, quantized, quantize, dither, seed, blank, miss, maskcompression)
+
+#  The arrays that the tiles of one task are compressed with, which are reused: the values of a tile, the arrays of its quantization, and the workspaces of the compressions
+struct TileEncoder{V, W <: Workspace, G <: Workspace}
+    values::Vector{V}
+    quantizer::QuantizeSpace{V}
+    space::W
+    gzip::G
+end
+TileEncoder(writer::TileWriter{V}) where V = TileEncoder(V[], QuantizeSpace{V}(), Workspace(writer.compression), Workspace(writer.lossless))
+Base.close(encoder::TileEncoder) = (close(encoder.space); close(encoder.gzip))
+
+#  Put the mask of the undefined pixels of the tile of the row `row`, which are replaced, in the column of the masks, and return true if it has any
+function writemask!(masks, writer::TileWriter, row::Integer, values::AbstractVector{<:Integer}, undefined::Integer)
+    mask = maskpixels!(values, undefined)
+    isnothing(mask) && return false
+    masks[row] = compressmask(writer.maskcompression, mask)
+    true
+end
+
+#  Compress the pixels of the tile of the row `row` of the table into the columns of that row
+function writetile!(columns::NamedTuple, writer::TileWriter{V}, encoder::TileEncoder{V}, pixels::AbstractArray, row::Integer) where V
+    values = copyto!(resize!(encoder.values, length(pixels)), pixels)
+    iszero(writer.offset) || (values .+= writer.offset)   # (the unsigned 16-bit integers of PLIO are shifted)
+    extents = size(pixels)
+    masking = !isnothing(writer.maskcompression)
+    if writer.quantized
+        quantization = quantizetile(values, extents[1], writer.quantize, writer.dither, row, writer.seed, encoder.quantizer)
+        if isnothing(quantization)
+            #  (as cfitsio has them: gzip, and a scale and a zero of 0)
+            encode!(columns.gzipped[row], writer.lossless, values; space = encoder.gzip)
+        else
+            ints, columns.zscale[row], columns.zzero[row] = quantization
+            masked = masking && writemask!(columns.masks, writer, row, ints, NULLVALUE)
+            compresstile!(columns.compressed[row], writer.compression, ints, extents; undefined = masked ? nothing : writer.blank, space = encoder.space)
+        end
+    else
+        masked = masking && !isnothing(writer.miss) && writemask!(columns.masks, writer, row, values, writer.miss)
+        compresstile!(columns.compressed[row], writer.compression, values, extents; undefined = masked ? nothing : writer.miss, space = encoder.space)
+    end
+end
+
+#  The tiles are compressed on the threads, each task with its own arrays, and each has its own row of the columns
+function writetiles!(columns::NamedTuple, writer::TileWriter{V, I, N}) where {V, I, N}
+    image, extent = writer.image, writer.tile
+    indices = CartesianIndices(ntuple(d -> cld(size(image, d), extent[d]), Val(N)))
+    Threads.@threads for rows in taskranges(length(indices))
+        encoder = TileEncoder(writer)
+        try
+            for row in rows
+                index = indices[row]
+                ranges = ntuple(d -> (index[d] - 1) * extent[d] + 1:min(index[d] * extent[d], size(image, d)), Val(N))
+                writetile!(columns, writer, encoder, view(image, ranges...), row)
+            end
+        finally
+            close(encoder)
+        end
+    end
+    columns
+end
+
 #  The table of the tiles of an image, whose rows are the tiles in the order of the axes of the image, the first fastest, as the table of the compressed HDU has them, and the keyword ZBLANK
 #  if the values that are quantized have NaN, which is nothing if it has none. The undefined pixels of a lossy compression (H-compress with a scale) are in the column NULL_PIXEL_MASK, if the
 #  keyword ZMASKCMP of the cards says how they are compressed (the column is not in the table if no tile has an undefined pixel)
@@ -672,52 +780,20 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards; compr
     quantize = quantized ? Float64(iszero(fzqvalue) ? ZQUANTIZELEVEL : fzqvalue) : nothing
     dither = quantized ? findfirst(==(fields.quantization), ZIMAGEQUANTIZATIONS) - 1 : 0
     blank = quantized && any(isnan, image) ? NULLVALUE : nothing
-    ntiles = ntuple(d -> cld(shape[d], tile[d]), N)
-    rows = prod(ntiles)
-    plio = fields.algorithm == "PLIO_1"
+    rows = prod(ntuple(d -> cld(shape[d], tile[d]), N))
     offset = pliooffset(fields)
-    compressed = Vector{plio ? Vector{Int16} : Vector{UInt8}}(undef, rows)
-    gzipped = Vector{Vector{UInt8}}(undef, rows)
+    #  (the columns are of their types when they have no rows too)
+    compressed = emptycells(fields.algorithm == "PLIO_1" ? Int16 : UInt8, rows)
+    gzipped = emptycells(UInt8, rows)
     zscale, zzero = zeros(rows), zeros(rows)
     scale = get(fields.parameters, "SCALE", 0)
     masking = fields.algorithm == "HCOMPRESS_1" && scale isa Number && scale != 0 && !isnothing(fields.maskcompression) && fields.maskcompression in ZMASKWRITTEN
-    masks = Vector{fields.maskcompression == "PLIO_1" ? Vector{Int16} : Vector{UInt8}}(undef, rows)
-    #  the tiles are compressed on the threads, and each has its own row of the columns
-    indices = CartesianIndices(ntiles)
-    Threads.@threads for row in 1:rows
-        index = indices[row]
-        ranges = ntuple(d -> (index[d] - 1) * tile[d] + 1:min(index[d] * tile[d], shape[d]), N)
-        values = vec(view(image, ranges...))   # (the tile is a view of the image: the encoders do not copy it)
-        iszero(offset) || (values = Int32.(values) .+ Int32(offset))   # (the unsigned 16-bit integers of PLIO are shifted, and the tile is a copy)
-        compressed[row] = plio ? Int16[] : UInt8[]
-        gzipped[row] = UInt8[]
-        masks[row] = fields.maskcompression == "PLIO_1" ? Int16[] : UInt8[]
-        if quantized
-            quantization = quantizetile(values, length(ranges[1]), quantize, dither, row, fields.dither)
-            if isnothing(quantization)
-                #  (as cfitsio has them: gzip, and a scale and a zero of 0)
-                gzipped[row] = encode(Gzip{type}(; level = gziplevel), values)
-                zscale[row], zzero[row] = 0.0, 0.0
-            else
-                ints, zscale[row], zzero[row] = quantization
-                masked = false
-                if masking
-                    mask = maskpixels!(ints, NULLVALUE)
-                    isnothing(mask) || (masks[row] = compressmask(fields.maskcompression, mask); masked = true)
-                end
-                compressed[row] = compresstile(tilecompression(fields, length(values), Int32; level = gziplevel), ints, length.(ranges); undefined = masked ? nothing : blank)
-            end
-        else
-            masked = false
-            if masking && !isnothing(fields.image.miss)
-                #  (the tile is a copy of the pixels, whose undefined ones are changed)
-                values = Vector(values)
-                mask = maskpixels!(values, fields.image.miss)
-                isnothing(mask) || (masks[row] = compressmask(fields.maskcompression, mask); masked = true)
-            end
-            compressed[row] = compresstile(tilecompression(fields, length(values), type; level = gziplevel), values, length.(ranges); undefined = masked ? nothing : fields.image.miss)
-        end
-    end
+    masks = emptycells(fields.maskcompression == "PLIO_1" ? Int16 : UInt8, rows)
+    #  (the compression of the largest tile, which is that of all the tiles, since the number of the pixels is that of the values that are compressed)
+    pixels = max(prod(tile), 1)
+    writer = TileWriter{iszero(offset) ? eltype(image) : Int32}(image, tilecompression(fields, pixels, quantized ? Int32 : type; level = gziplevel), Gzip{type}(; level = gziplevel),
+        ntuple(d -> Int(tile[d]), N), offset, quantized, something(quantize, 0.0), dither, Int(fields.dither), blank, fields.image.miss, masking ? String(fields.maskcompression) : nothing)
+    writetiles!((; compressed, gzipped, masks, zscale, zzero), writer)
     columns = Pair{Symbol, Any}[:COMPRESSED_DATA => compressed]
     quantized && any(!isempty, gzipped) && push!(columns, :GZIP_COMPRESSED_DATA => gzipped)
     quantized && push!(columns, :ZSCALE => zscale, :ZZERO => zzero)

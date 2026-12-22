@@ -542,7 +542,9 @@ values that are coded by quadtrees, with the signs. The first axis of the matrix
 The arrays that it makes are the bytes that it returns, the copy of the image that the transform changes (the transform is in place, and the image is not changed), and the buffers of the quadtrees,
 which are a small part of the image. The bits are put in one pass in an array of the largest size that they can have, from which the bytes are copied.
 """
-function encode(hcompress::HCompress, image::AbstractMatrix{<:Integer})
+encode(hcompress::HCompress, image::AbstractMatrix{<:Integer}) = encode!(UInt8[], hcompress, image)
+
+function encode!(buffer::Vector{UInt8}, hcompress::HCompress, image::AbstractMatrix{<:Integer}; space = nothing)
     ny, nx = size(image)
     (ny >= 1 && nx >= 1) || throw(HCompressError("The H-compress image has $ny rows and $nx columns, but it has at least one of each."))
     nel = nx * ny
@@ -577,7 +579,7 @@ function encode(hcompress::HCompress, image::AbstractMatrix{<:Integer})
     end
     w = hwrite!(BitFill(nbits), a, first, nx, ny, scale, nbitplanes, scratch, code)
     finishbits!(w)
-    w.bytes[1:w.pos]
+    copyto!(resize!(buffer, w.pos), 1, w.bytes, 1, w.pos)
 end
 
 ####    The decoding of the bytes to an image
