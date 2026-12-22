@@ -12,7 +12,7 @@
 The abstract type of the compression algorithms, whose fields and type parameters are the parameters of the algorithm. `encode(compression, data)` compresses the `data` of a tile,
 and `decode(compression, buffer)` decompresses the buffer of a tile.
 """
-abstract type CompressionType end
+CompressionType
 
 """
     encode(compression::CompressionType, data)

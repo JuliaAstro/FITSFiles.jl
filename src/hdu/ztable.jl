@@ -19,6 +19,8 @@ fillrule(::Type{ZTable}) = (0x00, "zeros", "Sect. 7.3.3")
 
 #  The values of ZCTYPn (Sect. 10.3.5 and Table 36 of the standard)
 const ZTABLEALGORITHMS = ["RICE_1", "GZIP_1", "GZIP_2", "NOCOMPRESS"]
+#  The most bytes of the rows of a tile if the number of its rows is not given, which is that of cfitsio
+const ZTABLETILEBYTES = 10_000_000
 
 """
     ZTableField(table, fields, format, tilelen, algorithms)
@@ -257,7 +259,7 @@ end
 #  The keywords of a table that is made into an HDU (see `HDU`): the cards of the table that is compressed, the structure of the compressed table that the tiles give when it is written, and
 #  the keywords of the compression. `compression` is the algorithm of the columns, `"RICE_1"`, `"GZIP_1"`, `"GZIP_2"`, or `"NOCOMPRESS"`, of all of them, or of the columns that it names (a named tuple of the
 #  names of the columns and the algorithms), and the others are those of the keywords FZALGOR and FZALGn of the header if it has them, or those that cfitsio chooses; `tilelen` is the number of rows
-#  of a tile, which is FZTILELN of the header, or all of the rows (up to 100 MB).
+#  of a tile, which is FZTILELN of the header, or all of the rows (up to 10 MB).
 function keywordcards!(::Type{ZTable}, cards::Cards, data::Union{AbstractArray, NamedTuple, Tuple}; compression = nothing, tilelen::Union{Integer, Nothing} = nothing, kwds...)
     ucards = originalcards(cards)
     table = HDU(Bintable, data, ucards; kwds...)
@@ -285,7 +287,7 @@ function keywordcards!(::Type{ZTable}, cards::Cards, data::Union{AbstractArray, 
         push!(algorithms, algorithm)
     end
     nrows, width = format.shape[2], format.shape[1]
-    len = !isnothing(tilelen) ? tilelen : haskey(given, "ZTILELEN") ? given["ZTILELEN"] : haskey(given, "FZTILELN") ? given["FZTILELN"] : max(1, min(nrows, 100_000_000 ÷ max(width, 1)))
+    len = !isnothing(tilelen) ? tilelen : haskey(given, "ZTILELEN") ? given["ZTILELEN"] : haskey(given, "FZTILELN") ? given["FZTILELN"] : max(1, min(nrows, ZTABLETILEBYTES ÷ max(width, 1)))
     len isa Integer && len >= 1 || throw(ArgumentError("The number of rows of a tile is 1 or more, but it is $len."))
     kards = Card{<:Any}[]
     for card in getfield(table, :cards)

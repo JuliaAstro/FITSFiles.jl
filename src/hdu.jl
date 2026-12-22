@@ -13,6 +13,9 @@ abstract type AbstractHDU end
 #  A list of cards, whose element type is that of the cards that it is made from, e.g., [Card("A", 1)] is a Vector{Card{Value{Int64}}}, and not a Vector{Card}
 const Cards = Vector{<:Card{<:Any}}
 
+#  The types of the algorithms are in the files of src/compression, which are included after this file, as is the docstring of this one (compression.jl)
+abstract type CompressionType end
+
 #   HDU type
 """
 	HDU{T}(cards, data)
@@ -81,7 +84,9 @@ struct HDU{S <: AbstractHDU}
 	data::Union{AbstractArray, LazyArray, Tuple, NamedTuple, Missing}
 	"The world-coordinate systems (WCS) of the header, as a `NamedTuple` of the [`WCS`](@ref) of each version that it has, which are made when the HDU is: `default` for the primary description, and `A` to `Z` for the alternative descriptions. A table has those of the pixel list the same way, and the image in the cells of a column of a binary table as a `NamedTuple` of its versions under the name of the column, e.g., `hdu.wcs.flux.default`"
 	wcs::NamedTuple
-	HDU{S}(cards, data, wcs = ()) where S <: AbstractHDU = new{S}(cards, data, makewcs(S, cards, wcs))
+	"The compression that the HDU was made with, which has what the header does not say, e.g., the level of `Gzip`, or nothing"
+	compression::Union{CompressionType, Nothing}
+	HDU{S}(cards, data, wcs = (), compression = nothing) where S <: AbstractHDU = new{S}(cards, data, makewcs(S, cards, wcs), compression)
 end
 
 const BLOCKLEN    = 2880
@@ -212,13 +217,16 @@ function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing,
 	kards  = createcards!(type, format, fields, kards; kwds...)
 	data   = createdata(type, format, fields; kwds...)
 
-	HDU{type}(kards, data, wcs)
+	HDU{type}(kards, data, wcs, retain(type; kwds...))
 end
 
 
 #  The cards of the keywords of an HDU that is made from data, which override the cards that are given: a type of HDU whose keywords give cards
 #  defines its own (see `HDU(Table, data; columns, formats)`)
 keywordcards!(::Type{<:AbstractHDU}, cards::Cards, data; kwds...) = cards
+
+#  The compression that an HDU keeps from the keywords that it is made with, which a type of HDU whose tiles are compressed defines
+retain(::Type{<:AbstractHDU}; kwds...) = nothing
 
 #  Name the data that is given as tuples. A type of HDU that has data in records of tuples defines its own
 namedata(::Type{<:AbstractHDU}, data, fields, format) = data
@@ -249,7 +257,7 @@ function HDU(type::Type, data::AbstractArray, cards::C = missing; wcs = nothing,
 	kards  = scalecards!(type, kards, data)
 	data   = namedata(type, data, fields, format)
 
-	HDU{type}(kards, data, wcs)
+	HDU{type}(kards, data, wcs, retain(type; kwds...))
 end
 
 function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) where
@@ -279,7 +287,7 @@ function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) wh
 	kards  = scalecards!(type, kards, data)
 	data   = namedata(type, data, fields, format)
 
-	HDU{type}(kards, data, wcs)
+	HDU{type}(kards, data, wcs, retain(type; kwds...))
 end
 
 """
@@ -441,7 +449,7 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	isnothing(data) && return hdu
 	mankeys, _ = getreservedkeys(getfield(hdu, :cards))
 	DataFormat(T, missing, mankeys) == desc.format && isequal(data, readlazy(T, desc)) && return hdu
-	HDU{T}(getfield(hdu, :cards), data, getfield(hdu, :wcs))
+	HDU{T}(getfield(hdu, :cards), data, getfield(hdu, :wcs), getfield(hdu, :compression))
 end
 
 """

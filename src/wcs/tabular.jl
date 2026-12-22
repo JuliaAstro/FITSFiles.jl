@@ -123,7 +123,7 @@ function tabalgorithms(keywords, tables)
 end
 
 #  The HDU with the WCSs
-withwcs(hdu::HDU{S}, wcs) where S = HDU{S}(getfield(hdu, :cards), getfield(hdu, :data), wcs)
+withwcs(hdu::HDU{S}, wcs) where S = HDU{S}(getfield(hdu, :cards), getfield(hdu, :data), wcs, getfield(hdu, :compression))
 
 #  The keywords of the primary header that the WCSs of an extension that has INHERIT = T inherit (Appendix K): those of the observation that the WCSs use and that have no
 #  axis, which are the frame and the rest of the spectrum (EQUINOXa, RADESYSa, SPECSYSa, SSYSOBSa, SSYSSRCa, VELOSYSa, ZSOURCEa, VELANGLa, RESTFRQa, RESTWAVa, and the deprecated EPOCH,
