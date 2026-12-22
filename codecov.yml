@@ -1,0 +1,8 @@
+#  Post the statuses and the comment when the coverage of all three jobs of CI.yml (Julia 1.10, 1, and nightly) is uploaded, since a report of only some of them has fewer lines than the whole one, and fails codecov/project.
+#  A job that fails uploads nothing, so nothing is posted then.
+codecov:
+  notify:
+    after_n_builds: 3
+
+comment:
+  after_n_builds: 3
