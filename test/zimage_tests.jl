@@ -41,6 +41,38 @@
         end
     end
 
+    #  cfitsio has no FZQVALUE in the header, so the values are quantized by the default level when they are written again
+    @testset "floating point, quantized, written again" begin
+        for name in ("rice_float32_dither1", "rice_float64_dither1", "gzip1_float32", "hcompress_float32", "rice_float32_nan")
+            source = fits(joinpath(dir, name * ".fits"))
+            hdu = source[2]
+            hdu.data[2] = 7
+            path = joinpath(mktempdir(), "t.fits")
+            write(path, [source[1], hdu])
+            table = open(io -> (read(io, FITSFiles.HDU); read(io, FITSFiles.HDU; type = FITSFiles.Bintable)), path).data
+            data = fits(path)[2].data
+            defined = .!isnan.(hdu.data)
+            @test isnan.(data) == isnan.(hdu.data)
+            @test any(>(0), table.ZSCALE) && maximum(abs, data[defined] .- hdu.data[defined]) <= maximum(table.ZSCALE)
+        end
+    end
+
+    @testset "floating point, not quantized" begin
+        #  cfitsio says ZQUANTIZ = 'NONE', which is not a value of the standard (Sect. 10.2.1), so it is read with a warning
+        for name in ("gzip1_float32_lossless", "gzip2_float64_lossless")
+            hdu = @test_logs (:warn, r"ZQUANTIZ is \"NONE\"") match_mode = :any compressed(name)
+            data = hdu.data
+            @test isequal(data, expected(name)) && eltype(data) == eltype(expected(name))
+            #  the file that is written from it has the same values
+            path = joinpath(mktempdir(), "t.fits")
+            Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+                write(path, [fits(joinpath(dir, name * ".fits"))[1], hdu])
+                again = fits(path)[2]
+                @test isequal(again.data, data) && again.cards["ZQUANTIZ"] == "NONE"
+            end
+        end
+    end
+
     #  the noise of a tile, which is the least of the three estimates that are not 0 (the noise is the scale of the quantization times the quantization level)
     function stdev(values, nx)
         noise2, noise3, noise5 = FITSFiles.floatnoise(values, nx)
@@ -293,6 +325,27 @@
             values = Float64[1.5i + j for i in 1:8, j in 1:4]
             hdu = roundtrip(FITSFiles.ScaledArray(values, 0.5, 10.0); compression = Gzip{Float64}(), quantize = nothing)
             @test hdu.cards["BSCALE"] == 0.5 && hdu.cards["BZERO"] == 10.0
+        end
+
+        @testset "the level of gzip is that of the compression of the HDU" begin
+            #  the bytes of the tiles of a column of the table of the file that is written
+            tiles(column) = open(path) do io
+                read(io, FITSFiles.HDU)
+                read(io, FITSFiles.HDU; type = FITSFiles.Bintable).data[column]
+            end
+            image = Int32[i * j % 101 + i for i in 1:300, j in 1:4]
+            for (level, shuffle) in ((1, false), (9, false), (9, true))
+                gzip = Gzip{Int32}(; shuffle, level)
+                hdu = roundtrip(image; compression = gzip)
+                @test hdu.data == image && isnothing(hdu.compression)
+                @test tiles(:COMPRESSED_DATA) == [FITSFiles.encode(gzip, image[:, j]) for j in 1:4]
+            end
+            #  the level is that of the tiles that cannot be quantized too
+            image = noise(Float32, 300, 2); image[5, 2] = Inf
+            roundtrip(image; compression = Gzip{Float32}(; level = 9))
+            @test tiles(:GZIP_COMPRESSED_DATA)[2] == FITSFiles.encode(Gzip{Float32}(; level = 9), image[:, 2])
+            #  another HDU that is made of this one has it
+            @test FITSFiles.HDU(Z, image; compression = Gzip{Float32}(; level = 9)).compression.level == 9
         end
 
         @testset "floating-point values are quantized" begin

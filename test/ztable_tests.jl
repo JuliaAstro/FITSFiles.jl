@@ -58,6 +58,8 @@
         records = [(A = Int32(i), B = "r$i") for i in 1:20]
         hdu = roundtrip(records; tilelen = 8)
         @test hdu.data.A == Int32.(1:20) && hdu.data.B == ["r$i" for i in 1:20]
+        #  the tiles are of up to 10 MB of rows if their number is not given, as cfitsio has them
+        @test HDU(ZTable, (D = zeros(1_300_000),)).cards["ZTILELEN"] == 1_250_000
     end
 
     @testset "the algorithms of the columns" begin

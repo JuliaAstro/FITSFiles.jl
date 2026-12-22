@@ -24,7 +24,7 @@ function write_compressed(path, image; comptype, tile = nothing, quantize = noth
     for (key, value) in keywords
         CFITSIO.fits_write_key(f, key, value, "")
     end
-    if any(isnan, image)
+    if any(isnan, image) && quantize != 0
         #  (the NaN are the undefined pixels, which cfitsio quantizes as ZBLANK if it is told which value they have)
         flagged = copy(image); flagged[isnan.(image)] .= NULLFLAG
         CFITSIO.fits_write_pixnull(f, ones(Int, ndims(image)), length(image), vec(flagged), eltype(image)(NULLFLAG))
@@ -119,6 +119,12 @@ end
 #  A tile with an infinite pixel is not quantized, whatever its scale (an absolute one here): the tiles of all +Inf, of -Inf and +Inf, of one Inf, and of none, which cfitsio stores by gzip of level 1
 let img = noise(20, 20); img[:, 1:5] .= Inf32; img[1, 6] = -Inf32; img[2, 6] = Inf32; img[4, 12] = Inf32
     push!(cases, "rice_float32_inf" => (img, (comptype = RICE_1, tile = (20, 5), quantize = -0.5f0, method = SUBTRACTIVE_DITHER_1)))
+end
+#  Floating-point images that are not quantized (a level of 0), which cfitsio compresses without loss and says so in ZQUANTIZ = 'NONE': a tile of numbers that have a noise, one with NaN and infinite pixels, and
+#  one of zeros
+let img = noise(16, 12); img[3, 6] = NaN32; img[10, 7] = Inf32; img[11, 7] = -Inf32; img[:, 9:12] .= 0
+    push!(cases, "gzip1_float32_lossless" => (img, (comptype = GZIP_1, tile = (16, 4), quantize = 0.0f0)))
+    push!(cases, "gzip2_float64_lossless" => (Float64.(img), (comptype = GZIP_2, tile = (16, 4), quantize = 0.0f0)))
 end
 for (name, (image, options)) in cases
     path = joinpath(dir, name * ".fits")

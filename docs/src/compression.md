@@ -105,7 +105,9 @@ julia> open("image.fits", "w") do io
 
 The keywords of the HDU that is made are:
 
-- `compression = Rice{Int32}(; blocksize = 32, npix = 1)`: the compression type, whose parameters are those of the header (`BLOCKSIZE` and `BYTEPIX` of `Rice{T}`, `GZIP_2` for `Gzip(; shuffle = true)`).
+- `compression = Rice{Int32}(; blocksize = 32, npix = 1)`: the compression type, whose parameters are those of the header (`BLOCKSIZE` and `BYTEPIX` of `Rice{T}`, `GZIP_2` for `Gzip{T}(; shuffle = true)`).
+  The `level` of `Gzip{T}`, from 1 (the default, as in cfitsio) to 9 (the smallest), is not a keyword of the header, so the HDU keeps the compression that it is made with (`hdu.compression`); an HDU that is
+  read has none, and its data are compressed again with the level 1.
   The `npix` is set to that of each tile when it is written. A Rice integer has at least the bits of the type of the values of the image, and of the quantized integers (32 bits) of a floating-point
   image, and at most 32; use `Gzip` for 64-bit integers. `NoCompression` (`NOCOMPRESS` is the value of an HDU that remains uncompressed, Table 36, and cfitsio cannot read tiles of it) is not written. `HCompress` is of the tiles of two dimensions (the axes of the tile after
   the second have one pixel) of integers of 32 bits or less, or of the quantized values of a floating-point image: its `scale` and `divisor` are exclusive, and are `ZVAL` of `SCALE` as cfitsio has it: both are 0 for a lossless compression; a `scale` is a floating-point multiple of the RMS noise of each tile (the least of the 2nd, 3rd, and 5th order estimates of
@@ -124,7 +126,8 @@ The keywords of the HDU that is made are:
   is not counted), and the zero is the least value, moved to a multiple of the scale, or, if the tile has a `NaN` or the dither is the second, one that puts the integers just above that of the undefined
   pixels, as cfitsio does it. A negative `quantize` is an absolute scale: the scale of every tile is its absolute value (`quantize = -0.01` is a step of 0.01 whatever the noise, and then only the range
   of the tile is used), which is `FZQVALUE` as well. If it is `nothing`, or 0 (as in `fits_set_quantize_level` of cfitsio), the values are not quantized, which is only for `Gzip`, and they are compressed without loss. A tile that cannot be quantized (a single pixel, an infinite value,
-  a noise of 0, or a range of more than 2^32 of the scale) is compressed without loss by gzip of level 1, as cfitsio does, in the column `GZIP_COMPRESSED_DATA`, with a `ZSCALE` and a `ZZERO` of 0.
+  a noise of 0, or a range of more than 2^32 of the scale) is compressed without loss by gzip, as cfitsio does, in the column `GZIP_COMPRESSED_DATA`, with a `ZSCALE` and a `ZZERO` of 0.
+  The `ZQUANTIZ = 'NONE'` that cfitsio writes for floating-point values that are not quantized is not a value of the standard (Sect. 10.2.1), and is read with a warning.
   The integers, the scales, and the zeros of the tiles are exactly those of cfitsio, for 2700 more images of 5 absolute scales, and for 1440 images of `Float32` and `Float64` of 10 tile shapes, 8 kinds of values (with `NaN`, zeros, and a wide range),
   3 quantization levels, and 3 dithers, but for one thing: cfitsio fuses a multiplication and an addition in the 5th order noise and in the zero of the undefined pixels (on the processors of Apple and
   of ARM that were tested, as the compilers do), and so does Julia here (`fma`), where the cfitsio of a processor that does not may differ in the last bits of `ZSCALE` and `ZZERO`. The same holds for `HCompress`, whose
@@ -138,7 +141,7 @@ The keywords of the HDU that is made are:
 
 A `NaN` of a quantized image is `ZBLANK = -2147483647`, as cfitsio has it, and the undefined values of an integer image are `missing` with the `BLANK` of the header, as for an image. The keywords of the structure of the table
 (`NAXIS1`, `NAXIS2`, `PCOUNT`, `TFORMn`) are made when the HDU is written, from the tiles that are made then, and those of the HDU that is made are those of a table of no values.
-An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again, which is lossy for a quantized image. The files that
+An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again, which is lossy for a quantized image. It is quantized by the `FZQVALUE` of the header, or by the default level of 4 if the header has none, as those of cfitsio. The files that
 are written are read by cfitsio, which gives the same pixels as this package does.
 
 ## Tile-compressed tables
@@ -174,7 +177,7 @@ The keywords of the HDU that is made are:
   the others have that of the keywords `FZALGn` and `FZALGOR` of the header (Sect. 10.3.3), or the algorithm that cfitsio chooses: `RICE_1` for the 32-bit integers, `GZIP_2` for the other numbers, and
   `GZIP_1` for the others. `RICE_1` is for the integers of 1, 2, or 4 bytes, so the other numbers have `GZIP_2`, and the columns of one byte, of strings, of logicals, of bits, and of complex numbers have
   `GZIP_1`, since cfitsio does not read them as shuffled. cfitsio cannot read `NOCOMPRESS`, which is written as the standard says.
-- `tilelen`: the number of rows of a tile, which is `ZTILELEN` of the cards, or `FZTILELN` of the header, or all of the rows (up to 100 MB).
+- `tilelen`: the number of rows of a tile, which is `ZTILELEN` of the cards, or `FZTILELN` of the header, or all of the rows (up to 10 MB, as cfitsio has it).
 
 The keywords of the structure of the compressed table (`NAXIS1`, `NAXIS2`, `PCOUNT`, `TFORMn`) are made when the HDU is written, from the tiles that are made then, and those of the HDU that is made are
 those of a table of no values. An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again. The tables that are written

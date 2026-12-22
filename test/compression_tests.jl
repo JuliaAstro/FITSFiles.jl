@@ -23,7 +23,7 @@ end
         @test Rice{Int16}(; npix = 5) != Rice{Int32}(; npix = 5) && PLIO(; npix = 4) == PLIO(4) && PLIO(; npix = 4).npix == 4
         @test Rice{Int32}(; npix = 8) isa CompressionType && PLIO(; npix = 4) isa CompressionType && HCompress() isa CompressionType && Gzip{Int16}() isa CompressionType &&
             NoCompression{Int16}() isa CompressionType
-        @test Gzip{Int32}() == Gzip{Int32}(false, 6) && Gzip{Int32}().level == 6 && !Gzip{Int32}().shuffle && Gzip{Float32}(; shuffle = true, level = 9) == Gzip{Float32}(true, 9)
+        @test Gzip{Int32}() == Gzip{Int32}(false, 1) && Gzip{Int32}().level == 1 && !Gzip{Int32}().shuffle && Gzip{Float32}(; shuffle = true, level = 9) == Gzip{Float32}(true, 9)
         @test Gzip{Int32}() != Gzip{Float32}() && NoCompression{Int32}() != NoCompression{Float32}()
         @test_throws ArgumentError("The block size of the Rice compression is a positive integer, but it is 0.") Rice{Int32}(0, 4)
         @test_throws ArgumentError("The number of pixels of the Rice compression is a positive integer, but it is 0.") Rice{Int32}(; npix = 0)

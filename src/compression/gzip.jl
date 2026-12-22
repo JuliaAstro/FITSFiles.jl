@@ -2,8 +2,11 @@
 
 using Zlib_jll: libz
 
+#  The level of the compression, which is that of cfitsio: a higher one takes much longer and gains little
+const GZIPLEVEL = 1
+
 """
-    Gzip{T}(; shuffle = false, level = 6)
+    Gzip{T}(; shuffle = false, level = 1)
 
 The gzip compression of the bytes of the values of the type `T` of a tile (`ZCMPTYPE = 'GZIP_1'`, or `'GZIP_2'` if `shuffle` is true, Sect. 10.4.2 of the standard), which are in the big-endian
 order of FITS, where `T` is the type of `BITPIX`. Gzip is the DEFLATE algorithm (LZ77 and Huffman coding, RFC 1952), and has no parameters in the header. `GZIP_2` first shuffles the bytes
@@ -20,7 +23,7 @@ struct Gzip{T <: Number} <: CompressionType
         new{T}(shuffle, level)
     end
 end
-Gzip{T}(; shuffle::Bool = false, level::Integer = 6) where T <: Number = Gzip{T}(shuffle, level)
+Gzip{T}(; shuffle::Bool = false, level::Integer = GZIPLEVEL) where T <: Number = Gzip{T}(shuffle, level)
 
 #  The bytes of the values that have `size` bytes each in order of decreasing significance of the byte, all of the first bytes (the most significant, since they are big-endian), then
 #  all of the second, and so on (Sect. 10.4.2), and the converse

@@ -8,6 +8,8 @@
 
 ### Changed
 
+- The level of `Gzip` is 1 by default, as in CFITSIO, and not 6, so compressed images and tables that use gzip are written faster. Their files differ a little in size from those written before.
+- The tiles of a compressed table have up to 10 MB of rows by default, as in CFITSIO, and not 100 MB.
 - The time keywords (Sect. 9 of the FITS Standard) are verified in every header, and not only with the WCS of an image. Also verified are the case of `TREFPOS` and `TRPOSn`, `TIMESYS = 'TIME'`, the form of `TREFDIR` and `TRDIRn`, and a header that has both `OBSGEO-X`, `-Y`, `-Z` and `OBSGEO-B`, `-L`, `-H`. A problem is a warning when read, and writing it is an error unless `check = false`.
 - A whole floating-point value of `MJDREFI` or `JDREFI`, which must be integers (Sect. 9.2.2 of the FITS Standard), is a warning when it is read, not an error; the value is read as it is. Writing it is still an error unless `check = false`.
 - The values of a single-precision (`E` or `C`) field of a binary table that has a `TZEROn` that is not 0, and of a `Float32` parameter of random groups that has a `PZEROn` that is not 0 or has the name of another parameter, are `Float64` (or `ComplexF64`), and not `Float32`. A parameter of integer groups that shares its name with one of floating-point values is a `Float64` too. Images and the array of random groups are not widened (#179).
@@ -16,6 +18,9 @@
 
 ### Fixed
 
+- The `level` of `Gzip` that a compressed image is made with is that of its tiles, which were written with the default level whatever it was.
+- A floating-point image that CFITSIO compressed without loss, whose header has `ZQUANTIZ = 'NONE'`, is read, with a warning, and is not an error.
+- A quantized floating-point image whose header has no `FZQVALUE`, as those of CFITSIO, is quantized again when its data are read and written, with the default level of 4. It was a `MethodError` for Rice and H-compress, and was compressed without loss by gzip, though the header said that it was quantized.
 - A date with a signed five-digit year (Sect. 9.1.1), e.g., `-04713-11-24T12:00:00`, is a date, and not a warning, and the MJD of a year before -4800 is correct.
 - A date that is split into a `PZEROn` of the Julian day and the fraction of the day, or into two parameters of the same name, no longer loses the time of day when it is read, or becomes 0 when random groups are made or written again (#179).
 - `HDU(Random, data, cards)` takes a `Float64` parameter beside a `Float32` array, if it is read as one.
