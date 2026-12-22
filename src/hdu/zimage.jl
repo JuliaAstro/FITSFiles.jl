@@ -121,6 +121,8 @@ end
 const ZRANDOMLENGTH = 10000
 #  The integer of a pixel of 0.0 in the second dither, which is that of cfitsio (Sect. 10.2.1 of the standard says -2147483647, which is the integer of cfitsio of an undefined pixel)
 const ZEROVALUE = -2147483646
+#  The columns of the compressed bytes of the tiles, and of their masks
+const ZBYTECOLUMNS = ("COMPRESSED_DATA", "GZIP_COMPRESSED_DATA", "NULL_PIXEL_MASK")
 function zrandom()
     values = Vector{Float32}(undef, ZRANDOMLENGTH)
     seed = 1.0
@@ -171,11 +173,12 @@ end
 #  of the index `row + ZDITHER0 - 2` (the files of cfitsio, which the standard describes as `row - 1 + ZDITHER0`, begin the sequence one place earlier, which a file that cfitsio wrote shows). The
 #  sequence goes on to the end of the numbers, 10000, before it is started again at the next of the first numbers, as cfitsio does, and not at 500, as the standard says, which a tile of more than
 #  500 pixels shows
-function ditherrandoms(n::Integer, row::Integer, seed::Integer)
-    randoms = Vector{Float64}(undef, n)
+ditherrandoms(n::Integer, row::Integer, seed::Integer) = ditherrandoms!(Vector{Float64}(undef, n), row, seed)
+
+function ditherrandoms!(randoms::AbstractVector{Float64}, row::Integer, seed::Integer)
     i0 = mod(row - 2 + seed, ZRANDOMLENGTH)
     i1 = trunc(Int, ZRANDOM[i0 + 1] * 500)
-    for k in 1:n
+    for k in eachindex(randoms)
         randoms[k] = ZRANDOM[i1 + 1]
         i1 += 1
         if i1 == ZRANDOMLENGTH
@@ -187,60 +190,108 @@ function ditherrandoms(n::Integer, row::Integer, seed::Integer)
     randoms
 end
 
-#  The values of a tile as the floating-point numbers of its pixels: the quantized integers I of the tile of the row `row` of the table are F = (I - R + 0.5) ZSCALE + ZZERO for the
-#  random number R of the subtractive dither of the tile (Eq. 14 and Sect. 10.2.1), F = I ZSCALE + ZZERO without the dither (Eq. 12), the pixels of ZBLANK are NaN, and
-#  (the multiplication and the addition are fused, as cfitsio has them, which matters if the zero is near the integers: those near the undefined pixels), with the second dither the integer ZEROVALUE is the pixel of 0.0 (the standard says -2147483647, which cfitsio does not write, and is read as 0.0 too)
-function dequantize(ints::AbstractVector{<:Integer}, type::Type, zscale::Real, zzero::Real, quantization::AbstractString, row::Integer, seed::Integer, blank::Union{Integer, Nothing})
-    values = Vector{type}(undef, length(ints))
-    dither = quantization != "NO_DITHER"
-    randoms = dither ? ditherrandoms(length(ints), row, seed) : Float64[]
-    for (k, integer) in enumerate(ints)
-        if !isnothing(blank) && integer == blank
-            values[k] = NaN
-        elseif quantization == "SUBTRACTIVE_DITHER_2" && integer in (ZEROVALUE, -2147483647)
-            values[k] = 0
-        elseif dither
-            values[k] = fma(Float64(integer) - randoms[k] + 0.5, Float64(zscale), Float64(zzero))
-        else
-            values[k] = fma(Float64(integer), Float64(zscale), Float64(zzero))
-        end
+#  The values of a tile as the floating-point numbers of its pixels: the quantized integers I of the tile are F = (I - R + 0.5) ZSCALE + ZZERO for the
+#  random numbers R of the subtractive dither of the tile (Eq. 14 and Sect. 10.2.1), F = I ZSCALE + ZZERO if there are none, which is without the dither (Eq. 12),
+#  the pixels of ZBLANK are NaN, and, if `second` is true, which is the second dither, the integer ZEROVALUE is the pixel of 0.0 (the standard says -2147483647,
+#  which cfitsio does not write, and is read as 0.0 too)
+#  (the multiplication and the addition are fused, as cfitsio has them, which matters if the zero is near the integers: those near the undefined pixels)
+function dequantize!(pixels::AbstractArray{T}, ints::AbstractVector{<:Integer}, zscale::Float64, zzero::Float64, randoms::AbstractVector{Float64}, second::Bool,
+    blank::Union{Integer, Nothing}) where T
+
+    dithered = !isempty(randoms)
+    k = 0
+    for i in eachindex(pixels)
+        k += 1
+        integer = ints[k]
+        value = fma(dithered ? Float64(integer) - randoms[k] + 0.5 : Float64(integer), zscale, zzero)
+        second && (integer == ZEROVALUE || integer == NULLVALUE) && (value = 0.0)
+        pixels[i] = !isnothing(blank) && integer == blank ? T(NaN) : T(value)
     end
-    values
+    pixels
 end
 
-#  The values of the tile of the row `row` of the table: the compressed bytes of the row, decompressed by the algorithm, or the pixels that the table has for the tiles that are not
-#  compressed by it, the pixels that are compressed by gzip (GZIP_COMPRESSED_DATA) and the pixels as they are (UNCOMPRESSED_DATA), as a vector of the pixels of the tile
-function tilepixels(fields::ZImageField, table::NamedTuple, row::Integer, extents::Tuple)
-    type, npix = fields.image.type, prod(extents)
-    compressed = tilecolumn(table, "COMPRESSED_DATA")
-    isnothing(compressed) && throw(ArgumentError("The table of the compressed image has no column COMPRESSED_DATA (Sect. 10.1.3)."))
-    zscale, zzero = tilecolumn(table, "ZSCALE"), tilecolumn(table, "ZZERO")
-    quantized = type <: AbstractFloat && fields.quantization != ZUNQUANTIZED && !isnothing(zscale) && !isnothing(zzero)
-    buffer = compressed[row]
-    if !isempty(buffer)
-        compression = tilecompression(fields, npix, quantized ? Int32 : type)
-        values = vec(decode(compression, buffer))
-        length(values) == npix || throw(ArgumentError("The tile $row of the compressed image has $(length(values)) values, but its size is $(join(extents, "×")) (Sect. 10.1)."))
-        if quantized
-            blank = tilecolumn(table, "ZBLANK")
-            return dequantize(values, type, zscale[row], zzero[row], fields.quantization, row, fields.dither, isnothing(blank) ? fields.blank : blank[row])
-        end
-        offset = pliooffset(fields)
-        iszero(offset) || (values = values .- offset)
-        return type <: Integer ? values .% type : type.(values)
+#  The value of the type of the pixels of a value of a tile: an integer wraps in the type
+cast(::Type{T}, value) where T <: Integer = value % T
+cast(::Type{T}, value) where T = T(value)
+
+#  The values of a tile, less the shift of its integers, in its pixels
+function store!(pixels::AbstractArray{T}, values::AbstractArray, offset::Integer = 0) where T
+    k = firstindex(values) - 1
+    for i in eachindex(pixels)
+        k += 1
+        pixels[i] = cast(T, iszero(offset) ? values[k] : values[k] - offset)
     end
-    gzipped = tilecolumn(table, "GZIP_COMPRESSED_DATA")
-    !isnothing(gzipped) && !isempty(gzipped[row]) && return decode(Gzip{type}(), gzipped[row])
-    uncompressed = tilecolumn(table, "UNCOMPRESSED_DATA")
-    !isnothing(uncompressed) && !isempty(uncompressed[row]) && return Vector{type}(vec(uncompressed[row]))
-    throw(ArgumentError("The tile $row of the compressed image has no values: its row of COMPRESSED_DATA, GZIP_COMPRESSED_DATA, and UNCOMPRESSED_DATA are empty (Sect. 10.1.3)."))
+    pixels
+end
+
+#  The columns of the table of the tiles that are read, which are looked up once: each is nothing if the table does not have it
+struct TileColumns{C, G, U, S, Z, B, M}
+    compressed::C
+    gzipped::G
+    uncompressed::U
+    zscale::S
+    zzero::Z
+    blank::B
+    masks::M
+end
+TileColumns(table::NamedTuple) = TileColumns((tilecolumn(table, name) for name in ("COMPRESSED_DATA", "GZIP_COMPRESSED_DATA", "UNCOMPRESSED_DATA",
+    "ZSCALE", "ZZERO", "ZBLANK", "NULL_PIXEL_MASK"))...)
+
+#  What the tiles of an image are read with, which is the same for all of them: the columns, the compression, and the quantization
+struct TileReader{K <: TileColumns, C <: CompressionType}
+    columns::K
+    compression::C
+    quantized::Bool
+    offset::Int
+    dithered::Bool
+    second::Bool
+    seed::Int
+    blank::Union{Int, Nothing}
+end
+
+#  The arrays that the tiles of one task are read into, which are reused: the values of a tile, the random numbers of its dither, and the workspace of the compression
+struct TileSpace{V, W <: Workspace}
+    values::Vector{V}
+    randoms::Vector{Float64}
+    workspace::W
+end
+TileSpace(compression::CompressionType) = TileSpace(Vector{eltype(compression)}(), Float64[], Workspace(compression))
+Base.close(space::TileSpace) = close(space.workspace)
+
+#  The number of values of a tile is that of its pixels
+checktile(n::Integer, row::Integer, pixels::AbstractArray) = n == length(pixels) ||
+    throw(ArgumentError("The tile $row of the compressed image has $n values, but its size is $(join(size(pixels), "×")) (Sect. 10.1)."))
+
+#  The values of the tile of the row `row` of the table, in `pixels`, which is the part of the image of the tile: the compressed bytes of the row, decompressed by the algorithm, or the pixels that the
+#  table has for the tiles that are not compressed by it, the pixels that are compressed by gzip (GZIP_COMPRESSED_DATA) and the pixels as they are (UNCOMPRESSED_DATA)
+function readtile!(pixels::AbstractArray{T}, reader::TileReader, space::TileSpace, row::Integer) where T
+    columns = reader.columns
+    buffer = columns.compressed[row]
+    if !isempty(buffer)
+        values = resize!(space.values, length(pixels))
+        decode!(values, reader.compression, buffer; space = space.workspace)
+        reader.quantized || return store!(pixels, values, reader.offset)
+        randoms = resize!(space.randoms, reader.dithered ? length(pixels) : 0)
+        ditherrandoms!(randoms, row, reader.seed)
+        blank = isnothing(columns.blank) ? reader.blank : columns.blank[row]
+        return dequantize!(pixels, values, Float64(columns.zscale[row]), Float64(columns.zzero[row]), randoms, reader.second, blank)
+    end
+    gzipped, uncompressed = columns.gzipped, columns.uncompressed
+    values = if !isnothing(gzipped) && !isempty(gzipped[row])
+        decode(Gzip{T}(), gzipped[row])
+    elseif !isnothing(uncompressed) && !isempty(uncompressed[row])
+        uncompressed[row]
+    else
+        throw(ArgumentError("The tile $row of the compressed image has no values: its row of COMPRESSED_DATA, GZIP_COMPRESSED_DATA, and UNCOMPRESSED_DATA are empty (Sect. 10.1.3)."))
+    end
+    checktile(length(values), row, pixels)
+    store!(pixels, values)
 end
 
 #  The mask of the undefined pixels of the tile of the row `row`, which is a vector that is true for each of them, or nothing if the tile has none: the column NULL_PIXEL_MASK has the integers
 #  of the mask (0 for a pixel that is defined, and 1 for one that is not) compressed by the algorithm of ZMASKCMP, in an array that is empty for a tile that has no undefined pixels (Sects. 10.1.3
 #  and 10.2.2). The integers of the mask are the bytes of a gzip stream or of the tile as it is (of any size, which is the number of its bytes by the pixel), and are 8-bit integers of Rice
-function tilemask(fields::ZImageField, table::NamedTuple, row::Integer, npix::Integer)
-    column = tilecolumn(table, "NULL_PIXEL_MASK")
+function tilemask(fields::ZImageField, column, row::Integer, npix::Integer)
     (isnothing(column) || row > length(column) || isempty(column[row])) && return nothing
     buffer = column[row]
     algorithm = fields.maskcompression
@@ -262,44 +313,62 @@ function tilemask(fields::ZImageField, table::NamedTuple, row::Integer, npix::In
     mask .!= 0
 end
 
-#  The values of the tile of the row `row`, whose pixels that the null pixel mask says are undefined are BLANK for the integers, and NaN for the floating-point numbers (Sect. 10.2.2)
-function tilevalues(fields::ZImageField, table::NamedTuple, row::Integer, extents::Tuple)
-    values = tilepixels(fields, table, row, extents)
-    mask = tilemask(fields, table, row, length(values))
-    isnothing(mask) && return values
-    type = eltype(values)
-    if type <: AbstractFloat
-        values[mask] .= NaN
+#  The pixels of the tile of the row `row` that the null pixel mask says are undefined are BLANK for the integers, and NaN for the floating-point numbers (Sect. 10.2.2)
+function masktile!(pixels::AbstractArray{T}, fields::ZImageField, column, row::Integer) where T
+    mask = tilemask(fields, column, row, length(pixels))
+    isnothing(mask) && return pixels
+    if T <: AbstractFloat
+        reshape(pixels, :)[mask] .= NaN
     elseif !isnothing(fields.image.miss)
-        values[mask] .= fields.image.miss % type
+        reshape(pixels, :)[mask] .= fields.image.miss % T
     else
         @warn "The compressed image has a null pixel mask, but its integers have no BLANK for the undefined pixels, which are the values that were read (Sect. 10.2.2)." maxlog = 1
     end
-    values
+    pixels
 end
 
 #  The tiles of the table, which are numbered as the rows, in the order of the axes of the image, the first fastest, are put in the array of the image
 function decompress(fields::ZImageField, table::NamedTuple)
     shape, tile = fields.shape, fields.tile
     N = length(shape)
-    image = Array{fields.image.type, N}(undef, shape...)
-    ntiles = ntuple(d -> cld(shape[d], tile[d]), N)
-    compressed = tilecolumn(table, "COMPRESSED_DATA")
-    isnothing(compressed) && throw(ArgumentError("The table of the compressed image has no column COMPRESSED_DATA (Sect. 10.1.3)."))
-    length(compressed) >= prod(ntiles) || throw(ArgumentError("The compressed image has $(prod(ntiles)) tiles, but its table has $(length(compressed)) rows (Sect. 10.1)."))
-    #  the tiles are decompressed on the threads, and each is put in its own part of the image
-    indices = CartesianIndices(ntiles)
-    Threads.@threads for row in 1:prod(ntiles)
-        index = indices[row]
-        ranges = ntuple(d -> (index[d] - 1) * tile[d] + 1:min(index[d] * tile[d], shape[d]), N)
-        extents = length.(ranges)
-        image[ranges...] = reshape(tilevalues(fields, table, row, extents), extents)
+    type = fields.image.type
+    image = Array{type, N}(undef, shape...)
+    ntiles = prod(ntuple(d -> cld(shape[d], tile[d]), N))
+    columns = TileColumns(table)
+    isnothing(columns.compressed) && throw(ArgumentError("The table of the compressed image has no column COMPRESSED_DATA (Sect. 10.1.3)."))
+    length(columns.compressed) >= ntiles || throw(ArgumentError("The compressed image has $ntiles tiles, but its table has $(length(columns.compressed)) rows (Sect. 10.1)."))
+    quantized = type <: AbstractFloat && fields.quantization != ZUNQUANTIZED && !isnothing(columns.zscale) && !isnothing(columns.zzero)
+    #  (the number of pixels of the compression is that of a whole tile, and the tiles at the edges of the image are smaller)
+    compression = tilecompression(fields, max(prod(tile), 1), quantized ? Int32 : type)
+    reader = TileReader(columns, compression, quantized, pliooffset(fields), fields.quantization != "NO_DITHER", fields.quantization == "SUBTRACTIVE_DITHER_2",
+        fields.dither, fields.blank)
+    decompress!(image, fields, reader, tile)
+end
+
+#  The tiles are decompressed on the threads, each task with its own arrays, and each is put in its own part of the image
+function decompress!(image::Array{T, N}, fields::ZImageField, reader::TileReader, tile::Tuple) where {T, N}
+    extent = ntuple(d -> Int(tile[d]), Val(N))
+    indices = CartesianIndices(ntuple(d -> cld(size(image, d), extent[d]), Val(N)))
+    Threads.@threads for rows in taskranges(length(indices))
+        space = TileSpace(reader.compression)
+        try
+            for row in rows
+                index = indices[row]
+                ranges = ntuple(d -> (index[d] - 1) * extent[d] + 1:min(index[d] * extent[d], size(image, d)), Val(N))
+                pixels = view(image, ranges...)
+                readtile!(pixels, reader, space, row)
+                isnothing(reader.columns.masks) || masktile!(pixels, fields, reader.columns.masks, row)
+            end
+        finally
+            close(space)
+        end
     end
     image
 end
 
 function Base.read(io::IO, ::Type{ZImage}, format::DataFormat, fields::ZImageField; scale::Bool = true, kwds...)
-    table = read(io, Bintable, format, fields.table)
+    #  (the arrays of the compressed bytes are views of the heap, which is read once)
+    table = readviews(field -> uppercase(field.name) in ZBYTECOLUMNS && viewable(field), io, format, fields.table)
     data = decompress(fields, table)
     #  The undefined values are the ones equal to BLANK, and the values are those of the BSCALE and BZERO, as for an image
     data = setmissing(data, fields.image.miss)
@@ -307,6 +376,7 @@ function Base.read(io::IO, ::Type{ZImage}, format::DataFormat, fields::ZImageFie
     values = physical(data, fields.image.type, fields.image.scale, fields.image.zero)
     physicalfloat(fields.image) ? ScaledArray(values, fields.image.scale, fields.image.zero) : values
 end
+
 
 ####    The HDU that is made from an image, and its write
 
