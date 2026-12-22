@@ -13,13 +13,7 @@ abstract type AbstractHDU end
 #  A list of cards, whose element type is that of the cards that it is made from, e.g., [Card("A", 1)] is a Vector{Card{Value{Int64}}}, and not a Vector{Card}
 const Cards = Vector{<:Card{<:Any}}
 
-#  The types of the algorithms are in the files of src/compression, which are included after this file
-"""
-    CompressionType
-
-The abstract type of the compression algorithms, whose fields and type parameters are the parameters of the algorithm. `encode(compression, data)` compresses the `data` of a tile,
-and `decode(compression, buffer)` decompresses the buffer of a tile.
-"""
+#  The types of the algorithms are in the files of src/compression, which are included after this file, as is the docstring of this one (compression.jl)
 abstract type CompressionType end
 
 #   HDU type

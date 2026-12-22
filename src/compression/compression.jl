@@ -7,6 +7,14 @@
 #  `encode` and `decode` also have methods for the values of the fields of binary tables (bintable.jl), whose first argument is the type of the value: `String`, `Bool`, or `BitVector`.
 
 """
+    CompressionType
+
+The abstract type of the compression algorithms, whose fields and type parameters are the parameters of the algorithm. `encode(compression, data)` compresses the `data` of a tile,
+and `decode(compression, buffer)` decompresses the buffer of a tile.
+"""
+CompressionType
+
+"""
     encode(compression::CompressionType, data)
 
 The compressed buffer of the `data` of a tile: the bytes, or the 16-bit integers of `PLIO`. The compression type has everything that the algorithm needs, as its fields and type
