@@ -990,3 +990,12 @@ function decode(hcompress::HCompress, bytes::AbstractVector{UInt8})
     hinv!(a, nx, ny, hcompress.smooth, scale)
     reshape(a .% Int32, ny, nx)
 end
+
+Base.eltype(::Type{HCompress}) = Int32
+
+#  The pixels of the image, in the order of the image, into `data`
+function decode!(data::AbstractVector, hcompress::HCompress, bytes::AbstractVector{UInt8}; space = nothing)
+    image = decode(hcompress, bytes)
+    length(image) == length(data) || throw(ArgumentError("The H-compress bytes are those of $(length(image)) pixels, not of $(length(data))."))
+    copyto!(data, image)
+end

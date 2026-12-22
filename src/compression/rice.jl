@@ -119,134 +119,109 @@ function encode(rice::Rice{T}, data::AbstractVector{<:Integer}) where T
 end
 
 
-"""
-    unary_decode!(encoded::AbstractVector{UInt8}, pos::Integer, buffer::UInt8)
+#  The bits of the bytes of a Rice tile that are read ahead: the next bits of the stream are the highest of `bits`, `count` of which are counted, and `pos` is the first byte that is not counted
+struct BitStream
+    bits::UInt64
+    count::Int
+    pos::Int
+end
 
-Decodes the unary-coded integer starting at element `pos`, bit `buffer`.
-Returns the decoded integer and the updated position.
-"""
-function unary_decode!(encoded::AbstractVector{UInt8}, pos::Integer, buffer::UInt8)
-    value = 0
-    bit = 0
-    while bit == 0
-        if buffer <= 0
+#  The stream with at least 56 bits counted, or with all of the bits that are left
+@inline function refill(bytes::Contiguous{UInt8}, stream::BitStream)
+    bits, count, pos = stream.bits, stream.count, stream.pos
+    if pos + 7 <= length(bytes)
+        #  eight bytes are taken at once, of which those that fit whole are counted
+        word = GC.@preserve bytes ntoh(unsafe_load(Ptr{UInt64}(pointer(bytes, pos))))
+        bits |= word >> count
+        taken = (63 - count) >> 3
+        pos += taken
+        count += 8 * taken
+    else
+        while count <= 56 && pos <= length(bytes)
+            bits |= UInt64(bytes[pos]) << (56 - count)
             pos += 1
-            buffer::UInt8 = 8
-        end
-        if pos > length(encoded)
-            return value, pos, buffer
-        end
-        buffer -= 1
-        bit = (encoded[pos] >> buffer) & 1
-        if bit == 0
-            value += 1
+            count += 8
         end
     end
-    if(buffer <= 0)
-        pos += 1
-        buffer = 8
-    end
-    return value, pos, buffer
+    BitStream(bits, count, pos)
 end
 
+@noinline truncated() = throw(ArgumentError("The Rice bytes end before the last pixel of the tile."))
 
-"""
-    binary_decode!(encoded::AbstractVector{UInt8}, fs::Integer, pos::Integer, buffer::UInt8)
-
-Decodes a fs-bit binary integer starting at element `pos`, bit `buffer`.
-Returns the decoded integer and the updated position.
-"""
-function binary_decode!(encoded::AbstractVector{UInt8}, fs::Integer, pos::Integer, buffer::UInt8)
-    output = 0
-    bits_to_go = fs
-    while(bits_to_go >= buffer)
-        if(pos > length(encoded))
-            return output, pos, buffer
-        end
-        bits_to_go -= buffer
-        bits = encoded[pos] & ((1 << buffer) - 1)
-        output = output | (bits << bits_to_go)
-        pos += 1
-        buffer::UInt8 = 8
+#  The next `n` bits, at most 56, as an integer, and the stream after them
+@inline function readbits(bytes::Contiguous{UInt8}, stream::BitStream, n::Int)
+    if stream.count < n
+        stream = refill(bytes, stream)
+        stream.count < n && truncated()
     end
-    if(bits_to_go > 0)
-        if(pos > length(encoded))
-            return output, pos, buffer
-        end
-        bits = (encoded[pos] >> (buffer - bits_to_go)) & ((1 << bits_to_go) - 1)
-        output = output | bits
-        buffer -= bits_to_go
-    end
-    return output, pos, buffer
+    stream.bits >> (64 - n), BitStream(stream.bits << n, stream.count - n, stream.pos)
 end
 
-
-"""
-    decode_value!(encoded::AbstractVector{UInt8}, fs::Integer, pos::Integer, buffer::UInt8)
-
-Decodes a value using Rice compression with the given fs value.
-"""
-function decode_value!(encoded::AbstractVector{UInt8}, fs::Integer, pos::Integer, buffer::UInt8)
-    q, pos, buffer = unary_decode!(encoded, pos, buffer)
-    r, pos, buffer = binary_decode!(encoded, fs, pos, buffer)
-    value = q << fs | r
-    return resign(value), pos, buffer
+#  The next `n` bits, at most 64, as `readbits`, in two parts if they are more than it reads at once
+@inline function readwide(bytes::Contiguous{UInt8}, stream::BitStream, n::Int)
+    n <= 56 && return readbits(bytes, stream, n)
+    high, stream = readbits(bytes, stream, n - 32)
+    low, stream = readbits(bytes, stream, 32)
+    high << 32 | low, stream
 end
 
-"""
-    resign(value::Integer)
-
-Reverses the unsign function to return a positive or negative integer
-"""
-function resign(value::Integer)
-    if (value & 1) == 0
-        value = value>>1;
-    else
-        value = ~(value>>1);
+#  The number of 0 bits before the next 1 bit (the quotient, which is written in unary), and the stream after the 1 bit
+@inline function countzeros(bytes::Contiguous{UInt8}, stream::BitStream)
+    total = 0
+    n = leading_zeros(stream.bits)
+    while n >= stream.count
+        #  all of the bits that are counted are 0
+        total += stream.count
+        stream = refill(bytes, BitStream(zero(UInt64), 0, stream.pos))
+        stream.count == 0 && truncated()
+        n = leading_zeros(stream.bits)
     end
-    return value
+    total + n, BitStream(stream.bits << (n + 1), stream.count - n - 1, stream.pos)
 end
 
+#  The difference of the positive integer of it (the inverse of the mapping of `riceblock!`), which wraps in the type
+@inline resign(d::U) where U <: Unsigned = (d >> 1) ⊻ -(d & one(U))
 
 """
-    decode_block!(encoded::AbstractVector{UInt8}, decoded::Vector{<:Integer}, pos::Integer, buffer::UInt8, lastpix::Integer, thisblock::Integer, fsmax::Integer, fsbits::Integer)
+    decode!(data::AbstractVector{T}, rice::Rice{T}, encoded; space = nothing) -> data
 
-Decodes the values of a block length thisblock
+Decode the Rice-coded bytes `encoded` into the integers of `data`, in blocks of `rice.blocksize` pixels. The number of pixels is the length of `data`. It allocates no arrays, and needs no
+[`FITSFiles.Workspace`](@ref).
 """
-function decode_block!(encoded::AbstractVector{UInt8}, decoded::Vector{<:Integer}, pos::Integer, buffer::UInt8, lastpix::Integer, thisblock::Integer, fsmax::Integer, fsbits::Integer, iter::Int)
-    #The values wrap in the type of the integers, as the differences of the encoder do
-    type = eltype(decoded)
-    wrap(value) = Int(value % type)
-    #Decode the fs value
-    fs, pos, buffer = binary_decode!(encoded, fsbits, pos, buffer)
-    bbits = 1 << fsbits
-    diff::Int = 0
-
-    #High entropy case, values written directly in binary
-    if(fs > fsmax)
-        for _ in 1:thisblock
-            diff, pos, buffer = binary_decode!(encoded, bbits, pos, buffer)
-            lastpix = wrap(lastpix + resign(diff))
-            decoded[iter] = lastpix
-            iter += 1
-        end
-    #Low entropy case, no values encoded
-    elseif(fs == 0)
-        for _ in 1:thisblock
-            decoded[iter] = lastpix
-            iter += 1
-        end
-    #Standard case, decode from rice compression
-    else
-        for _ in 1:thisblock
-            diff, pos, buffer = decode_value!(encoded, fs-1, pos, buffer)
-            lastpix = wrap(lastpix + diff)
-            decoded[iter] = lastpix
-            iter += 1
+function decode!(data::AbstractVector{T}, rice::Rice{T}, encoded::AbstractVector{UInt8}; space = nothing) where T
+    bytes = contiguous(encoded)
+    #  the integers are decoded as unsigned ones, whose differences wrap, as those of the encoder do
+    U = unsignedtype(T)
+    width = 8 * sizeof(T)
+    fsbits = trailing_zeros(width)
+    fsmax = ricefsmax(T)
+    #  the first pixel is written as it is
+    value, stream = readwide(bytes, BitStream(zero(UInt64), 0, 1), width)
+    last = value % U
+    for block in Iterators.partition(eachindex(data), rice.blocksize)
+        code, stream = readbits(bytes, stream, fsbits)
+        #  the code of a block is its split plus 1, 0 if its differences are all 0, and `fsmax + 1` if they are written as they are
+        fs = Int(code) - 1
+        if fs < 0
+            for i in block
+                data[i] = last % T
+            end
+        elseif fs >= fsmax
+            for i in block
+                d, stream = readwide(bytes, stream, width)
+                last += resign(d % U)
+                data[i] = last % T
+            end
+        else
+            for i in block
+                q, stream = countzeros(bytes, stream)
+                r, stream = readbits(bytes, stream, fs)
+                last += resign(((q % UInt64) << fs | r) % U)
+                data[i] = last % T
+            end
         end
     end
-
-    return pos, buffer, lastpix, iter
+    data
 end
 
 """
@@ -254,36 +229,6 @@ end
 
 Decodes the Rice-coded bytes `encoded` into the `rice.npix` integers of the type `T` that they were encoded from, in blocks of `rice.blocksize` pixels.
 """
-function decode(rice::Rice{T}, encoded::AbstractVector{UInt8}) where T
+decode(rice::Rice{T}, encoded::AbstractVector{UInt8}) where T = decode!(Vector{T}(undef, rice.npix), rice, encoded)
 
-    #Assign constants based on the integer type
-    nx = rice.npix
-    nblock = rice.blocksize
-    typelen = sizeof(T) * 8
-    fsmax = ricefsmax(T)
-    fsbits = ndigits(typelen, base = 2) - 1
-    bbits = 1 << fsbits
-
-    #Initialize decoding variables
-    decoded = zeros(T, nx)
-    pos = 1
-    buffer::UInt8 = 8
-    iter = 1
-
-    #Decode the initial value
-    initial, pos, buffer = binary_decode!(encoded, bbits, pos, buffer)
-    lastpix = Int(initial % T)
-
-    #Decode differences one block at a time
-    thisblock = nblock
-    i = 0
-    while i < nx
-        if nx-i < nblock
-            thisblock = nx-i
-        end
-        pos, buffer, lastpix, iter = decode_block!(encoded, decoded, pos, buffer, lastpix, thisblock, fsmax, fsbits, iter)
-        i += nblock
-    end
-
-    return decoded
-end
+Base.eltype(::Type{Rice{T}}) where T = T

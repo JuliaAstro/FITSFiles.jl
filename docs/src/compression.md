@@ -40,6 +40,8 @@ FITSFiles.HCompress
 FITSFiles.HCompressError
 FITSFiles.encode
 FITSFiles.decode
+FITSFiles.decode!
+FITSFiles.Workspace
 FITSFiles.gunzip
 FITSFiles.uncompress
 ```
@@ -47,7 +49,8 @@ FITSFiles.uncompress
 The encoders work in one pass, for speed: the bits are put in an array of the largest size that they can have (a little more than the bytes of the integers for `Rice`, 3 codes a pixel for `PLIO`, and the
 bits of the planes and the signs for `HCompress`), from which the bytes that are filled are copied to the array that is returned. `NoCompression` fills its array directly, and `Gzip` compresses with zlib
 (`Zlib_jll`) from a buffer of 2 kilobytes into an array of the bound of the size of its stream, which is copied to the exact size if it is much smaller. `HCompress` also makes the copy of the image that its
-transform changes, and the buffers of its quadtrees. The decoders allocate the array that they return (`Gzip` reads its size from the end of the stream, and inflates into it).
+transform changes, and the buffers of its quadtrees. The decoders allocate the array that they return (`Gzip` reads its size from the end of the stream, and inflates into it). `FITSFiles.decode!` decompresses into an array that it is given,
+and reuses a `FITSFiles.Workspace`, which is how the tiles of an image or a table are read, one workspace for each task.
 
 The bytes of `Rice` (825 tiles of 1 to 257 pixels, in blocks of 1 to 32, of 8-, 16- and 32-bit integers), the list of `PLIO` (196 tiles, of values as large as 30000) and the bytes of `HCompress` are those of `fits_rcomp`,
 `pl_p2li` and `fits_hcompress` of cfitsio for every tile that was compared, and for `HCompress` (575 images of 1 to 200 pixels per side, of 5 kinds of values, and 5 scales, and 648 more images of 3 types, 7 tile sizes, 4 noises, and 9 scales, which are multiples of the noise, divisors, and 0), and cfitsio decodes the

@@ -307,6 +307,52 @@ end
         @test occursin("HCompressError", sprint(showerror, HCompressError("the message"))) && occursin("the message", sprint(showerror, HCompressError("the message")))
     end
 
+    ####    Decompression into arrays    ####
+
+    @testset "decode!" begin
+        #  every compression decodes into the array that it is given, whose length is the number of values, with a workspace that is reused
+        values = Int16.(draw(3000, -300, 300))
+        for compression in (Rice{Int16}(; npix = 3000), Gzip{Int16}(), Gzip{Int16}(; shuffle = true), NoCompression{Int16}(), PLIO(; npix = 3000), HCompress())
+            data = compression isa PLIO ? abs.(values) : compression isa HCompress ? reshape(values, 60, 50) : values
+            bytes = encode(compression, data)
+            space = FITSFiles.Workspace(compression)
+            out = Vector{eltype(compression)}(undef, 3000)
+            @test FITSFiles.decode!(out, compression, bytes) === out && out == vec(data)
+            @test FITSFiles.decode!(fill!(out, 0), compression, bytes; space) == vec(data)
+            @test FITSFiles.decode!(fill!(out, 0), compression, bytes; space) == vec(data)
+            #  (the bytes may be a view of others)
+            @test FITSFiles.decode!(fill!(out, 0), compression, view([bytes[1]; bytes], 2:length(bytes) + 1); space) == vec(data)
+            close(space)
+        end
+        #  a view of a range of an array, and an array of another type of PLIO
+        stream = encode(Gzip{Int16}(), values)
+        larger = zeros(Int16, 3002)
+        @test FITSFiles.decode!(view(larger, 2:3001), Gzip{Int16}(), stream) == values && larger[1] == larger[end] == 0
+        @test FITSFiles.decode!(zeros(Int16, 3000), PLIO(; npix = 3000), encode(PLIO(; npix = 3000), abs.(values))) == abs.(values)
+        #  the arrays are of the number of values of the bytes
+        @testthrows ArgumentError "2999 values of the type Int16" FITSFiles.decode!(zeros(Int16, 2999), Gzip{Int16}(), stream)
+        @testthrows ArgumentError "those of 2 values, not of 3" FITSFiles.decode!(zeros(Int16, 3), NoCompression{Int16}(), zeros(UInt8, 4))
+        @testthrows ArgumentError "are those of 4 pixels, not of 3" FITSFiles.decode!(zeros(Int32, 3), HCompress(), encode(HCompress(), Int16[1 2; 3 4]))
+        #  a gzip stream that other bytes follow, whose last bytes are not its size
+        @testthrows ArgumentError "not the 8000 that the last bytes say" decode(Gzip{Int16}(), [stream; UInt8[0x40, 0x1f, 0, 0]])
+        #  Rice bytes that are cut short, in the block of a split, in the first value, and in a unary quotient
+        rice = Rice{Int16}(; npix = 3000)
+        bytes = encode(rice, values)
+        for count in (0, 1, 2, length(bytes) ÷ 2, length(bytes) - 1)
+            @testthrows ArgumentError "end before the last pixel" decode(rice, bytes[1:count])
+        end
+        @testthrows ArgumentError "end before the last pixel" decode(Rice{Int32}(; npix = 32), UInt8[0, 0, 0, 0, 0x08, 0, 0])
+        #  quotients that are longer than the 64 bits that are read ahead
+        spikes = zeros(Int32, 512); spikes[100] = 2_000_000; spikes[end] = -5
+        long = Rice{Int32}(; blocksize = 256, npix = 512)
+        @test decode(long, encode(long, spikes)) == spikes
+        #  every number of pixels, which ends the bytes at every place of the eight that are read at once
+        for T in (Int8, Int16, Int32, Int64), n in 1:40
+            pixels = T.(draw(n, -100, 100))
+            @test decode(Rice{T}(; blocksize = 7, npix = n), encode(Rice{T}(; blocksize = 7, npix = n), pixels)) == pixels
+        end
+    end
+
     ####    the helpers of the bit stream    ####
 
     @testset "bit stream" begin
