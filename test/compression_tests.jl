@@ -322,6 +322,8 @@ end
             @test FITSFiles.decode!(fill!(out, 0), compression, bytes; space) == vec(data)
             #  (the bytes may be a view of others)
             @test FITSFiles.decode!(fill!(out, 0), compression, view([bytes[1]; bytes], 2:length(bytes) + 1); space) == vec(data)
+            #  (or every other byte of others, which are not contiguous)
+            @test FITSFiles.decode!(fill!(out, 0), compression, view(repeat(bytes; inner = 2), 1:2:2length(bytes)); space) == vec(data)
             close(space)
         end
         #  a view of a range of an array, and an array of another type of PLIO
