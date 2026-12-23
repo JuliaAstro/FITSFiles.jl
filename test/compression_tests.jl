@@ -187,6 +187,19 @@ end
         #  (the runs that are longer than the largest of an instruction)
         long = vcat(fill(Int16(0), 10000), fill(Int16(9), 9000), Int16[1, 1])
         @test decode(plio(long), encode(plio(long), long)) == long
+        #  zeros that fill the instruction before a lone pixel leave no room in it for the pixel, which has its own (cfitsio writes a list that neither of them reads)
+        for zeros_ in (4094, 4095, 4096, 8190, 12285)
+            lone = vcat(fill(Int16(0), zeros_), Int16[1, 0, 7])
+            @test decode(plio(lone), encode(plio(lone), lone)) == lone
+        end
+        #  a list that is shorter than its header or its instructions say
+        #  the header of an old list has its length in the third integer, and the instructions after it
+        @test decode(PLIO(; npix = 3), Int16[0, 0, 5, 16386, 0]) == Int32[1, 1, 0]
+        list = encode(plio(mask), mask)
+        for damaged in (Int16[], list[1:2], list[1:4], list[1:end - 1], Int16[0, 7, -100, 8, 0, 0, 0, 4097])
+            @test_throws ArgumentError decode(plio(mask), damaged)
+        end
+        list = encode(plio(mask), mask)
         #  the values that are more than 4095 are written as the remainder and the quotient, and are decoded as they were (the first implementation had the precedence of `&` wrong)
         large = Int16.(draw(120, 0, 5000))
         @test decode(plio(large), encode(plio(large), large)) == large
