@@ -4,10 +4,12 @@
 
 ### Added
 
+- Compressed images are written with `compression = NoCompression{T}()` (`NOCOMPRESS`), whose tiles are the bytes of their values. It was an error. cfitsio cannot read such images.
 - `FITSFiles.register!` registers other names of units, e.g., `FITSFiles.register!("DEGREES" => "deg")`, which are then read by `parseunit`, in the comments of cards, and in CUNITn, with Unitful and DynamicQuantities. BUNIT and TUNITn are still checked against the units of the FITS Standard (#178).
 
 ### Changed
 
+- A compressed image that has an axis of no pixels (`ZNAXISn = 0`) is a warning when it is made or read, and an error when it is written, unless `check = false`, since `ZNAXISn` are positive (Sect. 10.1.1).
 - Compressed images and tables are read several times faster where the Rice algorithm, floating-point values that are quantized, or compressed tables are used, and they allocate much less.
 - Images that are compressed with H-compress are written and read faster, and with much less memory. The files and the images that are read are the same.
 - Compressed images that use the Rice algorithm, and floating-point images that are quantized, are written faster, and compressed images use less memory when they are written. The files are the same, byte for byte.

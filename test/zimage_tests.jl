@@ -281,7 +281,6 @@
             #  the cards that are given with an array are those of the original image too, and the HDU of an image of no pixels, or with a scale
             hdu = FITSFiles.HDU(Z, image, Card{<:Any}[Card("SIMPLE", true), Card("EXTEND", true), Card("BITPIX", 16)])
             @test hdu.cards["ZSIMPLE"] === true && hdu.cards["ZEXTEND"] === true && !haskey(hdu.cards, "SIMPLE") && hdu.cards["XTENSION"] == "BINTABLE"
-            @test FITSFiles.HDU(roundtrip(zeros(Int16, 0, 3))).data == zeros(Int16, 0, 3)
             unsigned = UInt16.(image .+ 40000)
             back = FITSFiles.HDU(roundtrip(FITSFiles.HDU(Image, unsigned).data, FITSFiles.HDU(Z, FITSFiles.HDU(Image, unsigned)).cards))
             @test back.data == unsigned && back.cards["BZERO"] == 32768
@@ -490,17 +489,44 @@
             hdu = FITSFiles.HDU(Z, image)
             made = FITSFiles.HDU(hdu.cards)
             @test made isa FITSFiles.HDU{Z} && made.data == zeros(Int16, 6, 4)
-            #  an image of no pixels has no tiles
-            empty = roundtrip(zeros(Int16, 0, 3))
-            @test size(empty) == (0, 3) && ismissing(getfield(empty, :data))
+            #  an image of no pixels has no tiles. Its ZNAXISn are not positive (Sect. 10.1.1), so it is made and read with a warning, and written only if the check is turned off
+            zero = (:warn, r"ZNAXIS1 is 0, but the sizes of the axes of a compressed image are positive")
+            empty = @test_logs zero FITSFiles.HDU(Z, zeros(Int16, 0, 3))
+            @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), empty])
             io = IOBuffer()
-            write(io, empty)
-            @test length(take!(io)) % 2880 == 0
+            @test_logs zero match_mode = :any write(io, [FITSFiles.HDU(Int16[], missing), empty]; check = false)
+            @test length(io.data[1:io.size]) % 2880 == 0
+            back = (@test_logs zero match_mode = :any fits(IOBuffer(take!(io))))[2]
+            @test size(back) == (0, 3) && ismissing(getfield(back, :data))
+            @test FITSFiles.HDU(back).data == zeros(Int16, 0, 3)
+            @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), back])
+        end
+
+        @testset "tiles that are not compressed are written as their bytes (NOCOMPRESS)" begin
+            for T in (UInt8, Int16, UInt16, Int32, Int64, Float32, Float64)
+                image = T <: AbstractFloat ? noise(T, 20, 10) : smooth(T, 20, 10)
+                hdu = roundtrip(image; compression = NoCompression{T}(), tile = (8, 4))
+                @test hdu.data == image && eltype(hdu.data) == T && hdu.cards["ZCMPTYPE"] == "NOCOMPRESS"
+                #  (the values are not quantized unless a level is given)
+                @test !haskey(hdu.cards, "ZQUANTIZ") && hdu.cards["TFORM1"][1:3] == "1PB" && hdu.cards["PCOUNT"] == sizeof(T) * length(image)
+                @test FITSFiles.HDU(hdu).data == image
+            end
+            #  quantized values are those of the other algorithms
+            image = noise(Float32, 20, 10)
+            image[3] = NaN
+            hdu = roundtrip(image; compression = NoCompression{Int32}(), quantize = 4)
+            @test hdu.cards["ZQUANTIZ"] == "SUBTRACTIVE_DITHER_1"
+            @test isequal(hdu.data, roundtrip(image; compression = Gzip{Float32}(), quantize = 4).data)
+            #  and the compressed image that was read is written again when its data are changed
+            hdu = roundtrip(smooth(Int16, 20, 10); compression = NoCompression{Int16}())
+            hdu.data[2] = 7
+            path2 = joinpath(mktempdir(), "t.fits")
+            write(path2, [FITSFiles.HDU(Int16[], missing), hdu])
+            @test fits(path2)[2].data == hdu.data && fits(path2)[2].cards["ZCMPTYPE"] == "NOCOMPRESS"
         end
 
         @testset "what is not written" begin
             image = smooth(Int16, 20, 10)
-            @test_throws ArgumentError("The tiles that are not compressed are not written: NOCOMPRESS is the value of an HDU that remains uncompressed (Table 36 of the standard), and cfitsio cannot read tiles of it. Use an image HDU, or GZIP.") FITSFiles.HDU(Z, image; compression = NoCompression{Int16}())
             #  the tiles of H-compress are of two dimensions, and of integers
             @test_throws ArgumentError FITSFiles.HDU(Z, smooth(Int32, 8, 6, 4); compression = FITSFiles.HCompress(), tile = (8, 6, 2))
             @test_throws ArgumentError FITSFiles.HDU(Z, noise(Float32, 9, 5); compression = FITSFiles.HCompress(), quantize = nothing)
@@ -605,7 +631,7 @@
             cards = Card{<:Any}[Card("ZIMAGE", true), Card("ZBITPIX", 16), Card("ZNAXIS", 2), Card("ZNAXIS1", 0), Card("ZNAXIS2", 3), Card("ZCMPTYPE", "RICE_1")]
             table = (COMPRESSED_DATA = [UInt8[]],)
             write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(FITSFiles.Bintable, table, cards; variable = (; COMPRESSED_DATA = "P"))])
-            @test size(fits(path)[2].data) == (0, 3)
+            @test size((@test_logs (:warn, r"ZNAXIS1 is 0") match_mode = :any fits(path))[2].data) == (0, 3)
             cards[4] = Card("ZNAXIS1", -5)
             write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(FITSFiles.Bintable, table, cards; variable = (; COMPRESSED_DATA = "P"))])
             @test_throws ArgumentError fits(path)[2].data

@@ -75,8 +75,18 @@ function verify!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::A
     cards = verify!(Bintable, cards, mankeys, reskeys)
     verifyinteger(mankeys, r"^(ZBITPIX|ZNAXIS\d*|ZPCOUNT)$")
     verifyinteger(reskeys, r"^(ZTILE\d+|ZDITHER0|ZGCOUNT|ZBLANK)$")
+    verifyaxes(mankeys, reskeys)
     cards
 end
+
+#  The sizes of the axes of the image are positive (Sect. 10.1.1). This is verified too when an HDU is made from an image (see `verifycards!`)
+function verifyaxes(mankeys::AbstractDict, reskeys::AbstractDict)
+    for d in 1:get(mankeys, "ZNAXIS", 0)
+        value = get(() -> get(reskeys, "ZNAXIS$d", nothing), mankeys, "ZNAXIS$d")
+        value isa Integer && value == 0 && @problem "ZNAXIS$d is 0, but the sizes of the axes of a compressed image are positive (Sect. 10.1.1). It is read as it is."
+    end
+end
+verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); cards)
 
 #  The format of the data on the disk is that of a binary table
 DataFormat(::Type{ZImage}, data::Union{Missing, AbstractArray}, mankeys::Dict{S, V}) where {S <: AbstractString, V <: ValueType} = DataFormat(Bintable, missing, mankeys)
@@ -509,12 +519,16 @@ retain(::Type{ZImage}; compression = nothing, kwds...) = compression
 level(gzip::Gzip) = gzip.level
 level(::Union{CompressionType, Nothing}) = GZIPLEVEL
 
+#  The quantization level of floating-point values if none is given, which is none for the tiles that are not compressed, whose values are those of the image
+quantizelevel(::CompressionType) = ZQUANTIZELEVEL
+quantizelevel(::NoCompression) = nothing
+
 #  The cards of the HDU that is made from an image: the cards that are given, except the keywords that the image and its compression give, and the structure of the table of the tiles, then those of the
 #  image and the compression (`compression` is the type of compression of the tiles, `tile` their size, `quantize` the quantization of floating-point values in units of their noise, or a negative scale (the absolute value is the step), which is not
 #  done if nothing or 0, `dither` is the dither of the quantization, 0 for none, 1 and 2 for the subtractive dithers, and `seed` is the seed of the dither, which is the keyword ZDITHER0, and `mask`
 #  is the algorithm of the masks of the undefined pixels of a lossy compression (H-compress with a scale), which is ZMASKCMP, or nothing for no masks)
 function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compression::CompressionType = Rice{Int32}(; blocksize = 32, npix = 1), tile = nothing,
-    quantize::Union{Real, Nothing} = ZQUANTIZELEVEL, dither::Integer = 1, seed::Integer = 1, mask::Union{AbstractString, Nothing} = "PLIO_1", kwds...)
+    quantize::Union{Real, Nothing} = quantizelevel(compression), dither::Integer = 1, seed::Integer = 1, mask::Union{AbstractString, Nothing} = "PLIO_1", kwds...)
 
     stored = data isa ScaledArray ? data.parent : data
     type = storedtype(nonmissingtype(eltype(stored)))
@@ -536,8 +550,6 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     dither in 0:2 || throw(ArgumentError("The dither is 0 for none, 1 for the first subtractive dither, or 2 for the second, but it is $dither (Sect. 10.2.1)."))
     seed in 1:ZRANDOMLENGTH || throw(ArgumentError("The seed of the dither is from 1 to $ZRANDOMLENGTH, but it is $seed (Sect. 10.2.1)."))
     zcmptype, parameters = compressionkeys(compression)
-    #  The algorithms that are not written
-    compression isa NoCompression && throw(ArgumentError("The tiles that are not compressed are not written: NOCOMPRESS is the value of an HDU that remains uncompressed (Table 36 of the standard), and cfitsio cannot read tiles of it. Use an image HDU, or GZIP."))
     #  The tiles are compressed as integers of the size of the type of the image, or of 32 bits if they are quantized
     if compression isa Rice
         size_ = sizeof(riceinteger(compression))
@@ -555,8 +567,8 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
         #  (cfitsio does not allow it, and uses the first dither instead: the integer of a pixel of 0.0 would be changed by a lossy compression)
         quantized && dither == 2 && throw(ArgumentError("The H-compress compression does not keep the pixels of 0.0 of the second dither, which cfitsio does not allow either: use dither = 1, or 0."))
     end
-    if floating && !quantized && !(compression isa Gzip)
-        throw(ArgumentError("The floating-point values that are not quantized (quantize = nothing) are compressed without loss by GZIP, not by $zcmptype."))
+    if floating && !quantized && !(compression isa Union{Gzip, NoCompression})
+        throw(ArgumentError("The floating-point values that are not quantized (quantize = nothing) are compressed without loss by GZIP or not compressed, but not by $zcmptype."))
     end
     rows = prod(cld.(shape, tile))
     table = HDU(Bintable, tilecolumns(compression isa PLIO ? Int16[] : UInt8[], rows, quantized); variable = (; COMPRESSED_DATA = "P"))
