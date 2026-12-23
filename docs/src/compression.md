@@ -72,6 +72,7 @@ The undefined pixels of a lossy compression (H-compress with a scale) are not ke
 `NULL_PIXEL_MASK` row (empty for a tile that has no undefined pixel), its pixels are `missing` for an integer image (they are `BLANK`, which the image must have) and `NaN` for a floating-point one, whatever
 the values that the compression gave them. The algorithm of the masks is `ZMASKCMP`: `PLIO_1`, `GZIP_1`, `GZIP_2`, `RICE_1` (of 8-bit integers), or `NOCOMPRESS`, whose integers are of any size. cfitsio does not
 read or write this column, so the masks that are written here are read by this package only (a file with masks has the values of the undefined pixels of its tiles that were changed to the mean of the others).
+The data of an HDU that was read and that are compressed again have masks for their undefined pixels whether or not the file had them, which are `PLIO_1` if it had no `ZMASKCMP`.
 
 The keywords of the structure of the original image are kept in the header (Sect. 10.1.1): `ZSIMPLE`, `ZEXTEND`, and `ZBLOCKED` for a primary array, `ZTENSION`, `ZPCOUNT`, and `ZGCOUNT` for an IMAGE extension, and
 `ZHECKSUM` and `ZDATASUM`, with the values and the comments of `SIMPLE`, `EXTEND`, `BLOCKED`, `XTENSION`, `PCOUNT`, `GCOUNT`, `CHECKSUM`, and `DATASUM`, and the comments of `BITPIX`, `NAXIS`, and `NAXISn` are those of `ZBITPIX`, `ZNAXIS`, and `ZNAXISn`. `HDU(ZImage, hdu)` compresses the image of a primary or an
@@ -144,7 +145,7 @@ The keywords of the HDU that is made are:
   and then the compression changes the undefined pixels. A tile that has no undefined pixels has an empty mask, and an image that has none has no column `NULL_PIXEL_MASK` and no `ZMASKCMP`. The pixels of a mask
   are replaced by the mean of the others in the tile that is compressed.
 
-A `NaN` of a quantized image is `ZBLANK = -2147483647`, as cfitsio has it, and the undefined values of an integer image are `missing` with the `BLANK` of the header, as for an image. The keywords of the structure of the table
+A `NaN` of a quantized image is `ZBLANK = -2147483647`, as cfitsio has it (the keyword is in the header only if the image has a `NaN`), and the undefined values of an integer image are `missing` with the `BLANK` of the header, as for an image. The keywords of the structure of the table
 (`NAXIS1`, `NAXIS2`, `PCOUNT`, `TFORMn`) are made when the HDU is written, from the tiles that are made then, and those of the HDU that is made are those of a table of no values.
 An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again, which is lossy for a quantized image. It is quantized by the `FZQVALUE` of the header, or by the default level of 4 if the header has none, as those of cfitsio. The files that
 are written are read by cfitsio, which gives the same pixels as this package does.

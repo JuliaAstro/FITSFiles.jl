@@ -27,6 +27,8 @@
 
 ### Fixed
 
+- A compressed image of a lossy H-compress that was read, and whose pixels are set to `missing` or `NaN`, is written with the masks of those pixels (Sect. 10.2.2 of the FITS Standard), whether or not its file had them. The pixels were lost without an error: they were read back as ordinary numbers.
+- A `ZBLANK` of a floating-point compressed image is not kept when the image is compressed again. A value that the new integers of the tiles had was read as `NaN`.
 - The comments of `BITPIX`, `NAXIS`, and `NAXISn` of a compressed image are kept as those of `ZBITPIX`, `ZNAXIS`, and `ZNAXISn`, and given back to the image that is restored (Sect. 10.1.1). They were lost.
 - A compressed image whose heap is larger than 2.1 GB is written with 64-bit array descriptors (`1Q`), and is not an error (Sect. 10.1.3).
 - The parameters of a compressed image are read up to `ZNAME999`, and not `ZNAME99`, and a number that is written as a character string is that number. Other strings were ignored, and the tiles were decompressed with the default; they are now an `ArgumentError`.

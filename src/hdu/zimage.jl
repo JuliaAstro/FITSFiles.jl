@@ -838,9 +838,18 @@ function writetiles!(columns::NamedTuple, writer::TileWriter{V, I, N}) where {V,
     Threads.@threads for rows in taskranges(length(indices)) writerows!(columns, writer, indices, rows) end
 end
 
+#  The algorithm of the masks of the undefined pixels of a lossy compression (Sect. 10.2.2), or nothing for none. An HDU that is made (`compression` is that which it was made with) has none
+#  if its `mask` is nothing, which it does not have in ZMASKCMP. An HDU that is read has them, though the image that was read had no undefined pixels, and no ZMASKCMP
+function maskalgorithm(fields::ZImageField, compression::Union{CompressionType, Nothing})
+    fields.algorithm == "HCOMPRESS_1" && number(fields, "SCALE", 0) != 0 || return nothing
+    fields.maskcompression in ZMASKWRITTEN && return fields.maskcompression
+    #  (a file may have an algorithm that is read and not written)
+    isnothing(compression) || !isnothing(fields.maskcompression) ? first(ZMASKWRITTEN) : nothing
+end
+
 #  The table of the tiles of an image, whose rows are the tiles in the order of the axes of the image, the first fastest, as the table of the compressed HDU has them, and the keyword ZBLANK
 #  if the values that are quantized have NaN, which is nothing if it has none. The undefined pixels of a lossy compression (H-compress with a scale) are in the column NULL_PIXEL_MASK, if the
-#  keyword ZMASKCMP of the cards says how they are compressed (the column is not in the table if no tile has an undefined pixel)
+#  algorithm of `maskalgorithm` compresses them (the column is not in the table if no tile has an undefined pixel)
 function compress(fields::ZImageField, image::AbstractArray, cards::Cards; compression::Union{CompressionType, Nothing} = nothing)
     shape, tile = fields.shape, fields.tile
     gziplevel = level(compression)
@@ -860,22 +869,39 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards; compr
     #  (the columns of the tiles that are not quantized, and of the masks, have no rows if the image cannot have them)
     gzipped = emptycells(UInt8, quantized ? rows : 0)
     zscale, zzero = zeros(rows), zeros(rows)
-    masking = fields.algorithm == "HCOMPRESS_1" && number(fields, "SCALE", 0) != 0 && !isnothing(fields.maskcompression) && fields.maskcompression in ZMASKWRITTEN
-    masks = emptycells(fields.maskcompression == "PLIO_1" ? Int16 : UInt8, masking ? rows : 0)
+    maskcompression = maskalgorithm(fields, compression)
+    masking = !isnothing(maskcompression)
+    masks = emptycells(maskcompression == "PLIO_1" ? Int16 : UInt8, masking ? rows : 0)
     #  (the compression of the largest tile, which is that of all the tiles, since the number of the pixels is that of the values that are compressed)
     pixels = max(prod(tile), 1)
     writer = TileWriter{iszero(offset) ? eltype(image) : Int32}(image, tilecompression(fields, pixels, quantized ? Int32 : type; level = gziplevel), Gzip{type}(; level = gziplevel),
-        ntuple(d -> Int(tile[d]), N), offset, quantized, something(quantize, 0.0), dither, Int(fields.dither), blank, fields.image.miss, masking ? String(fields.maskcompression) : nothing)
+        ntuple(d -> Int(tile[d]), N), offset, quantized, something(quantize, 0.0), dither, Int(fields.dither), blank, fields.image.miss, maskcompression)
     writetiles!((; compressed, gzipped, masks, zscale, zzero), writer)
     columns = Pair{Symbol, Any}[:COMPRESSED_DATA => compressed]
     quantized && any(!isempty, gzipped) && push!(columns, :GZIP_COMPRESSED_DATA => gzipped)
     quantized && push!(columns, :ZSCALE => zscale, :ZZERO => zzero)
     masking && any(!isempty, masks) && push!(columns, :NULL_PIXEL_MASK => masks)
-    (; columns...), blank
+    (; columns...), blank, maskcompression
 end
 
 #  The descriptor of the arrays of the tiles, which is 32-bit (P) if the heap that has all of them can be addressed by it, and 64-bit (Q) otherwise (Sect. 10.1.3)
 heappointer(bytes::Integer) = bytes > typemax(Int32) ? "Q" : "P"
+
+#  The cards of the table of the tiles that are made: those of the HDU without the structure of its table, with ZBLANK if a floating-point image has NaN (`blank` is its integer, or nothing),
+#  and ZMASKCMP if the table has masks (`mask` is their algorithm, or nothing). A ZBLANK of a floating-point image that was read is not kept, since its new integers may have its value
+function tablecards(cards::Cards, fields::ZImageField, blank::Union{Integer, Nothing}, mask::Union{AbstractString, Nothing})
+    floating = fields.image.type <: AbstractFloat
+    kards = Card{<:Any}[card for card in cards if !occursin(ZTABLEKEYS, card.key) && !(card.key == "ZBLANK" && floating) && !(card.key == "ZMASKCMP" && isnothing(mask))]
+    isnothing(blank) || push!(kards, Card("ZBLANK", blank))
+    isnothing(mask) && return kards
+    index = findfirst(card -> card.key == "ZMASKCMP", kards)
+    if isnothing(index)
+        push!(kards, Card("ZMASKCMP", mask))
+    elseif mask != fields.maskcompression
+        kards[index] = Card("ZMASKCMP", mask, kards[index].comment)
+    end
+    kards
+end
 
 #  An HDU that is made from an image is written as the binary table of the tiles that its image is compressed into, as an HDU of the data that are read from a file and are not read is written as it is
 function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, kwds...)
@@ -890,10 +916,8 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, kwds...)
         stored = image isa ScaledArray ? image.parent : image
         values = unsetmissing(storedvalues(stored, fields.image.type, fields.image.scale, fields.image.zero, fields.image.miss; check = get(kwds, :check, true)), fields.image.miss, fields.image.type)
         size(values) == fields.shape || throw(ArgumentError("The array has the size $(size(values)), but the image of the header has the size $(fields.shape) (ZNAXISn). Make an HDU of the array to change it."))
-        table, blank = compress(fields, values, cards; compression = getfield(hdu, :compression))
-        #  (ZMASKCMP is a keyword of the table only if it has the column of the masks)
-        kards = Card{<:Any}[card for card in cards if !occursin(ZTABLEKEYS, card.key) && !(card.key == "ZBLANK" && !isnothing(blank)) && !(card.key == "ZMASKCMP" && !haskey(table, :NULL_PIXEL_MASK))]
-        isnothing(blank) || push!(kards, Card("ZBLANK", blank))
+        table, blank, maskcompression = compress(fields, values, cards; compression = getfield(hdu, :compression))
+        kards = tablecards(cards, fields, blank, haskey(table, :NULL_PIXEL_MASK) ? maskcompression : nothing)
         arrays = Tuple(key for key in (:COMPRESSED_DATA, :GZIP_COMPRESSED_DATA, :NULL_PIXEL_MASK) if haskey(table, key))
         pointer_ = heappointer(sum(sum(sizeof, table[key]; init = 0) for key in arrays))
         return writehdu(io, HDU(Bintable, table, kards; variable = NamedTuple{arrays}(map(_ -> pointer_, arrays))); checksum, kwds...)

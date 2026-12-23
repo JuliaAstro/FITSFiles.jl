@@ -754,6 +754,59 @@
             @test_throws ArgumentError written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{Int16}(), tile) for tile in tiles],), cards("HCOMPRESS_1"))
         end
 
+        @testset "a lossy image that is read is compressed again with masks (Sect. 10.2.2)" begin
+            rough(T, n1, n2) = T[round(Int, 1000 + 30sin(i / 4) * cos(j / 3) + 20sin(7i + 5j + 3i * j) + 9cos(11i - 13j)) for i in 1:n1, j in 1:n2]
+            lossy = FITSFiles.HCompress(; scale = 4)
+            holes = [CartesianIndex(i, i) for i in 3:2:29]
+            undefined(x) = ismissing(x) || isnan(x)
+            #  (each file is new, since the data of an HDU are read from its file)
+            function rewritten(hdu)
+                out = joinpath(mktempdir(), "r.fits")
+                open(io -> write(io, [FITSFiles.HDU(Int16[], missing), hdu]), out, "w")
+                fits(out)[2]
+            end
+            #  the image that is read has no undefined pixel, so its file has no ZMASKCMP, and then some pixels are undefined
+            integers = convert(Matrix{Union{Missing, Int16}}, rough(Int16, 40, 30))
+            for (image, hole, cards) in ((integers, missing, Card{<:Any}[Card("BLANK", -32768)]), (rough(Float32, 40, 30), NaN32, missing))
+                read_hdu = roundtrip(image, cards; compression = lossy, tile = (40, 30))
+                @test !haskey(read_hdu.cards, "ZMASKCMP")
+                #  (no mask and no keyword is made while the pixels are defined)
+                read_hdu.data
+                again = rewritten(read_hdu)
+                @test !haskey(again.cards, "ZMASKCMP") && !any(undefined, again.data)
+                again.data[holes] .= hole
+                back = rewritten(again)
+                @test back.cards["ZMASKCMP"] == "PLIO_1" && findall(undefined, back.data) == holes
+                #  an HDU that is made with no mask has none
+                made = FITSFiles.HDU(Z, image, cards; compression = lossy, tile = (40, 30), mask = nothing)
+                made.data[holes] .= hole
+                @test !haskey(rewritten(made).cards, "ZMASKCMP")
+            end
+            #  the masks of an algorithm that is read and not written, here GZIP_2, whose bytes of the masks are those of GZIP_1, are written by PLIO
+            values = rough(Float32, 40, 30)
+            values[holes] .= NaN32
+            roundtrip(values; compression = lossy, tile = (40, 30), mask = "GZIP_1")
+            bytes = read(path)
+            bytes[findfirst(Vector{UInt8}("'GZIP_1'"), bytes)] = Vector{UInt8}("'GZIP_2'")
+            write(path, bytes)
+            read_hdu = fits(path)[2]
+            @test read_hdu.cards["ZMASKCMP"] == "GZIP_2" && findall(isnan, read_hdu.data) == holes
+            #  (an HDU whose data are not changed is copied as it was)
+            read_hdu.data[1, 2] += 100
+            back = rewritten(read_hdu)
+            @test back.cards["ZMASKCMP"] == "PLIO_1" && findall(isnan, back.data) == holes
+        end
+
+        @testset "ZBLANK is that of the values that are written (Sect. 10.1.3)" begin
+            #  a ZBLANK of another file, which the new integers of an image without NaN may have, is not kept
+            values = noise(Float32, 40, 30)
+            hdu = roundtrip(values, Card{<:Any}[Card("ZBLANK", 0)])
+            @test !haskey(hdu.cards, "ZBLANK") && !any(isnan, hdu.data)
+            values[3, 3] = NaN
+            hdu = roundtrip(values, Card{<:Any}[Card("ZBLANK", 0)])
+            @test hdu.cards["ZBLANK"] == -2147483647 && findall(isnan, hdu.data) == [CartesianIndex(3, 3)]
+        end
+
         @testset "a file that is read is written as it is" begin
             for name in ("rice_int16", "rice_float32_dither1", "gzip1_float32")
                 original = read(joinpath(dir, name * ".fits"))
