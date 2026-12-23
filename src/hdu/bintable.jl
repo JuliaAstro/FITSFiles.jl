@@ -1106,25 +1106,17 @@ function Base.read(io::IO, field::BinaryField, format::DataFormat,
     L, M, N = format.shape[1], first(field.slice)-1, format.shape[2]
     #  Read data array
     if !isnothing(field.pntr)
-        #  The arrays of the rows may have missing values, or be scaled, so they are not all of one type. The heap is the PCOUNT bytes
-        #  of the table after the gap that THEAP leaves (Sect. 7.3.5).
-        heaplen = format.param - max(format.heap - L*N, 0)
-        column = Array{Any}(undef, N)
-        for j = 1:N
-            if leng == 0
-                #  The repeat count 0 is an empty field of zero bytes, which has no descriptor, so the arrays are empty (Sect. 7.3.3.1)
-                col = emptyarray(type)
-            else
-                seek(io, begpos + L*(j-1) + M)
-                K   = Int(ntoh(read(io, field.pntr)))
-                beg = Int(ntoh(read(io, field.pntr)))
-                col = readarray(io, field, begpos + format.heap, K, beg, heaplen, j)
-            end
-            column[j] = scale ? physical(col, type, field.scale, field.zero) : col
+        #  The arrays of the rows may have missing values, or be scaled, so they are not all of one type. The column of no rows has the type of the arrays, which
+        #  an empty one has. The physical values of a TSCAL of 1 and a TZERO of 0 are the stored values
+        cells = scale && !(field.scale == 1 && field.zero == 0) ? cell -> physical(cell, type, field.scale, field.zero) : identity
+        column = if N == 0
+            typeof(cells(emptyarray(type)))[]
+        elseif leng == 0
+            #  The repeat count 0 is an empty field of zero bytes, which has no descriptor, so the arrays are empty (Sect. 7.3.3.1)
+            [cells(emptyarray(type)) for _ in 1:N]
+        else
+            readarrays(cells, io, field, type, field.pntr, format, begpos)
         end
-        #  The column of no rows has the type of the arrays, which an empty one has
-        none = emptyarray(type)
-        column = N == 0 ? typeof(scale ? physical(none, type, field.scale, field.zero) : none)[] : map(identity, column)
     elseif type <: Bool
         #  The bytes of the N rows, which are T, F, or 0 for undefined (Sect. 7.3.3.1)
         column = decode(Bool, permutedims(fieldbytes(io, begpos, L, M, length(field.slice), N)))
@@ -1460,23 +1452,45 @@ end
 #  The array of no elements of a field of the type `type`, which is the value of an array that has no storage
 emptyarray(type::Type) = type <: Bool ? Bool[] : type <: AbstractString ? "" : type <: BitVector ? falses(0) : type[]
 
-#  The elements of the variable-length array of the descriptor (`K`, `beg`) of row `j`, which are read from the heap that begins at the
-#  position `heap` and has `heaplen` bytes. The storage of an array must lie entirely in the heap, and a negative length or offset is
+#  The cells of the rows of a variable-length field, whose descriptors are two integers of the type `P` and whose arrays are of elements of the type `T`, which
+#  are changed by `cells` (e.g., to their physical values). The types are parameters, so that a row allocates only its cell. The heap is the PCOUNT bytes of
+#  the table after the gap that THEAP leaves (Sect. 7.3.5), and is not read whole: each array is read from the stream into its cell.
+function readarrays(cells::F, io::IO, field::BinaryField, ::Type{T}, ::Type{P}, format::DataFormat, begpos::Integer) where {F, T, P <: Integer}
+    L, M, N = format.shape[1], first(field.slice) - 1, format.shape[2]
+    width = length(field.slice)
+    descriptors = vec(fieldbytes(io, begpos, L, M, width, N))
+    heap = begpos + format.heap
+    heaplen = format.param - max(format.heap - L*N, 0)
+    #  the position of the stream, which is moved only to an array that is not right after the one before, and is not known at first
+    at = Ref(-1)
+    map(1:N) do j
+        first = (j - 1)*width + 1
+        K = Int(rawelement(P, descriptors, first, 1))
+        beg = Int(rawelement(P, descriptors, first + sizeof(P), 1))
+        cells(readarray(io, field, T, heap, K, beg, heaplen, at, j))
+    end
+end
+
+#  Move the stream from the position `here` to `there`. A skip forward keeps what the stream has read ahead, which a seek does not
+move!(io::IO, here::Integer, there::Integer) = here < 0 || there < here ? seek(io, there) : there > here ? skip(io, there - here) : io
+
+#  The elements of the variable-length array of the descriptor (`K`, `beg`) of row `j`, which are read from the heap that begins at the position `heap` and
+#  has `heaplen` bytes, and `at` is the position of the stream. The storage of an array must lie entirely in the heap, and a negative length or offset is
 #  not defined (Sect. 7.3.5), so the array is read as empty, with a warning. An array of no elements has no storage.
-function readarray(io::IO, field::BinaryField, heap::Integer, K::Integer, beg::Integer, heaplen::Integer, j::Integer)
-    type = field.type
-    empty = emptyarray(type)
-    K == 0 && return empty
-    inheap(field, K, beg, heaplen, j) || return empty
-    seek(io, heap + beg)
-    if type <: Bool
+function readarray(io::IO, field::BinaryField, ::Type{T}, heap::Integer, K::Int, beg::Int, heaplen::Integer, at::Ref{Int}, j::Integer) where T
+    K == 0 && return emptyarray(T)
+    nbytes = T <: BitVector ? sizeofbitvector(K) : K*heapelementsize(T)
+    inheap(field, K, beg, nbytes, heaplen, j) || return emptyarray(T)
+    move!(io, at[], heap + beg)
+    at[] = heap + beg + nbytes
+    if T <: Bool
         decode(Bool, read(io, K))
-    elseif type <: AbstractString
+    elseif T <: AbstractString
         decode(String, read(io, K))
-    elseif type <: BitVector
-        decode(BitVector, read(io, sizeofbitvector(K)), K)
+    elseif T <: BitVector
+        decode(BitVector, read(io, nbytes), K)
     else
-        values = Vector{type}(undef, K)
+        values = Vector{T}(undef, K)
         read!(io, values)
         #  The values are changed to the byte order of the machine where they are, so they are not copied
         map!(ntoh, values, values)
@@ -1484,9 +1498,8 @@ function readarray(io::IO, field::BinaryField, heap::Integer, K::Integer, beg::I
     end
 end
 
-#  Is the array of the descriptor (`K`, `beg`) of row `j` in the heap? A warning says that it is not (Sect. 7.3.5)
-function inheap(field::BinaryField, K::Integer, beg::Integer, heaplen::Integer, j::Integer)
-    nbytes = field.type <: BitVector ? sizeofbitvector(K) : K*heapelementsize(field.type)
+#  Is the array of the descriptor (`K`, `beg`) of row `j`, which has `nbytes` bytes, in the heap? A warning says that it is not (Sect. 7.3.5)
+function inheap(field::BinaryField, K::Integer, beg::Integer, nbytes::Integer, heaplen::Integer, j::Integer)
     K >= 0 && beg >= 0 && beg + nbytes <= heaplen && return true
     @warn "The array descriptor ($K, $beg) of row $j of field $(field.name) is not in the heap of $heaplen bytes " *
         "(Sect. 7.3.5), so the array is read as empty."
@@ -1504,10 +1517,11 @@ function arrayranges(io::IO, field::BinaryField, format::DataFormat, begpos::Int
     descriptors = vec(fieldbytes(io, begpos, L, M, length(field.slice), N))
     width = length(field.slice)
     ranges = Vector{UnitRange{Int}}(undef, N)
+    size = heapelementsize(field.type)::Int
     for j in 1:N
         K = Int(rawelement(P, descriptors, (j - 1)*width + 1, 1))
         beg = Int(rawelement(P, descriptors, (j - 1)*width + sizeof(P) + 1, 1))
-        ranges[j] = K != 0 && inheap(field, K, beg, heaplen, j) ? (beg + 1:beg + K*heapelementsize(field.type)) : (1:0)
+        ranges[j] = K != 0 && inheap(field, K, beg, K*size, heaplen, j) ? (beg + 1:beg + K*size) : (1:0)
     end
     ranges
 end
