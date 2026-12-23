@@ -95,14 +95,14 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     #  The tiles are the rows of the image if the header does not have their size (Sect. 10.1.1)
     tile = ntuple(d -> Int(get(reskeys, "ZTILE$d", d == 1 ? shape[1] : 1)), naxis)
     all(d -> tile[d] >= 1 || shape[d] == 0, 1:naxis) || throw(ArgumentError("The tiles of a compressed image have 1 pixel or more on each axis, but ZTILEn are $(join(tile, ", ")) (Sect. 10.1.1)."))
-    algorithm = uppercase(strip(String(reskeys["ZCMPTYPE"])))
+    algorithm = word(reskeys, "ZCMPTYPE")
     algorithm in ZIMAGEALGORITHMS || throw(ArgumentError("ZCMPTYPE is $(repr(algorithm)), but it is one of $(join(ZIMAGEALGORITHMS, ", ", " or ")) (Table 36 of the standard)."))
     parameters = Dict{String, Any}()
     for k in 1:99
         haskey(reskeys, "ZNAME$k") || break
-        parameters[uppercase(strip(String(reskeys["ZNAME$k"])))] = get(reskeys, "ZVAL$k", nothing)
+        parameters[word(reskeys, "ZNAME$k")] = get(reskeys, "ZVAL$k", nothing)
     end
-    quantization = uppercase(strip(String(get(reskeys, "ZQUANTIZ", "NO_DITHER"))))
+    quantization = haskey(reskeys, "ZQUANTIZ") ? word(reskeys, "ZQUANTIZ") : "NO_DITHER"
     message = "ZQUANTIZ is $(repr(quantization)), but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1)."
     if quantization == ZUNQUANTIZED
         @warn "$message It is read as cfitsio writes it, for values that are not quantized."
@@ -113,9 +113,16 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     image = FieldFormat(Image, DataFormat(type, prod(shape), shape, 0, 1, 0), reskeys, data)
     blank = get(reskeys, "ZBLANK", nothing)
     #  The algorithm of the masks of the undefined pixels, which are compressed without loss (Sect. 10.2.2)
-    maskcompression = haskey(reskeys, "ZMASKCMP") ? uppercase(strip(String(reskeys["ZMASKCMP"]))) : nothing
+    maskcompression = haskey(reskeys, "ZMASKCMP") ? word(reskeys, "ZMASKCMP") : nothing
     isnothing(maskcompression) || maskcompression in ZMASKALGORITHMS || throw(ArgumentError("ZMASKCMP is $(repr(maskcompression)), but it is one of $(join(ZMASKALGORITHMS, ", ", " or ")), the algorithms without loss (Sect. 10.2.2)."))
     ZImageField(table, image, shape, tile, algorithm, parameters, quantization, Int(get(reskeys, "ZDITHER0", 1)), isnothing(blank) ? nothing : Int(blank), maskcompression)
+end
+
+#  The value of a keyword that names an algorithm or a parameter, which is a string, in upper case and without the spaces around it
+function word(keys::AbstractDict, key::AbstractString)
+    value = keys[key]
+    value isa AbstractString || throw(ArgumentError("$key must be a character string, but its value is $(repr(value))."))
+    uppercase(strip(value))
 end
 
 #  The random numbers of the subtractive dither (Appendix I of the standard): the 10000 values of the generator of Park and Miller (1988) with the seed 1, as 32-bit floating-point numbers
@@ -142,8 +149,13 @@ const ZRANDOM = zrandom()
 function tilecompression(fields::ZImageField, npix::Integer, type::Type; level::Integer = GZIPLEVEL)
     parameters, algorithm = fields.parameters, fields.algorithm
     number(key, default) = (value = get(parameters, key, default); value isa Number ? value : default)
+    function whole(key, default)
+        value = number(key, default)
+        isinteger(value) && typemin(Int) <= value <= typemax(Int) || throw(ArgumentError("The parameter $key of $algorithm must be an integer, but its value is $value."))
+        Int(value)
+    end
     if algorithm == "RICE_1"
-        Rice{integertype(Int(number("BYTEPIX", 4)))}(; blocksize = Int(number("BLOCKSIZE", 32)), npix)
+        Rice{integertype(whole("BYTEPIX", 4))}(; blocksize = whole("BLOCKSIZE", 32), npix)
     elseif algorithm == "GZIP_1"
         Gzip{type}(; shuffle = false, level)
     elseif algorithm == "GZIP_2"
@@ -267,21 +279,22 @@ checktile(n::Integer, row::Integer, pixels::AbstractArray) = n == length(pixels)
 #  table has for the tiles that are not compressed by it, the pixels that are compressed by gzip (GZIP_COMPRESSED_DATA) and the pixels as they are (UNCOMPRESSED_DATA)
 function readtile!(pixels::AbstractArray{T}, reader::TileReader, space::TileSpace, row::Integer) where T
     columns = reader.columns
-    buffer = columns.compressed[row]
+    buffer = tilearray(columns.compressed, listtype(reader.compression), row, "COMPRESSED_DATA")
     if !isempty(buffer)
         values = resize!(space.values, length(pixels))
         decode!(values, reader.compression, buffer; space = space.workspace)
         reader.quantized || return store!(pixels, values, reader.offset)
         randoms = resize!(space.randoms, reader.dithered ? length(pixels) : 0)
         ditherrandoms!(randoms, row, reader.seed)
-        blank = isnothing(columns.blank) ? reader.blank : columns.blank[row]
-        return dequantize!(pixels, values, Float64(columns.zscale[row]), Float64(columns.zzero[row]), randoms, reader.second, blank)
+        blank = isnothing(columns.blank) ? reader.blank : tilenumber(columns.blank, row, "ZBLANK")
+        scale, zero_ = Float64(tilenumber(columns.zscale, row, "ZSCALE")), Float64(tilenumber(columns.zzero, row, "ZZERO"))
+        return dequantize!(pixels, values, scale, zero_, randoms, reader.second, blank)
     end
     gzipped, uncompressed = columns.gzipped, columns.uncompressed
     values = if !isnothing(gzipped) && !isempty(gzipped[row])
-        decode(Gzip{T}(), gzipped[row])
+        decode(Gzip{T}(), tilearray(gzipped, UInt8, row, "GZIP_COMPRESSED_DATA"))
     elseif !isnothing(uncompressed) && !isempty(uncompressed[row])
-        uncompressed[row]
+        tilearray(uncompressed, Real, row, "UNCOMPRESSED_DATA")
     else
         throw(ArgumentError("The tile $row of the compressed image has no values: its row of COMPRESSED_DATA, GZIP_COMPRESSED_DATA, and UNCOMPRESSED_DATA are empty (Sect. 10.1.3)."))
     end
@@ -289,14 +302,31 @@ function readtile!(pixels::AbstractArray{T}, reader::TileReader, space::TileSpac
     store!(pixels, values)
 end
 
+#  The type of the elements of the arrays of the compressed tiles, which are bytes, and the 16-bit integers of its list for PLIO (Sect. 10.4.3)
+listtype(::CompressionType) = UInt8
+listtype(::PLIO) = Int16
+
+#  The array of the row `row` of a column of the table of the tiles, whose elements are of the type `T`, and the number of the row of a column of numbers
+function tilearray(column, ::Type{T}, row::Integer, name::AbstractString) where T
+    array = column[row]
+    array isa AbstractVector{<:T} || throw(ArgumentError("The row $row of the column $name of the compressed image must be an array of $T (Sect. 10.1.3), but it is a $(typeof(array))."))
+    array
+end
+function tilenumber(column, row::Integer, name::AbstractString)
+    value = column[row]
+    value isa Real || throw(ArgumentError("The row $row of the column $name of the compressed image must be a number (Sect. 10.2), but it is a $(typeof(value))."))
+    value
+end
+
 #  The mask of the undefined pixels of the tile of the row `row`, which is a vector that is true for each of them, or nothing if the tile has none: the column NULL_PIXEL_MASK has the integers
 #  of the mask (0 for a pixel that is defined, and 1 for one that is not) compressed by the algorithm of ZMASKCMP, in an array that is empty for a tile that has no undefined pixels (Sects. 10.1.3
 #  and 10.2.2). The integers of the mask are the bytes of a gzip stream or of the tile as it is (of any size, which is the number of its bytes by the pixel), and are 8-bit integers of Rice
 function tilemask(fields::ZImageField, column, row::Integer, npix::Integer)
     (isnothing(column) || row > length(column) || isempty(column[row])) && return nothing
-    buffer = column[row]
     algorithm = fields.maskcompression
     isnothing(algorithm) && throw(ArgumentError("The tile $row of the compressed image has a null pixel mask, but ZMASKCMP, the algorithm that compressed it, is missing (Sect. 10.2.2)."))
+    #  (the arrays are the 16-bit integers of a PLIO list, the bytes of the other algorithms, or the integers of the mask as they are)
+    buffer = tilearray(column, algorithm == "PLIO_1" ? Int16 : algorithm == "NOCOMPRESS" ? Integer : UInt8, row, "NULL_PIXEL_MASK")
     mask = if algorithm == "PLIO_1"
         decode(PLIO(; npix), Vector{Int16}(buffer))
     elseif algorithm == "RICE_1"
@@ -595,7 +625,7 @@ end
 #  I = NINT((F - ZZERO) / ZSCALE + R - 0.5) for the random number R of the subtractive dither, and NINT((F - ZZERO) / ZSCALE) without the dither, a NaN is `NULLVALUE`, and a 0.0 of the second
 #  dither is `ZEROVALUE`. The scale is the least of the noises of the tile (`floatnoise`) over the quantization level `quantize`, or the level itself if it is negative (an absolute scale). The zero is the least value, which is moved to a multiple of the scale,
 #  if the integers are positive (they are all above `NULLVALUE`, if the tile has a NaN or the dither is the second), or the middle of the range if it is too wide. The rows of the tile have `nx`
-#  pixels. The result is nothing if the values cannot be quantized (a tile of one pixel, an infinite value, or a noise that is 0, or a range of more than 2^32 of the scale), which are compressed
+#  pixels. The result is nothing if the values cannot be quantized (a tile of one pixel, an infinite value, or a noise that is 0 or not finite, or a range of more than 2^32 of the scale), which are compressed
 #  without loss.
 function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, dither::Integer, row::Integer, seed::Integer, space::QuantizeSpace{T} = QuantizeSpace{T}()) where T <: AbstractFloat
     npix = length(values)
@@ -606,7 +636,8 @@ function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, di
     #  (the range of a tile of NaN only is, for cfitsio, that of a noise of 1, or the least above the greatest if the scale is absolute)
     minval, maxval = ngood == 0 ? (level < 0 ? (floatmax(T), -floatmax(T)) : (zero(T), one(T))) : extrema(Iterators.filter(!isnan, values))
     delta = quantizescale(values, nx, level, ngood > 0, space.noise)
-    delta == 0 && return nothing
+    #  (the noise of values near the greatest of their type is infinite, and the scale with it, as is that of a level that is too large for a `Float32`)
+    0 < delta < Inf || return nothing
     (maxval - minval) / delta > 2 * 2147483647.0 - RESERVEDVALUES && return nothing
     if ngood != npix || dither == 2
         zero_ = fma(-delta, Float64(NULLVALUE + RESERVEDVALUES), Float64(minval))
@@ -615,8 +646,13 @@ function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, di
         steps = Float64(minval) / delta + 0.5
         zero_ = abs(steps) < typemax(Int64) ? trunc(Int64, steps) * delta : Float64(minval)
     else
-        zero_ = Float64(minval + maxval) / 2
+        #  (the sum of two values near the greatest of their type is not finite, so their halves are added)
+        middle = Float64(minval + maxval) / 2
+        zero_ = isfinite(middle) ? middle : Float64(minval) / 2 + Float64(maxval) / 2
     end
+    isfinite(zero_) || return nothing
+    #  (the zero of a scale that is finer than the precision of the values is rounded by many steps, which the integers may not hold)
+    ngood == 0 || (Float64(minval) - zero_) / delta > ZEROVALUE + 1 && (Float64(maxval) - zero_) / delta < typemax(Int32) || return nothing
     nint(x) = x >= 0 ? trunc(Int32, x + 0.5) : trunc(Int32, x - 0.5)
     randoms = resize!(space.randoms, dither > 0 ? npix : 0)
     dither > 0 && ditherrandoms!(randoms, row, seed)

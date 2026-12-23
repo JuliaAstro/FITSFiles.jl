@@ -15,6 +15,8 @@ function writetable(path, nrows, columns; keywords = ())
         CFITSIO.fits_write_key(f, key, value, "")
     end
     for (j, (_, form, values)) in enumerate(columns)
+        #  a column of no elements has no values to write
+        isnothing(values) && continue
         if occursin("P", form)
             for (row, value) in enumerate(values)
                 CFITSIO.fits_write_col(f, j, row, 1, value)
@@ -58,6 +60,13 @@ vla(n = N) = [
     ("W", "1PD", [Float64[k / i for k in 1:(2 + i % 3)] for i in 1:n]),
     ("I", "1J", Int32[7i for i in 1:n]),
 ]
+#  arrays of complex numbers that gzip makes smaller, some too short to be compressed, and a column of no elements, which cfitsio gives no ZCTYPn
+vlacomplex(n = 100) = [
+    ("C", "1PC", [ComplexF32[complex(k % 3, i % 2) for k in 1:(i % 5 == 0 ? 2 : 20 + i % 3)] for i in 1:n]),
+    ("M", "1PM", [ComplexF64[complex(k % 2, i % 3) for k in 1:(10 + i % 4)] for i in 1:n]),
+    ("X", "0X", nothing),
+    ("S", "16A", ["row$(i)" for i in 1:n]),
+]
 cases = [
     "default" => (fixed(), ()),
     "tiles" => (fixed(), ("FZTILELN" => 70,)),
@@ -69,6 +78,7 @@ cases = [
     "wide_gzip2" => (wide(), ("FZALGOR" => "GZIP_2", "FZTILELN" => 70)),
     "vla" => (vla(), ()),
     "vla_tiles" => (vla(), ("FZTILELN" => 70, "FZALGOR" => "GZIP_1")),
+    "vla_complex" => (vlacomplex(), ()),
 ]
 for (name, (columns, keywords)) in cases
     plain = joinpath(dir, name * ".expected.fits")

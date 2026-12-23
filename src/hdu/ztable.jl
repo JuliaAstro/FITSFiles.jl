@@ -71,14 +71,17 @@ function FieldFormat(::Type{ZTable}, format::DataFormat, reskeys::Dict{S, V}, da
     original = Dict{AbstractString, ValueType}(reskeys)
     algorithms = String[]
     for j in 1:length(table)
-        for key in ("ZFORM$j", "ZCTYP$j")
-            haskey(reskeys, key) || throw(ArgumentError("$key is missing, but TFIELDS is $(length(table)) (Sect. 10.3.1)."))
-        end
+        missed(key) = throw(ArgumentError("$key is missing, but TFIELDS is $(length(table)) (Sect. 10.3.1)."))
+        haskey(reskeys, "ZFORM$j") || missed("ZFORM$j")
         original["TFORM$j"] = reskeys["ZFORM$j"]
-        algorithm = uppercase(strip(String(reskeys["ZCTYP$j"])))
+        #  cfitsio writes no ZCTYPn for a field of no bytes, which has nothing to compress
+        haskey(reskeys, "ZCTYP$j") || tformbytes("ZFORM$j", reskeys["ZFORM$j"]) == 0 || missed("ZCTYP$j")
+        algorithm = haskey(reskeys, "ZCTYP$j") ? word(reskeys, "ZCTYP$j") : "GZIP_1"
         algorithm in ZTABLEALGORITHMS || throw(ArgumentError("ZCTYP$j is $(repr(algorithm)), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5)."))
         push!(algorithms, algorithm)
     end
+    param >= 0 || throw(ArgumentError("ZPCOUNT is the number of bytes of the heap of the table, which is not negative, but it is $param (Sect. 10.3.1)."))
+    nrows == 0 || width <= (typemax(Int) - param) ÷ nrows || throw(ArgumentError("The table of ZNAXIS2 = $nrows rows of ZNAXIS1 = $width bytes has more bytes than can be read (Sect. 10.3.1)."))
     shape = (Int(width), Int(nrows))
     original_format = DataFormat(UInt8, prod(shape) + param, shape, param, 1, Int(get(reskeys, "ZTHEAP", prod(shape))))
     fields = FieldFormat(Bintable, original_format, original, missing; kwds...)
@@ -88,6 +91,10 @@ end
 
 #  The bytes of an element of the field of an algorithm, which is the size of the bytes that are shuffled by GZIP_2, and of the integers of RICE_1: the bytes of a number, and 1 for a complex number, which cfitsio does not shuffle
 shufflesize(field::BinaryField) = field.type <: Union{Bool, AbstractString, BitVector} ? 1 : field.type <: Complex ? 1 : sizeof(field.type)
+
+#  The same for the arrays of a variable-length column, whose single-precision complex numbers cfitsio shuffles as numbers of 8 bytes, though it does not shuffle those of a column of a fixed
+#  size, nor the double-precision ones
+arraysize(field::BinaryField) = field.type <: ComplexF32 ? sizeof(field.type) : shufflesize(field)
 
 #  The bytes of an element of the field, which are those of a number, a character, a logical, or a byte of the bits
 elementbytes(field::BinaryField) = field.type <: Union{Bool, AbstractString, BitVector} ? 1 : sizeof(field.type)
@@ -171,6 +178,8 @@ function decompresscolumn!(buffer::Vector{UInt8}, fields::ZTableField, bytes::Ve
     rowbytes, heap = format.shape[1], format.heap
     rows = (tile - 1) * tilelen + 1:min(tile * tilelen, nrows)
     field = fields.fields[j]
+    #  (a field of no bytes has no values, and its tiles no bytes)
+    isnothing(field.pntr) && isempty(field.slice) && return nothing
     #  the descriptor of the compressed array of the column in the row of the tile
     pntr = fields.table[j].pntr
     isnothing(pntr) && throw(ArgumentError("The column $j of the compressed table is not a variable-length array (TFORM$j), but each of its rows is the compressed bytes of a tile (Sect. 10.3.2)."))
@@ -195,7 +204,7 @@ function decompresscolumn!(buffer::Vector{UInt8}, fields::ZTableField, bytes::Ve
         decode!(descriptors, Gzip{UInt8}(), cell; space = space.gzip)
         n, pair = length(rows), 2 * sizeof(field.pntr)
         length(descriptors) == n * (16 + pair) || throw(ArgumentError("The descriptors of the column $j of the tile $tile are $(length(descriptors)) bytes, but its $n rows have $(n * (16 + pair))."))
-        restorearrays!(buffer, field.pntr, descriptors, bytes, rows, width, first(field.slice), heap, fields.format.heap, algorithm, size, elementbits(field), space, tile, j)
+        restorearrays!(buffer, field.pntr, descriptors, bytes, rows, width, first(field.slice), heap, fields.format.heap, algorithm, arraysize(field), elementbits(field), space, tile, j)
     end
     nothing
 end
@@ -412,6 +421,9 @@ function compressbytes(algorithm::AbstractString, bytes::AbstractVector{UInt8}, 
     end
 end
 
+#  The bytes of the header and the trailer of a gzip stream and of its data of no bytes, so the stream of an array of this many bytes or fewer is not smaller than the array
+const GZIPLEAST = 20
+
 #  The arrays of the rows `rows` of a variable-length column, each compressed by the algorithm, or as it is if that is not smaller, and the bytes of their
 #  descriptors, which are two integers of the type `P` from the byte `start` of the rows of `width` bytes of the table. The elements have `bits` bits, and
 #  those that are shuffled have `size` bytes. `heap` is the byte of the table where the heap begins, and `j` the number of the column
@@ -431,9 +443,9 @@ function compressarrays(::Type{P}, table::AbstractVector{UInt8}, rows::UnitRange
             packed[i] = UInt8[]
         else
             array = view(table, place + 1:place + nbytes)
-            compressed = compressbytes(algorithm, array, size, space)
-            #  an array that is not smaller compressed is not compressed
-            packed[i] = length(compressed) < nbytes ? compressed : Vector{UInt8}(array)
+            #  an array that is not smaller compressed is not compressed, and gzip does not try one that it cannot make smaller
+            compressed = nbytes <= GZIPLEAST && startswith(algorithm, "GZIP") ? nothing : compressbytes(algorithm, array, size, space)
+            packed[i] = !isnothing(compressed) && length(compressed) < nbytes ? compressed : Vector{UInt8}(array)
         end
     end
     packed, original

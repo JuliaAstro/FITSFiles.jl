@@ -1851,6 +1851,8 @@ function verifyfieldkeys(::Type{Bintable}, mankeys::AbstractDict, reskeys::Abstr
     for j = 1:N
         form = get(reskeys, "$formkey$j", nothing)
         isnothing(form) && continue
+        #  (a value of another form is an error, also that of ZFORMn, which the sum of the bytes of a row does not have)
+        tformbytes("$formkey$j", form)
         type = match(TFORMFORM, rstrip(form))[3]
         (haskey(reskeys, "TSCAL$j") || haskey(reskeys, "TZERO$j")) && type in ("A", "L", "X") &&
             @problem "TSCAL$j and TZERO$j must not be used for a field of type $type (Sect. 7.3.2). They are not used."

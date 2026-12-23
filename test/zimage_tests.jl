@@ -384,6 +384,15 @@
             end
             #  a step that is tiny beside the values, whose multiple is not an integer that fits
             @test roundtrip(fill(1.0f0, 100); quantize = -1e-20).data == fill(1.0f0, 100)
+            #  tiles whose scale or zero is not finite, or whose integers do not fit, are compressed without loss
+            big = floatmax(Float64)
+            for (image, options) in ((repeat([1.0, big, big, big], 15), (; dither = 0)), (noise(Float32, 30, 2), (; quantize = -1e40)),
+                    ([i == 2 ? NaN : big for i in 1:60], (; quantize = -1e300)), (Float32[i == 2 ? NaN : 5 for i in 1:60], (; quantize = -1e-20)))
+                @test isequal(roundtrip(image; options...).data, image)
+            end
+            #  the middle of a range of values near the greatest of their type
+            image = Float32[isodd(i) ? 3f38 : 3.2f38 for i in 1:60]
+            @test roundtrip(image; quantize = -6.5e27, dither = 0).data == image
             @test hdu_maxdiff(roundtrip(noise(Float32, 30, 12); compression = Gzip{Int32}()).data, noise(Float32, 30, 12)) < 1
         end
 
@@ -529,6 +538,31 @@
             hdu = FITSFiles.HDU(Z, image)
             hdu = FITSFiles.HDU{Z}(hdu.cards, image[1:10, :], nothing)
             @test_throws ArgumentError write(IOBuffer(), hdu)
+        end
+
+        @testset "what is not read" begin
+            #  the bytes of the file of the image, in which the card of the keyword `key` has the value `value`
+            function damaged(image, key, value; kwds...)
+                io = IOBuffer()
+                write(io, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(Z, image; kwds...)])
+                bytes = take!(io)
+                at = first(findfirst(rpad(key, 8) * "= ", String(copy(bytes))))
+                bytes[at:at + 79] = codeunits(rpad(rpad(key, 8) * "= " * value, 80))
+                bytes
+            end
+            reading(bytes) = fits(IOBuffer(bytes))[2].data
+            image = smooth(Int16, 20, 10)
+            #  the names are character strings, and the parameters of RICE_1 are integers
+            for (key, value) in (("ZCMPTYPE", "8"), ("ZNAME1", "100"), ("ZVAL1", "1.5"), ("ZVAL2", "1.5"))
+                @test_throws ArgumentError reading(damaged(image, key, value))
+            end
+            @test_throws ArgumentError reading(damaged(noise(Float32, 9, 5), "ZQUANTIZ", "T"))
+            #  the arrays of the tiles are of the type of the algorithm, and the scales are numbers
+            @test_throws inloop reading(damaged(image, "ZCMPTYPE", "'HCOMPRESS_1'"; compression = PLIO(; npix = 1), tile = (20, 10)))
+            @test_throws inloop reading(damaged(image, "ZCMPTYPE", "'PLIO_1'"))
+            quantized = FITSFiles.HDU(Z, noise(Float32, 30, 4))
+            column(name) = only(j for j in 1:quantized.cards["TFIELDS"] if quantized.cards["TTYPE$j"] == name)
+            @test_throws inloop reading(damaged(noise(Float32, 30, 4), "TFORM$(column("ZSCALE"))", "'8A'"))
         end
 
         @testset "the null pixel mask of a lossy compression (Sect. 10.2.2)" begin
