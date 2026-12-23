@@ -9,6 +9,8 @@
 
 ### Changed
 
+- The seed of the dither of a quantized image (`ZDITHER0`) is made from the values of the image if `seed` is not given, and is not 1, so that different images have different dithers (Sect. 10.2.1 of the FITS Standard). The bytes of a dithered image that is made differ from those written before.
+- A dithered image without `ZDITHER0`, or with one that is not from 1 to 10000, is a warning when it is read, and an error when it is written, unless `check = false`.
 - A compressed image that has an axis of no pixels (`ZNAXISn = 0`) is a warning when it is made or read, and an error when it is written, unless `check = false`, since `ZNAXISn` are positive (Sect. 10.1.1).
 - Compressed images and tables are read several times faster where the Rice algorithm, floating-point values that are quantized, or compressed tables are used, and they allocate much less.
 - Images that are compressed with H-compress are written and read faster, and with much less memory. The files and the images that are read are the same.
@@ -27,6 +29,8 @@
 
 ### Fixed
 
+- A compressed image of a lossy H-compress that was read, and whose pixels are set to `missing` or `NaN`, is written with the masks of those pixels (Sect. 10.2.2 of the FITS Standard), whether or not its file had them. The pixels were lost without an error: they were read back as ordinary numbers.
+- A `ZBLANK` of a floating-point compressed image is not kept when the image is compressed again. A value that the new integers of the tiles had was read as `NaN`.
 - The comments of `BITPIX`, `NAXIS`, and `NAXISn` of a compressed image are kept as those of `ZBITPIX`, `ZNAXIS`, and `ZNAXISn`, and given back to the image that is restored (Sect. 10.1.1). They were lost.
 - A compressed image whose heap is larger than 2.1 GB is written with 64-bit array descriptors (`1Q`), and is not an error (Sect. 10.1.3).
 - The parameters of a compressed image are read up to `ZNAME999`, and not `ZNAME99`, and a number that is written as a character string is that number. Other strings were ignored, and the tiles were decompressed with the default; they are now an `ArgumentError`.

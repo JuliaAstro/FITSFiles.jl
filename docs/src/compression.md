@@ -72,6 +72,7 @@ The undefined pixels of a lossy compression (H-compress with a scale) are not ke
 `NULL_PIXEL_MASK` row (empty for a tile that has no undefined pixel), its pixels are `missing` for an integer image (they are `BLANK`, which the image must have) and `NaN` for a floating-point one, whatever
 the values that the compression gave them. The algorithm of the masks is `ZMASKCMP`: `PLIO_1`, `GZIP_1`, `GZIP_2`, `RICE_1` (of 8-bit integers), or `NOCOMPRESS`, whose integers are of any size. cfitsio does not
 read or write this column, so the masks that are written here are read by this package only (a file with masks has the values of the undefined pixels of its tiles that were changed to the mean of the others).
+The data of an HDU that was read and that are compressed again have masks for their undefined pixels whether or not the file had them, which are `PLIO_1` if it had no `ZMASKCMP`.
 
 The keywords of the structure of the original image are kept in the header (Sect. 10.1.1): `ZSIMPLE`, `ZEXTEND`, and `ZBLOCKED` for a primary array, `ZTENSION`, `ZPCOUNT`, and `ZGCOUNT` for an IMAGE extension, and
 `ZHECKSUM` and `ZDATASUM`, with the values and the comments of `SIMPLE`, `EXTEND`, `BLOCKED`, `XTENSION`, `PCOUNT`, `GCOUNT`, `CHECKSUM`, and `DATASUM`, and the comments of `BITPIX`, `NAXIS`, and `NAXISn` are those of `ZBITPIX`, `ZNAXIS`, and `ZNAXISn`. `HDU(ZImage, hdu)` compresses the image of a primary or an
@@ -139,12 +140,14 @@ The keywords of the HDU that is made are:
   transform has 64-bit integers as that of cfitsio for 32-bit integers has, so the integers near those of the undefined pixels, and those near the limits of 32 bits, are not changed by the transform of a lossless
   compression (the files are those of cfitsio, tile by tile, for the integers of 32 bits of large values, and for quantized values with undefined pixels).
 - `dither = 1`: the dither of the quantization, 0 for none, 1 for the first subtractive dither (`SUBTRACTIVE_DITHER_1`), and 2 for the second, which keeps the pixels of 0.0 (not for `HCompress`, which a lossy compression would change, and which cfitsio does not allow either).
-- `seed = 1`: the seed of the dither, from 1 to 10000, which is `ZDITHER0`.
+- `seed = nothing`: the seed of the dither, from 1 to 10000, which is `ZDITHER0`. If it is `nothing` it is made from the bytes of the values of the image, so that an image is written the same each time,
+  and different images have different dithers, as Sect. 10.2.1 asks (images that are subtracted or added should not have the same one). A dithered image that is read without `ZDITHER0`, or with one that is
+  not from 1 to 10000, is a warning, and writing it is an error unless `check = false`; a missing seed is read as 1.
 - `mask = "PLIO_1"`: the algorithm of the masks of the undefined pixels (`missing` or `NaN`) of a lossy `HCompress` (a `scale` or a `divisor` that is not 0), `"PLIO_1"` or `"GZIP_1"`, which is `ZMASKCMP`; `nothing` writes no masks,
   and then the compression changes the undefined pixels. A tile that has no undefined pixels has an empty mask, and an image that has none has no column `NULL_PIXEL_MASK` and no `ZMASKCMP`. The pixels of a mask
   are replaced by the mean of the others in the tile that is compressed.
 
-A `NaN` of a quantized image is `ZBLANK = -2147483647`, as cfitsio has it, and the undefined values of an integer image are `missing` with the `BLANK` of the header, as for an image. The keywords of the structure of the table
+A `NaN` of a quantized image is `ZBLANK = -2147483647`, as cfitsio has it (the keyword is in the header only if the image has a `NaN`), and the undefined values of an integer image are `missing` with the `BLANK` of the header, as for an image. The keywords of the structure of the table
 (`NAXIS1`, `NAXIS2`, `PCOUNT`, `TFORMn`) are made when the HDU is written, from the tiles that are made then, and those of the HDU that is made are those of a table of no values.
 An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again, which is lossy for a quantized image. It is quantized by the `FZQVALUE` of the header, or by the default level of 4 if the header has none, as those of cfitsio. The files that
 are written are read by cfitsio, which gives the same pixels as this package does.
