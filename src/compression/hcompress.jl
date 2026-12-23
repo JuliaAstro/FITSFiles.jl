@@ -63,11 +63,12 @@ struct NoiseSpace{T}
     differences3::Vector{T}
     differences5::Vector{T}
     row::Vector{T}
+    scratch::Vector{T}
     medians2::Vector{Float64}
     medians3::Vector{Float64}
     medians5::Vector{Float64}
 end
-NoiseSpace{T}() where T = NoiseSpace(T[], T[], T[], T[], Float64[], Float64[], Float64[])
+NoiseSpace{T}() where T = NoiseSpace(T[], T[], T[], T[], T[], Float64[], Float64[], Float64[])
 
 #  The arrays of a tile whose rows have `nx` pixels: the differences are zeros, and there are no medians
 function Base.resize!(space::NoiseSpace{T}, nx::Integer) where T
@@ -75,8 +76,17 @@ function Base.resize!(space::NoiseSpace{T}, nx::Integer) where T
         fill!(resize!(differences, nx), zero(T))
     end
     resize!(space.row, nx)
+    resize!(space.scratch, nx)
     foreach(empty!, (space.medians2, space.medians3, space.medians5))
     space
+end
+
+#  The value of the rank `k` of the values, which are partly sorted, with the array `scratch`, which is at least as long, where `partialsort!` takes one
+#  (before Julia 1.12 it does not, and makes its own)
+if hasmethod(partialsort!, Tuple{Vector{Int64}, Int, Base.Order.ForwardOrdering}, (:scratch,))
+    select!(values::AbstractVector, k::Integer, scratch::Vector) = partialsort!(values, k, Base.Order.Forward; scratch)
+else
+    select!(values::AbstractVector, k::Integer, scratch::Vector) = partialsort!(values, k)
 end
 
 #  Put the medians of the `nvals` differences of a row, `nvals2` of which are of the 2nd order, in the medians of the rows. The 2nd order differences have values of the rows before, so their
@@ -88,8 +98,8 @@ function Base.push!(space::NoiseSpace, nvals::Integer, nvals2::Integer)
         push!(space.medians5, space.differences5[1])
     else
         nvals2 > 1 && push!(space.medians2, quickselect!(space.differences2, nvals))
-        push!(space.medians3, partialsort!(view(space.differences3, 1:nvals), (nvals + 1) ÷ 2))
-        push!(space.medians5, partialsort!(view(space.differences5, 1:nvals), (nvals + 1) ÷ 2))
+        push!(space.medians3, select!(view(space.differences3, 1:nvals), (nvals + 1) ÷ 2, space.scratch))
+        push!(space.medians5, select!(view(space.differences5, 1:nvals), (nvals + 1) ÷ 2, space.scratch))
     end
     space
 end
