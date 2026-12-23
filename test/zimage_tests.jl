@@ -496,10 +496,14 @@
             io = IOBuffer()
             @test_logs zero match_mode = :any write(io, [FITSFiles.HDU(Int16[], missing), empty]; check = false)
             @test length(io.data[1:io.size]) % 2880 == 0
-            back = (@test_logs zero match_mode = :any fits(IOBuffer(take!(io))))[2]
+            bytes = take!(io)
+            back = (@test_logs zero match_mode = :any fits(IOBuffer(copy(bytes))))[2]
             @test size(back) == (0, 3) && ismissing(getfield(back, :data))
             @test FITSFiles.HDU(back).data == zeros(Int16, 0, 3)
             @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), back])
+            #  with the check turned off, the HDU that was read is written as it was
+            write(io, [FITSFiles.HDU(Int16[], missing), back]; check = false)
+            @test take!(io) == bytes
         end
 
         @testset "tiles that are not compressed are written as their bytes (NOCOMPRESS)" begin
