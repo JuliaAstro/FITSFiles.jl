@@ -807,6 +807,42 @@
             @test hdu.cards["ZBLANK"] == -2147483647 && findall(isnan, hdu.data) == [CartesianIndex(3, 3)]
         end
 
+        @testset "the seed of the dither (Sect. 10.2.1)" begin
+            seed(image; kwds...) = FITSFiles.HDU(Z, image; kwds...).cards["ZDITHER0"]
+            values = noise(Float32, 40, 30)
+            #  it is from the bytes of the values: those of 1, 2, 3, and 4 are 3F800000, 40000000, 40400000, and 40800000, whose sum is 575
+            @test seed(Float32[1 2; 3 4]) == 576
+            @test seed(values) == seed(copy(values)) && seed(values) != seed(2values) && seed(values) in 1:10000
+            @test seed(values; seed = 42) == 42
+            @test_throws ArgumentError seed(values; seed = 0)
+
+            expected = roundtrip(values; seed = 42).data
+            original = read(path)
+            #  the card of ZDITHER0 is replaced by another in the file
+            function patched(card)
+                bytes = copy(original)
+                first_ = first(findfirst(Vector{UInt8}("ZDITHER0="), bytes))
+                bytes[first_:first_ + 79] .= codeunits(rpad(card, 80))
+                write(path, bytes)
+            end
+            for (card, message) in (("COMMENT", r"ZDITHER0, the seed of the dither of the quantized values, is missing"),
+                    ("ZDITHER0=                20042", r"ZDITHER0 is 20042, but the seed of the dither is from 1 to 10000"))
+                patched(card)
+                hdu = (@test_logs (:warn, message) match_mode = :any fits(path))[2]
+                @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), hdu])
+                data = hdu.data
+                #  (a seed of 20042 is that of 42, and a missing seed is 1)
+                @test (data == expected) == (card != "COMMENT")
+                @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), hdu])
+                io = IOBuffer()
+                @test_logs (:warn, message) match_mode = :any write(io, [FITSFiles.HDU(Int16[], missing), hdu]; check = false)
+                @test fits(IOBuffer(take!(io)))[2].data ≈ data rtol = 1e-2
+            end
+            #  there is no seed without a dither
+            hdu = roundtrip(values; dither = 0)
+            @test !haskey(hdu.cards, "ZDITHER0")
+        end
+
         @testset "a file that is read is written as it is" begin
             for name in ("rice_int16", "rice_float32_dither1", "gzip1_float32")
                 original = read(joinpath(dir, name * ".fits"))

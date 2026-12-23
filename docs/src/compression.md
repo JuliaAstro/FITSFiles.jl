@@ -140,7 +140,9 @@ The keywords of the HDU that is made are:
   transform has 64-bit integers as that of cfitsio for 32-bit integers has, so the integers near those of the undefined pixels, and those near the limits of 32 bits, are not changed by the transform of a lossless
   compression (the files are those of cfitsio, tile by tile, for the integers of 32 bits of large values, and for quantized values with undefined pixels).
 - `dither = 1`: the dither of the quantization, 0 for none, 1 for the first subtractive dither (`SUBTRACTIVE_DITHER_1`), and 2 for the second, which keeps the pixels of 0.0 (not for `HCompress`, which a lossy compression would change, and which cfitsio does not allow either).
-- `seed = 1`: the seed of the dither, from 1 to 10000, which is `ZDITHER0`.
+- `seed = nothing`: the seed of the dither, from 1 to 10000, which is `ZDITHER0`. If it is `nothing` it is made from the bytes of the values of the image, so that an image is written the same each time,
+  and different images have different dithers, as Sect. 10.2.1 asks (images that are subtracted or added should not have the same one). A dithered image that is read without `ZDITHER0`, or with one that is
+  not from 1 to 10000, is a warning, and writing it is an error unless `check = false`; a missing seed is read as 1.
 - `mask = "PLIO_1"`: the algorithm of the masks of the undefined pixels (`missing` or `NaN`) of a lossy `HCompress` (a `scale` or a `divisor` that is not 0), `"PLIO_1"` or `"GZIP_1"`, which is `ZMASKCMP`; `nothing` writes no masks,
   and then the compression changes the undefined pixels. A tile that has no undefined pixels has an empty mask, and an image that has none has no column `NULL_PIXEL_MASK` and no `ZMASKCMP`. The pixels of a mask
   are replaced by the mean of the others in the tile that is compressed.

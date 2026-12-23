@@ -9,6 +9,8 @@
 
 ### Changed
 
+- The seed of the dither of a quantized image (`ZDITHER0`) is made from the values of the image if `seed` is not given, and is not 1, so that different images have different dithers (Sect. 10.2.1 of the FITS Standard). The bytes of a dithered image that is made differ from those written before.
+- A dithered image without `ZDITHER0`, or with one that is not from 1 to 10000, is a warning when it is read, and an error when it is written, unless `check = false`.
 - A compressed image that has an axis of no pixels (`ZNAXISn = 0`) is a warning when it is made or read, and an error when it is written, unless `check = false`, since `ZNAXISn` are positive (Sect. 10.1.1).
 - Compressed images and tables are read several times faster where the Rice algorithm, floating-point values that are quantized, or compressed tables are used, and they allocate much less.
 - Images that are compressed with H-compress are written and read faster, and with much less memory. The files and the images that are read are the same.

@@ -32,6 +32,9 @@ const ZIMAGEALGORITHMS = ["RICE_1", "GZIP_1", "GZIP_2", "PLIO_1", "HCOMPRESS_1",
 const ZPARAMETERS = 999
 #  The values of ZQUANTIZ (Sect. 10.2.1), which is NO_DITHER if the header does not have it
 const ZIMAGEQUANTIZATIONS = ["NO_DITHER", "SUBTRACTIVE_DITHER_1", "SUBTRACTIVE_DITHER_2"]
+#  The values of ZQUANTIZ that are dithered, and the seed of a dither that has no ZDITHER0
+const ZDITHERS = ZIMAGEQUANTIZATIONS[2:3]
+const ZSEED = 1
 #  The value of ZQUANTIZ that cfitsio writes for floating-point values that are not quantized, which the standard does not have
 const ZUNQUANTIZED = "NONE"
 #  The quantization level if none is given, in units of the noise of a tile, which is that of cfitsio
@@ -76,6 +79,7 @@ function verify!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::A
     verifyinteger(mankeys, r"^(ZBITPIX|ZNAXIS\d*|ZPCOUNT)$")
     verifyinteger(reskeys, r"^(ZTILE\d+|ZDITHER0|ZGCOUNT|ZBLANK)$")
     verifyaxes(mankeys, reskeys)
+    verifyseed(mankeys, reskeys)
     cards
 end
 
@@ -86,7 +90,20 @@ function verifyaxes(mankeys::AbstractDict, reskeys::AbstractDict)
         value isa Integer && value == 0 && @problem "ZNAXIS$d is 0, but the sizes of the axes of a compressed image are positive (Sect. 10.1.1). It is read as it is."
     end
 end
-verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); cards)
+verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); verifyseed(mankeys, reskeys); cards)
+
+#  The values of a floating-point image that are dithered have the seed of the dither, ZDITHER0, without which they are not those that were quantized (Sect. 10.2.1)
+function verifyseed(mankeys::AbstractDict, reskeys::AbstractDict)
+    quantization = get(reskeys, "ZQUANTIZ", nothing)
+    quantization isa AbstractString && uppercase(strip(quantization)) in ZDITHERS || return
+    get(() -> get(reskeys, "ZBITPIX", 0), mankeys, "ZBITPIX") < 0 || return
+    seed = get(reskeys, "ZDITHER0", nothing)
+    if isnothing(seed)
+        @problem "ZDITHER0, the seed of the dither of the quantized values, is missing (Sect. 10.2.1). The seed is read as $ZSEED."
+    elseif seed isa Integer && !(seed in 1:ZRANDOMLENGTH)
+        @problem "ZDITHER0 is $seed, but the seed of the dither is from 1 to $ZRANDOMLENGTH (Sect. 10.2.1). It is read as it is."
+    end
+end
 
 #  The format of the data on the disk is that of a binary table
 DataFormat(::Type{ZImage}, data::Union{Missing, AbstractArray}, mankeys::Dict{S, V}) where {S <: AbstractString, V <: ValueType} = DataFormat(Bintable, missing, mankeys)
@@ -130,7 +147,7 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     #  The algorithm of the masks of the undefined pixels, which are compressed without loss (Sect. 10.2.2)
     maskcompression = haskey(reskeys, "ZMASKCMP") ? word(reskeys, "ZMASKCMP") : nothing
     isnothing(maskcompression) || maskcompression in ZMASKALGORITHMS || throw(ArgumentError("ZMASKCMP is $(repr(maskcompression)), but it is one of $(join(ZMASKALGORITHMS, ", ", " or ")), the algorithms without loss (Sect. 10.2.2)."))
-    ZImageField(table, image, shape, tile, algorithm, parameters, quantization, Int(get(reskeys, "ZDITHER0", 1)), isnothing(blank) ? nothing : Int(blank), maskcompression)
+    ZImageField(table, image, shape, tile, algorithm, parameters, quantization, Int(get(reskeys, "ZDITHER0", ZSEED)), isnothing(blank) ? nothing : Int(blank), maskcompression)
 end
 
 #  The value of a keyword that names an algorithm or a parameter, which is a string, in upper case and without the spaces around it
@@ -525,10 +542,10 @@ quantizelevel(::NoCompression) = nothing
 
 #  The cards of the HDU that is made from an image: the cards that are given, except the keywords that the image and its compression give, and the structure of the table of the tiles, then those of the
 #  image and the compression (`compression` is the type of compression of the tiles, `tile` their size, `quantize` the quantization of floating-point values in units of their noise, or a negative scale (the absolute value is the step), which is not
-#  done if nothing or 0, `dither` is the dither of the quantization, 0 for none, 1 and 2 for the subtractive dithers, and `seed` is the seed of the dither, which is the keyword ZDITHER0, and `mask`
+#  done if nothing or 0, `dither` is the dither of the quantization, 0 for none, 1 and 2 for the subtractive dithers, and `seed` is the seed of the dither, which is the keyword ZDITHER0 and is from the values of the image if it is nothing, and `mask`
 #  is the algorithm of the masks of the undefined pixels of a lossy compression (H-compress with a scale), which is ZMASKCMP, or nothing for no masks)
 function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compression::CompressionType = Rice{Int32}(; blocksize = 32, npix = 1), tile = nothing,
-    quantize::Union{Real, Nothing} = quantizelevel(compression), dither::Integer = 1, seed::Integer = 1, mask::Union{AbstractString, Nothing} = "PLIO_1", kwds...)
+    quantize::Union{Real, Nothing} = quantizelevel(compression), dither::Integer = 1, seed::Union{Integer, Nothing} = nothing, mask::Union{AbstractString, Nothing} = "PLIO_1", kwds...)
 
     stored = data isa ScaledArray ? data.parent : data
     type = storedtype(nonmissingtype(eltype(stored)))
@@ -548,7 +565,7 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     quantize = isnothing(quantize) || iszero(Float32(quantize)) ? nothing : quantize
     quantized = floating && !isnothing(quantize)
     dither in 0:2 || throw(ArgumentError("The dither is 0 for none, 1 for the first subtractive dither, or 2 for the second, but it is $dither (Sect. 10.2.1)."))
-    seed in 1:ZRANDOMLENGTH || throw(ArgumentError("The seed of the dither is from 1 to $ZRANDOMLENGTH, but it is $seed (Sect. 10.2.1)."))
+    isnothing(seed) || seed in 1:ZRANDOMLENGTH || throw(ArgumentError("The seed of the dither is from 1 to $ZRANDOMLENGTH, but it is $seed (Sect. 10.2.1)."))
     zcmptype, parameters = compressionkeys(compression)
     #  The tiles are compressed as integers of the size of the type of the image, or of 32 bits if they are quantized
     if compression isa Rice
@@ -580,7 +597,7 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     for (k, (name, value)) in enumerate(parameters) push!(required, "ZNAME$k" => name, "ZVAL$k" => value) end
     if quantized
         push!(required, "ZQUANTIZ" => ("NO_DITHER", "SUBTRACTIVE_DITHER_1", "SUBTRACTIVE_DITHER_2")[dither + 1])
-        dither > 0 && push!(required, "ZDITHER0" => Int(seed))
+        dither > 0 && push!(required, "ZDITHER0" => isnothing(seed) ? ditherseed(stored) : Int(seed))
         push!(required, "FZQVALUE" => quantize)
     end
     #  The undefined pixels of a lossy compression are in masks (Sect. 10.2.2), whose keyword is dropped when the HDU is written if the image has no undefined pixels
@@ -614,6 +631,11 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     pushfirst!(kards, front...)
     kards
 end
+
+#  The seed of the dither of an image, if none is given: it is from the bytes of its values, so that an image is written the same each time, and different images have different dithers
+#  (Sect. 10.2.1 asks for a seed that is more or less random, so that images that are subtracted or added do not have the same dither)
+ditherseed(image::AbstractArray) = Int(sum(bytesum, skipmissing(image); init = zero(UInt)) % ZRANDOMLENGTH) + 1
+bytesum(value::AbstractFloat) = sum(reinterpret(NTuple{sizeof(value), UInt8}, value))
 
 #  The integer of an undefined pixel (NaN) of a quantized tile, which is that of cfitsio, and the number of the integers that cfitsio keeps from it for the reserved values
 const NULLVALUE = -2147483647
