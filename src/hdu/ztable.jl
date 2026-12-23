@@ -130,8 +130,10 @@ decompressedsize(algorithm::AbstractString, compressed::Contiguous{UInt8}, size:
 
 #  The integers of the type `T` that the Rice bytes are of, as the big-endian bytes of `out`
 function ricebytes!(out::AbstractVector{UInt8}, ::Type{T}, compressed::Contiguous{UInt8}) where T
+    #  (a column of no elements has no integers, of which Rice has at least one)
+    isempty(out) && return out
     values = reinterpret(T, out)
-    decode!(values, Rice{T}(; npix = max(length(values), 1)), compressed)
+    decode!(values, Rice{T}(; npix = length(values)), compressed)
     values .= hton.(values)
     out
 end
@@ -390,6 +392,7 @@ end
 #  The bytes of the integers of the type `T`, whose big-endian bytes are `bytes`, compressed by Rice with the arrays of `space`. The integers are put in
 #  an array and swapped there
 function ricebytes(::Type{T}, bytes::AbstractVector{UInt8}, space::ColumnSpace) where T
+    isempty(bytes) && return UInt8[]
     values = reinterpret(T, copyto!(resize!(space.shuffled, length(bytes)), bytes))
     values .= ntoh.(values)
     encode!(UInt8[], Rice{T}(; npix = length(values)), values; space = space.rice[trailing_zeros(sizeof(T)) + 1])

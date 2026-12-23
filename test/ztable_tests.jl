@@ -62,6 +62,15 @@
         @test HDU(ZTable, (D = zeros(1_300_000),)).cards["ZTILELEN"] == 1_250_000
     end
 
+   #  columns of no elements (0J), which Rice, the algorithm of 32-bit integers, has no integers of
+    @testset "columns of no elements" begin
+        data = (a = Int32[1, 2], b = zeros(Int32, 2, 0), c = zeros(Int16, 2, 0), d = zeros(Float32, 2, 0), e = Int32[3, 4])
+        for compression in (nothing, "RICE_1", "GZIP_1", "GZIP_2", "NOCOMPRESS")
+            got = roundtrip(data; compression).data
+            @test all(k -> got[k] == data[k] && size(got[k]) == size(data[k]), keys(data))
+        end
+    end
+
     @testset "the algorithms of the columns" begin
         hdu = roundtrip(table())
         #  the algorithms that cfitsio chooses: RICE_1 for the 32-bit integers, GZIP_2 for the other numbers, and GZIP_1 for the others

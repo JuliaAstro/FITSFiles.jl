@@ -65,8 +65,8 @@ A table of 200 000 rows with an 8-character string and an `Int32`:
 | read      |       9.6 |     7.0 |    36.3 |
 | write     |      58.2 |    10.6 |    87.9 |
 
-The columns of numbers (`UInt8`, `Int16`, `Int32`, `Int64`, `Float32`, and `Float64`, without scaling or `missing` values) of a table of columns are written a block of rows at a time. All of the other fields (strings,
-logicals, bits, complex numbers, scaled or `missing` values, variable-length arrays, and the fields of a vector of records) are written one value at a time, which is much slower.
+The columns of numbers (`UInt8`, `Int16`, `Int32`, `Int64`, `Float32`, and `Float64`, without scaling or `missing` values) of a table of columns are written a block of rows at a time, as are its variable-length arrays of such numbers. All of the other fields (strings,
+logicals, bits, complex numbers, scaled or `missing` values, other variable-length arrays, and the fields of a vector of records) are written one value at a time, which is much slower.
 
 ## Random groups
 

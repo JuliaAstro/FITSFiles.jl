@@ -51,7 +51,8 @@ function putrun!(sink, pixelval::Integer, n::Integer, nz::Integer, hi::Integer)
         while nz > 0 #Write out the number of zeros
             code = min(MAX_VAL-1, nz)
             nz -= MAX_VAL-1
-            if nz <= 0 && n == 1 && pixelval > 0 #Mark as lone pixel
+            #  Mark as lone pixel, unless the zeros fill the run, whose code has no room for one more
+            if nz <= 0 && n == 1 && pixelval > 0 && code < MAX_VAL-1
                 putcode!(sink, code + MAX_VAL*5 + 1)
                 return hi
             end
@@ -132,16 +133,21 @@ decode(plio::PLIO, list::AbstractVector) = decode!(Vector{Int32}(undef, plio.npi
 
 Base.eltype(::Type{PLIO}) = Int32
 
+@noinline shortlist() = throw(ArgumentError("The PLIO list is shorter than its header or its instructions say."))
+
 #  As `decode`, into the pixels of `output`, whose length is the number of pixels
 function decode!(output::AbstractVector{<:Integer}, plio::PLIO, list::AbstractVector; space = nothing)
     npix = length(output)
     xstart = 1
     fill!(output, zero(eltype(output)))
+    length(list) >= 3 || shortlist()
     if list[3] > 0
-        len, firstpix = list[3], 4
+        len, firstpix = Int(list[3]), 4
     else
+        length(list) >= 5 || shortlist()
         len, firstpix = (Int(list[5]) << 15) + Int(list[4]), Int(list[2]) + 1
     end
+    firstpix >= 1 && len <= length(list) || shortlist()
 
     if npix <= 0 || len <= 0
         return output
@@ -183,6 +189,7 @@ function decode!(output::AbstractVector{<:Integer}, plio::PLIO, list::AbstractVe
             end
             x1 = x2 + 1
         elseif opcode == 1
+            i < len || shortlist()
             hi = (Int(list[i + 1]) << 12) + data
             skip = true
         elseif opcode == 2

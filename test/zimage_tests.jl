@@ -382,6 +382,8 @@
                 @test hdu.cards["FZQVALUE"] == -0.1
                 @test maximum(abs, hdu.data .- noise(Float64, 30, 12)) <= tolerance + 1e-12
             end
+            #  a step that is tiny beside the values, whose multiple is not an integer that fits
+            @test roundtrip(fill(1.0f0, 100); quantize = -1e-20).data == fill(1.0f0, 100)
             @test hdu_maxdiff(roundtrip(noise(Float32, 30, 12); compression = Gzip{Int32}()).data, noise(Float32, 30, 12)) < 1
         end
 
@@ -517,6 +519,12 @@
             #  the PLIO compression is of the values from 0 to 2^24
             @test_throws inloop roundtrip(Int16[-5 1; 2 3]; compression = PLIO(; npix = 1))
             @test_throws inloop roundtrip(Int32[2^24 + 1 1; 2 3]; compression = PLIO(; npix = 1))
+            #  a tile has 1 pixel or more on each axis
+            header = FITSFiles.HDU(Z, image; tile = (20, 2)).cards
+            for value in (0, -4)
+                cards = FITSFiles.Card{<:Any}[card.key == "ZTILE2" ? FITSFiles.Card("ZTILE2", value) : card for card in header]
+                @test_throws ArgumentError FITSFiles.HDU(cards)
+            end
             #  an image whose array has other axes than its header says
             hdu = FITSFiles.HDU(Z, image)
             hdu = FITSFiles.HDU{Z}(hdu.cards, image[1:10, :], nothing)
