@@ -421,6 +421,9 @@ function compressbytes(algorithm::AbstractString, bytes::AbstractVector{UInt8}, 
     end
 end
 
+#  The bytes of the header and the trailer of a gzip stream and of its data of no bytes, so the stream of an array of this many bytes or fewer is not smaller than the array
+const GZIPLEAST = 20
+
 #  The arrays of the rows `rows` of a variable-length column, each compressed by the algorithm, or as it is if that is not smaller, and the bytes of their
 #  descriptors, which are two integers of the type `P` from the byte `start` of the rows of `width` bytes of the table. The elements have `bits` bits, and
 #  those that are shuffled have `size` bytes. `heap` is the byte of the table where the heap begins, and `j` the number of the column
@@ -440,9 +443,9 @@ function compressarrays(::Type{P}, table::AbstractVector{UInt8}, rows::UnitRange
             packed[i] = UInt8[]
         else
             array = view(table, place + 1:place + nbytes)
-            compressed = compressbytes(algorithm, array, size, space)
-            #  an array that is not smaller compressed is not compressed
-            packed[i] = length(compressed) < nbytes ? compressed : Vector{UInt8}(array)
+            #  an array that is not smaller compressed is not compressed, and gzip does not try one that it cannot make smaller
+            compressed = nbytes <= GZIPLEAST && startswith(algorithm, "GZIP") ? nothing : compressbytes(algorithm, array, size, space)
+            packed[i] = !isnothing(compressed) && length(compressed) < nbytes ? compressed : Vector{UInt8}(array)
         end
     end
     packed, original
