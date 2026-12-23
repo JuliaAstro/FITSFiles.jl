@@ -25,6 +25,12 @@
 
 ### Fixed
 
+- The comments of `BITPIX`, `NAXIS`, and `NAXISn` of a compressed image are kept as those of `ZBITPIX`, `ZNAXIS`, and `ZNAXISn`, and given back to the image that is restored (Sect. 10.1.1). They were lost.
+- A compressed image whose heap is larger than 2.1 GB is written with 64-bit array descriptors (`1Q`), and is not an error (Sect. 10.1.3).
+- The parameters of a compressed image are read up to `ZNAME999`, and not `ZNAME99`, and a number that is written as a character string is that number. Other strings were ignored, and the tiles were decompressed with the default; they are now an `ArgumentError`.
+- A floating-point compressed image that has only one of the columns `ZSCALE` and `ZZERO` is an `ArgumentError`. It was read with wrong values.
+- The tiles of `NOCOMPRESS` that are in columns of integers or floating-point numbers (e.g., `1PI` or `1PJ`), and not of bytes, are read.
+- A compressed image that has an axis of no pixels and no `ZTILEn` is read, and is not a `DivideError`.
 - Variable-length arrays of single-precision complex numbers (`PC` or `QC`) in tables that CFITSIO compressed, by `GZIP_2`, which it chooses for them, were read with wrong values, without an error, wherever they had been compressed. 0.4.0 reads them so too. CFITSIO shuffles their bytes, though not those of the complex numbers of the other columns.
 - A table that CFITSIO compressed, which has a column of no elements and so no `ZCTYPn` for it, is read, and is not an error.
 - A floating-point image that has values near the greatest of its type, or that is quantized with a step that is too large or too small for its values, is compressed without loss where it cannot be quantized. It was written with `NaN` for some pixels, or was an `InexactError`.

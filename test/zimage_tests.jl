@@ -540,6 +540,77 @@
             @test_throws ArgumentError write(IOBuffer(), hdu)
         end
 
+        @testset "the keywords and columns of Sect. 10.1" begin
+            Primary = FITSFiles.Primary
+            path = joinpath(mktempdir(), "t.fits")
+            #  the HDU of the columns of a table of tiles of a compressed image of the type `T`, of 4 tiles of a row of 6 pixels, with the other cards `others`
+            function written(columns, T, algorithm, others = Card{<:Any}[])
+                cards = Card{<:Any}[Card("ZIMAGE", true), Card("ZBITPIX", FITSFiles.TYPE2BITS[T]), Card("ZNAXIS", 2), Card("ZNAXIS1", 6), Card("ZNAXIS2", 4),
+                    Card("ZTILE1", 6), Card("ZTILE2", 1), Card("ZCMPTYPE", algorithm), others...]
+                open(path, "w") do io
+                    write(io, FITSFiles.HDU(Int16[], missing))
+                    write(io, FITSFiles.HDU(FITSFiles.Bintable, columns, cards; variable = (; (key => "P" for key in keys(columns) if key ∉ (:ZSCALE, :ZZERO))...)))
+                end
+                fits(path)[2]
+            end
+
+            #  the comments of BITPIX, NAXIS, and NAXISn are those of ZBITPIX, ZNAXIS, and ZNAXISn, and are given back (Sect. 10.1.1)
+            original = FITSFiles.HDU(Primary, smooth(Int16, 20, 10))
+            comments = ("BITPIX" => "bits of a pixel", "NAXIS" => "axes", "NAXIS1" => "width", "NAXIS2" => "height")
+            cards = original.cards
+            for (key, comment) in comments
+                i = findfirst(card -> card.key == key, cards)
+                cards[i] = Card(key, cards[i].value, comment)
+            end
+            commented(cards, prefix) = [only(card.comment for card in cards if card.key == prefix * key) for (key, _) in comments] == last.(collect(comments))
+            write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(Z, original)])
+            hdu = fits(path)[2]
+            @test commented(hdu.cards, "Z")
+            @test commented(FITSFiles.HDU(hdu).cards, "")
+            #  and are kept when the compressed image is compressed again
+            @test commented(FITSFiles.HDU(Z, hdu.data, hdu.cards).cards, "Z")
+
+            #  the descriptors are 64-bit if the heap is larger than the 32-bit ones can address (Sect. 10.1.3)
+            @test FITSFiles.heappointer(typemax(Int32)) == "P"
+            @test FITSFiles.heappointer(Int64(typemax(Int32)) + 1) == "Q"
+
+            #  the parameters have indices up to 999, and values of any type (Sect. 10.1.2)
+            values = smooth(Int16, 6, 4)
+            tiles = [FITSFiles.encode(Rice{Int16}(; blocksize = 32, npix = 6), values[:, j]) for j in 1:4]
+            parameters = Card{<:Any}[]
+            for k in 1:99
+                push!(parameters, Card("ZNAME$k", "UNUSED"), Card("ZVAL$k", k))
+            end
+            @test written((COMPRESSED_DATA = tiles,), Int16, "RICE_1", Card{<:Any}[parameters..., Card("ZNAME100", "BYTEPIX"), Card("ZVAL100", "2")]).data == values
+            hdu = written((COMPRESSED_DATA = tiles,), Int16, "RICE_1", Card{<:Any}[Card("ZNAME1", "BYTEPIX"), Card("ZVAL1", "two")])
+            @test_throws ArgumentError hdu.data
+
+            #  the tiles that are not compressed may be in the arrays of their type, of 16 or 32-bit integers as much as bytes (Sect. 10.1.3)
+            for T in (Int16, Int32, Int64, Float32, Float64)
+                image = T <: Integer ? smooth(T, 6, 4) : noise(T, 6, 4)
+                hdu = written((COMPRESSED_DATA = [image[:, j] for j in 1:4],), T, "NOCOMPRESS")
+                @test hdu.data == image && eltype(hdu.data) == T
+                hdu = written((COMPRESSED_DATA = [image[1:5, j] for j in 1:4],), T, "NOCOMPRESS")
+                @testthrows inloop "has 5 values, but it has 6 pixels" hdu.data
+            end
+
+            #  the values that are quantized have both ZSCALE and ZZERO
+            integers = [FITSFiles.encode(NoCompression{Int32}(), Int32.(1:6)) for _ in 1:4]
+            for column in (:ZSCALE, :ZZERO)
+                hdu = written((; :COMPRESSED_DATA => integers, column => ones(4)), Float32, "NOCOMPRESS")
+                @test_throws ArgumentError hdu.data
+            end
+
+            #  an axis of no pixels has no tiles, whether or not their size is given, and the size of an axis is not negative
+            cards = Card{<:Any}[Card("ZIMAGE", true), Card("ZBITPIX", 16), Card("ZNAXIS", 2), Card("ZNAXIS1", 0), Card("ZNAXIS2", 3), Card("ZCMPTYPE", "RICE_1")]
+            table = (COMPRESSED_DATA = [UInt8[]],)
+            write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(FITSFiles.Bintable, table, cards; variable = (; COMPRESSED_DATA = "P"))])
+            @test size(fits(path)[2].data) == (0, 3)
+            cards[4] = Card("ZNAXIS1", -5)
+            write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(FITSFiles.Bintable, table, cards; variable = (; COMPRESSED_DATA = "P"))])
+            @test_throws ArgumentError fits(path)[2].data
+        end
+
         @testset "what is not read" begin
             #  the bytes of the file of the image, in which the card of the keyword `key` has the value `value`
             function damaged(image, key, value; kwds...)
