@@ -179,7 +179,8 @@ function Base.write(io::IO, ::Type{Bintable}, data::Union{AbstractArray, NamedTu
             table = zeros(UInt8, M, bottom - top + 1)
             for (field, column) in zip(fields, fast)
                 if !isnothing(column)
-                    storecolumn!(table, field, column, top:bottom)
+                    isnothing(field.pntr) ? storecolumn!(table, field, column, top:bottom) :
+                        storecolumn!(table, heap, field.pntr, first(field.slice), column, top:bottom)
                     continue
                 end
                 for j = top:bottom
@@ -215,12 +216,16 @@ end
 const ROWBLOCKBYTES = 2^22
 
 #  The column of the data of a field whose values are written as they are, which are numbers of the type of the field, with no undefined values, and
-#  the scale of 1 and the zero of 0, so that they are the stored values, in an array of the rows of the data, or nothing if the cells of the field
-#  are written one by one. The elements of a row are the values of the other dimensions of the column, and are all the elements of the field.
+#  the scale of 1 and the zero of 0, so that they are the stored values, in an array of the rows of the data, or of the variable-length arrays of the rows,
+#  which are vectors of the type of the field, or nothing if the cells of the field are written one by one. The elements of a row of an array are the
+#  values of the other dimensions of the column, and are all the elements of the field.
 function fastcolumn(data, field::BinaryField, N::Integer)
-    data isa NamedTuple && isnothing(field.pntr) && field.type <: Union{UInt8, Int16, Int32, Int64, Float32, Float64} && field.leng > 0 &&
+    data isa NamedTuple && field.type <: Union{UInt8, Int16, Int32, Int64, Float32, Float64} && field.leng > 0 &&
         field.scale == 1 && field.zero == 0 || return nothing
     column = get(data, Symbol(field.name), nothing)
+    #  (a descriptor is two integers of the type of the pointer)
+    isnothing(field.pntr) || return column isa AbstractVector{Vector{field.type}} && length(column) == N &&
+        length(field.slice) == 2 * sizeof(field.pntr) ? column : nothing
     column isa AbstractArray && !(column isa ScaledArray) && eltype(column) === field.type && ndims(column) >= 1 && size(column, 1) == N &&
         length(column) == N * field.leng ? column : nothing
 end
@@ -237,6 +242,28 @@ function storecolumn!(table::Matrix{UInt8}, field::BinaryField, column::Abstract
     offset = first(field.slice) - 1
     for k in axes(values, 2), j in axes(values, 1), b = 1:width
         table[offset + (k - 1) * width + b, j] = bytes[b, j, k]
+    end
+end
+
+#  Put the variable-length arrays of the rows `rows` of the column in the heap, and their descriptors, which are two integers of the type `P`, in the bytes of
+#  the field, which begin at `start`, in the rows of the table. An array of no elements has no storage, and its offset is 0 (Sect. 7.3.5).
+function storecolumn!(table::Matrix{UInt8}, heap::IOBuffer, ::Type{P}, start::Integer, column::AbstractVector{Vector{T}}, rows::UnitRange{<:Integer}) where {P <: Integer, T}
+    #  (the elements of more than a byte are swapped in one array for all the rows)
+    swapped = T[]
+    for (j, row) in enumerate(rows)
+        values = column[row]
+        n = length(values)
+        storebytes!(table, start, j, P(n))
+        storebytes!(table, start + sizeof(P), j, P(n == 0 ? 0 : position(heap)))
+        n == 0 && continue
+        write(heap, sizeof(T) == 1 ? values : (resize!(swapped, n) .= hton.(values)))
+    end
+end
+
+#  Put the big-endian bytes of an integer in the row `j` of the table from the byte `start`
+function storebytes!(table::Matrix{UInt8}, start::Integer, j::Integer, value::Integer)
+    for b in 1:sizeof(value)
+        table[start + b - 1, j] = (value >> (8 * (sizeof(value) - b))) % UInt8
     end
 end
 
@@ -287,20 +314,20 @@ function verifydata(::Type{Bintable}, data::Union{NamedTuple, AbstractVector{<:N
     #  largest (Sect. 7.3.5)
     for field in variable
         #  The repeat count 0 is an empty field of zero bytes, which has no descriptor and no array (Sect. 7.3.3.1)
-        field.leng == 0 && any(j -> heapbytes(field, getcell(Bintable, data, field, j)) > 0, 1:N) && throw(ArgumentError(
+        field.leng == 0 && any(>(0), arraycounts(field, data, N)) && throw(ArgumentError(
             "Field $(field.name) has the repeat count 0 in its TFORMn, which is an empty field of zero bytes, but its data have " *
             "elements (Sect. 7.3.3.1)."))
     end
     #  A 32-bit descriptor (P) has the number of elements and the offset of an array in the heap that are 32-bit integers, which the arrays are written in
     #  the order of the rows and then the fields, so their offsets are the bytes before them (Sect. 7.3.5)
     offset = 0
-    for j = 1:N, field in variable
-        cell = getcell(Bintable, data, field, j)
-        n = ismissing(cell) ? 0 : field.type <: AbstractString ? ncodeunits(cell) : length(cell)
+    counts, bits = [arraycounts(field, data, N) for field in variable], map(elementbits, variable)
+    for j = 1:N, (i, field) in enumerate(variable)
+        n = counts[i][j]
         field.pntr == Int32 && (offset > typemax(Int32) || n > typemax(Int32)) && throw(ArgumentError("The array of row $j of field " *
             "$(field.name) is at the offset $offset in the heap and has $n elements, which a 32-bit array descriptor (P) cannot address " *
             "(Sect. 7.3.5). Use the 64-bit descriptor, Q, with the keyword variable or in TFORM$(findfirst(==(field), fields))."))
-        offset += heapbytes(field, cell)
+        offset += arraybytes(bits[i], n)
     end
     needed = offset
     available = format.param - max(format.heap - M*N, 0)
@@ -308,9 +335,16 @@ function verifydata(::Type{Bintable}, data::Union{NamedTuple, AbstractVector{<:N
         "$(format.param) and THEAP $(format.heap) leave $available bytes for the heap (Sect. 7.3.5)."))
 end
 
+#  The numbers of elements of the arrays of a variable-length field in the rows of the data, which are the characters of a string. An array that is
+#  missing is an array of no elements (Sect. 7.3.5). Those of data that are columns are counted a column at a time.
+arraycounts(field::BinaryField, data, N::Integer) = arraycounts(elementcount(field), (getcell(Bintable, data, field, j) for j = 1:N))
+arraycounts(field::BinaryField, data::NamedTuple, N::Integer) = arraycounts(elementcount(field), data[Symbol(field.name)], N)
+arraycounts(count::F, column, N::Integer) where F = arraycounts(count, (cellof(column, j) for j = 1:N))
+arraycounts(count::F, cells) where F = Int[ismissing(cell) ? 0 : count(cell) for cell in cells]
+elementcount(field::BinaryField) = field.type <: AbstractString ? ncodeunits : length
+
 #  The largest number of elements of the arrays of a variable-length field in the rows of the data
-longestarray(field::BinaryField, data, N::Integer) = maximum((ismissing(cell) ? 0 : field.type <: AbstractString ? ncodeunits(cell) : length(cell)
-    for j = 1:N for cell in (getcell(Bintable, data, field, j),)); init = 0)
+longestarray(field::BinaryField, data, N::Integer) = maximum(arraycounts(field, data, N); init = 0)
 
 #  The largest number of elements of an array of a variable-length field that its TFORMn says (emax) is at least that of the arrays (Sect. 7.3.5), so the
 #  header that is written has the TFORMn of the arrays that are written, whose emax is the largest of them if the one of the header is less, with a warning,
@@ -599,13 +633,6 @@ columnsof(data::Union{Tuple, NamedTuple}) = [data[j] for j = 1:length(data)]
 
 #  The number of bytes of a value of an array in the heap, which is a byte for a character
 heapelementsize(type::Type) = type <: Union{Bool, AbstractString} ? 1 : sizeof(type)
-
-#  The number of bytes of the variable-length array `cell` of a field in the heap: the characters of a string, the bits of a bit array
-#  in whole bytes, or the elements of an array
-heapbytes(field::BinaryField, cell) = field.type <: AbstractString ? ncodeunits(cell) :
-    field.type <: BitVector ? sizeofbitvector(length(cell)) : length(cell) * heapelementsize(field.type)
-#  An array that is missing is an array of no elements, which has no storage (Sect. 7.3.5)
-heapbytes(field::BinaryField, ::Missing) = 0
 
 #  The type, the number of elements, the bytes in a row, the type of the array descriptor, the largest number of elements of a
 #  variable-length array, and the bytes of the heap of a field from the cells `values` of its column. The cells that are arrays of
@@ -1275,7 +1302,7 @@ unsignedtype(::Type{R}) where R = sizeof(R) == 1 ? UInt8 : sizeof(R) == 2 ? UInt
 
 #  The value of the type `R` of the bytes that begin at the place `pos`, which are in the order of the file, so the order of the machine is not used.
 #  The real and the imaginary part of a complex number are in order, and a string or a bit array has `count` characters or bits.
-@inline function rawelement(::Type{R}, bytes::Vector{UInt8}, pos::Integer, count::Integer) where R<:Union{Integer, AbstractFloat}
+@inline function rawelement(::Type{R}, bytes::AbstractVector{UInt8}, pos::Integer, count::Integer) where R<:Union{Integer, AbstractFloat}
     U = unsignedtype(R)
     bits = zero(U)
     @inbounds for i = 0:sizeof(U)-1

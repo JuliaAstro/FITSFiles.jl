@@ -409,7 +409,8 @@ compressionkeys(::NoCompression) = ("NOCOMPRESS", Pair{String, Any}[])
 
 #  The columns of the table of the tiles of an image of `shape` that has `rows` tiles, with no values, which have the structure of the table of the keywords of an HDU that is made
 function tilecolumns(compressed, rows::Integer, quantized::Bool)
-    columns = Pair{Symbol, Any}[:COMPRESSED_DATA => [similar(compressed, 0) for _ in 1:rows]]
+    #  (the cells are one empty array, since only the cards of the table are used)
+    columns = Pair{Symbol, Any}[:COMPRESSED_DATA => fill(similar(compressed, 0), rows)]
     quantized && push!(columns, :ZSCALE => zeros(rows), :ZZERO => zeros(rows))
     (; columns...)
 end
@@ -762,11 +763,12 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards; compr
     offset = pliooffset(fields)
     #  (the columns are of their types when they have no rows too)
     compressed = emptycells(fields.algorithm == "PLIO_1" ? Int16 : UInt8, rows)
-    gzipped = emptycells(UInt8, rows)
+    #  (the columns of the tiles that are not quantized, and of the masks, have no rows if the image cannot have them)
+    gzipped = emptycells(UInt8, quantized ? rows : 0)
     zscale, zzero = zeros(rows), zeros(rows)
     scale = get(fields.parameters, "SCALE", 0)
     masking = fields.algorithm == "HCOMPRESS_1" && scale isa Number && scale != 0 && !isnothing(fields.maskcompression) && fields.maskcompression in ZMASKWRITTEN
-    masks = emptycells(fields.maskcompression == "PLIO_1" ? Int16 : UInt8, rows)
+    masks = emptycells(fields.maskcompression == "PLIO_1" ? Int16 : UInt8, masking ? rows : 0)
     #  (the compression of the largest tile, which is that of all the tiles, since the number of the pixels is that of the values that are compressed)
     pixels = max(prod(tile), 1)
     writer = TileWriter{iszero(offset) ? eltype(image) : Int32}(image, tilecompression(fields, pixels, quantized ? Int32 : type; level = gziplevel), Gzip{type}(; level = gziplevel),
