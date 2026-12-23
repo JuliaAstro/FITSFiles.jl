@@ -94,6 +94,7 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     shape = ntuple(d -> Int(reskeys["ZNAXIS$d"]), naxis)
     #  The tiles are the rows of the image if the header does not have their size (Sect. 10.1.1)
     tile = ntuple(d -> Int(get(reskeys, "ZTILE$d", d == 1 ? shape[1] : 1)), naxis)
+    all(d -> tile[d] >= 1 || shape[d] == 0, 1:naxis) || throw(ArgumentError("The tiles of a compressed image have 1 pixel or more on each axis, but ZTILEn are $(join(tile, ", ")) (Sect. 10.1.1)."))
     algorithm = uppercase(strip(String(reskeys["ZCMPTYPE"])))
     algorithm in ZIMAGEALGORITHMS || throw(ArgumentError("ZCMPTYPE is $(repr(algorithm)), but it is one of $(join(ZIMAGEALGORITHMS, ", ", " or ")) (Table 36 of the standard)."))
     parameters = Dict{String, Any}()
@@ -610,7 +611,9 @@ function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, di
     if ngood != npix || dither == 2
         zero_ = fma(-delta, Float64(NULLVALUE + RESERVEDVALUES), Float64(minval))
     elseif (maxval - minval) / delta < 2147483647.0 - RESERVEDVALUES
-        zero_ = trunc(Int64, Float64(minval) / delta + 0.5) * delta
+        #  (a multiple of the scale, unless the number of them is too large for an integer, as it is for a scale that is tiny beside the values)
+        steps = Float64(minval) / delta + 0.5
+        zero_ = abs(steps) < typemax(Int64) ? trunc(Int64, steps) * delta : Float64(minval)
     else
         zero_ = Float64(minval + maxval) / 2
     end
