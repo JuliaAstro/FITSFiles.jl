@@ -296,6 +296,11 @@ end
         @test_throws ArgumentError HDU(broken("ZNAXIS1", -1))
         @test_throws ArgumentError HDU(broken("ZNAXIS1", 10))
         @test_throws ArgumentError HDU(broken("ZCTYP1", "LZ4"))
+        #  the names are character strings, ZFORMn is a form of TFORMn, and the table has a number of bytes that can be read
+        @test_throws ArgumentError HDU(broken("ZCTYP1", 65536))
+        @test_throws ArgumentError HDU(broken("ZFORM1", "SMOOTH"))
+        @test_throws ArgumentError HDU(broken("ZNAXIS1", typemax(Int)))
+        @test_throws ArgumentError HDU(broken("ZPCOUNT", -1))
     end
 
     @testset "data that are not those of the header" begin

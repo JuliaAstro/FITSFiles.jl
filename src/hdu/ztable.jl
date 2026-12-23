@@ -71,14 +71,17 @@ function FieldFormat(::Type{ZTable}, format::DataFormat, reskeys::Dict{S, V}, da
     original = Dict{AbstractString, ValueType}(reskeys)
     algorithms = String[]
     for j in 1:length(table)
-        for key in ("ZFORM$j", "ZCTYP$j")
-            haskey(reskeys, key) || throw(ArgumentError("$key is missing, but TFIELDS is $(length(table)) (Sect. 10.3.1)."))
-        end
+        missed(key) = throw(ArgumentError("$key is missing, but TFIELDS is $(length(table)) (Sect. 10.3.1)."))
+        haskey(reskeys, "ZFORM$j") || missed("ZFORM$j")
         original["TFORM$j"] = reskeys["ZFORM$j"]
-        algorithm = uppercase(strip(String(reskeys["ZCTYP$j"])))
+        #  cfitsio writes no ZCTYPn for a field of no bytes, which has nothing to compress
+        haskey(reskeys, "ZCTYP$j") || tformbytes("ZFORM$j", reskeys["ZFORM$j"]) == 0 || missed("ZCTYP$j")
+        algorithm = haskey(reskeys, "ZCTYP$j") ? word(reskeys, "ZCTYP$j") : "GZIP_1"
         algorithm in ZTABLEALGORITHMS || throw(ArgumentError("ZCTYP$j is $(repr(algorithm)), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5)."))
         push!(algorithms, algorithm)
     end
+    param >= 0 || throw(ArgumentError("ZPCOUNT is the number of bytes of the heap of the table, which is not negative, but it is $param (Sect. 10.3.1)."))
+    nrows == 0 || width <= (typemax(Int) - param) ÷ nrows || throw(ArgumentError("The table of ZNAXIS2 = $nrows rows of ZNAXIS1 = $width bytes has more bytes than can be read (Sect. 10.3.1)."))
     shape = (Int(width), Int(nrows))
     original_format = DataFormat(UInt8, prod(shape) + param, shape, param, 1, Int(get(reskeys, "ZTHEAP", prod(shape))))
     fields = FieldFormat(Bintable, original_format, original, missing; kwds...)
@@ -171,6 +174,8 @@ function decompresscolumn!(buffer::Vector{UInt8}, fields::ZTableField, bytes::Ve
     rowbytes, heap = format.shape[1], format.heap
     rows = (tile - 1) * tilelen + 1:min(tile * tilelen, nrows)
     field = fields.fields[j]
+    #  (a field of no bytes has no values, and its tiles no bytes)
+    isnothing(field.pntr) && isempty(field.slice) && return nothing
     #  the descriptor of the compressed array of the column in the row of the tile
     pntr = fields.table[j].pntr
     isnothing(pntr) && throw(ArgumentError("The column $j of the compressed table is not a variable-length array (TFORM$j), but each of its rows is the compressed bytes of a tile (Sect. 10.3.2)."))
