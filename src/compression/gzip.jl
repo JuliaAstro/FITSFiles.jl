@@ -288,11 +288,17 @@ function inflate!(data::Contiguous{T}, inflater::Inflater, stream::Contiguous{UI
                 got = ZCHUNK - Int(zs.avail_out)
                 #  (zlib checks the size at the end of the stream, but the bytes are not put outside of the array before)
                 pos + got <= isize || throw(ArgumentError("The gzip stream has more than the $isize bytes that it says."))
-                for i in 1:got
-                    #  (the byte of the number `j` that is `k` of the significance, from the most significant: the plane `k` and the number `j` of a shuffle)
-                    j, k = shuffle ? (pos % n, pos ÷ n) : (pos ÷ size, pos % size)
-                    unsafe_store!(target, chunk[i], j * size + (little ? size - 1 - k : k) + 1)
-                    pos += 1
+                #  (only shuffled bytes are inflated here, a chunk at a time: a plane of them has the byte of the same significance of the numbers, one after the other)
+                i = 0
+                while i < got
+                    k, j = divrem(pos, n)   # the significance of the byte, from the most significant, and the number that it is of
+                    m = min(got - i, n - j)
+                    at = j * size + (little ? size - 1 - k : k) + 1
+                    @inbounds for l in 1:m
+                        unsafe_store!(target, chunk[i + l], at + (l - 1) * size)
+                    end
+                    i += m
+                    pos += m
                 end
                 code == Z_STREAM_END && break
             end
