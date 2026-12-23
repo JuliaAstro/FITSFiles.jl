@@ -13,6 +13,7 @@
 - Compressed images that use the Rice algorithm, and floating-point images that are quantized, are written faster, and compressed images use less memory when they are written. The files are the same, byte for byte.
 - Binary tables whose variable-length arrays are columns of vectors of numbers are written many times faster, compressed or not, and compressed images and tables with fewer allocations. The files are the same, byte for byte.
 - The variable-length arrays of binary tables, compressed or not, are read many times faster, with fewer allocations, and the images of `GZIP_2` somewhat faster. What is read is the same.
+- The variable-length arrays of compressed tables that gzip cannot make smaller, as those of 20 bytes or fewer, are written faster. The files are the same, byte for byte.
 - Rice bytes that end before the last pixel of their tile, and a gzip stream of a tile that other bytes follow, are errors. Pixels that were not in the bytes were read before.
 - The level of `Gzip` is 1 by default, as in CFITSIO, and not 6, so compressed images and tables that use gzip are written faster. Their files differ a little in size from those written before.
 - The tiles of a compressed table have up to 10 MB of rows by default, as in CFITSIO, and not 100 MB.
@@ -24,6 +25,10 @@
 
 ### Fixed
 
+- Variable-length arrays of single-precision complex numbers (`PC` or `QC`) in tables that CFITSIO compressed, by `GZIP_2`, which it chooses for them, were read with wrong values, without an error, wherever they had been compressed. 0.4.0 reads them so too. CFITSIO shuffles their bytes, though not those of the complex numbers of the other columns.
+- A table that CFITSIO compressed, which has a column of no elements and so no `ZCTYPn` for it, is read, and is not an error.
+- A floating-point image that has values near the greatest of its type, or that is quantized with a step that is too large or too small for its values, is compressed without loss where it cannot be quantized. It was written with `NaN` for some pixels, or was an `InexactError`.
+- Compressed images and tables whose keywords or columns are not of the types of their algorithm (e.g., a number for `ZCMPTYPE`, or a `ZFORMn` that is not a format), or whose size is too large, are an `ArgumentError` when they are read, and not a `MethodError`, an `InexactError`, or a `BoundsError`.
 - A `PLIO` tile that has a run of exactly 4095 zeros (or 8190, 12285, etc.) before a pixel that is not 0 and unlike its neighbours was written wrong, and read back with other pixels. Images and masks that 0.4.0 wrote may have such tiles. CFITSIO writes the same list, and cannot read it either.
 - A `PLIO` list that is shorter than its header says is an `ArgumentError`, and not a `BoundsError`.
 - A compressed table that has a column of no elements (e.g., `0J`) compressed by `RICE_1`, which is the algorithm of 32-bit integers by default, is written and read, and is not an error.
