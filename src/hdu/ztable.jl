@@ -92,6 +92,10 @@ end
 #  The bytes of an element of the field of an algorithm, which is the size of the bytes that are shuffled by GZIP_2, and of the integers of RICE_1: the bytes of a number, and 1 for a complex number, which cfitsio does not shuffle
 shufflesize(field::BinaryField) = field.type <: Union{Bool, AbstractString, BitVector} ? 1 : field.type <: Complex ? 1 : sizeof(field.type)
 
+#  The same for the arrays of a variable-length column, whose single-precision complex numbers cfitsio shuffles as numbers of 8 bytes, though it does not shuffle those of a column of a fixed
+#  size, nor the double-precision ones
+arraysize(field::BinaryField) = field.type <: ComplexF32 ? sizeof(field.type) : shufflesize(field)
+
 #  The bytes of an element of the field, which are those of a number, a character, a logical, or a byte of the bits
 elementbytes(field::BinaryField) = field.type <: Union{Bool, AbstractString, BitVector} ? 1 : sizeof(field.type)
 
@@ -200,7 +204,7 @@ function decompresscolumn!(buffer::Vector{UInt8}, fields::ZTableField, bytes::Ve
         decode!(descriptors, Gzip{UInt8}(), cell; space = space.gzip)
         n, pair = length(rows), 2 * sizeof(field.pntr)
         length(descriptors) == n * (16 + pair) || throw(ArgumentError("The descriptors of the column $j of the tile $tile are $(length(descriptors)) bytes, but its $n rows have $(n * (16 + pair))."))
-        restorearrays!(buffer, field.pntr, descriptors, bytes, rows, width, first(field.slice), heap, fields.format.heap, algorithm, size, elementbits(field), space, tile, j)
+        restorearrays!(buffer, field.pntr, descriptors, bytes, rows, width, first(field.slice), heap, fields.format.heap, algorithm, arraysize(field), elementbits(field), space, tile, j)
     end
     nothing
 end

@@ -11,7 +11,7 @@
     sametable(a, b) = keys(a) == keys(b) && all(isequal(collect(a[k]), collect(b[k])) for k in keys(b))
 
     @testset "tables of cfitsio" begin
-        for name in ("default", "tiles", "rice", "gzip1", "gzip2", "mixed", "wide", "wide_gzip2", "vla", "vla_tiles")
+        for name in ("default", "tiles", "rice", "gzip1", "gzip2", "mixed", "wide", "wide_gzip2", "vla", "vla_tiles", "vla_complex")
             hdu = compressed(name)
             want = expected(name)
             @test hdu isa HDU{ZTable}
@@ -22,6 +22,8 @@
             @test hdu.cards["ZTABLE"] === true && hdu.cards["ZNAXIS2"] == size(want)[2] && hdu.cards["NAXIS2"] == cld(hdu.cards["ZNAXIS2"], hdu.cards["ZTILELEN"])
         end
         #  the tiles and the algorithms that the files say
+        #  cfitsio shuffles the arrays of single-precision complex numbers, and has no ZCTYPn for a column of no elements
+        @test compressed("vla_complex").cards["ZCTYP1"] == "GZIP_2" && !haskey(compressed("vla_complex").cards, "ZCTYP3")
         @test compressed("tiles").cards["ZTILELEN"] == 70 && compressed("mixed").cards["ZCTYP1"] == "RICE_1" && compressed("mixed").cards["ZCTYP2"] == "GZIP_2"
     end
 
