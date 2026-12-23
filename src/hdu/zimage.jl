@@ -286,8 +286,9 @@ function readtile!(pixels::AbstractArray{T}, reader::TileReader, space::TileSpac
         reader.quantized || return store!(pixels, values, reader.offset)
         randoms = resize!(space.randoms, reader.dithered ? length(pixels) : 0)
         ditherrandoms!(randoms, row, reader.seed)
-        blank = isnothing(columns.blank) ? reader.blank : columns.blank[row]
-        return dequantize!(pixels, values, Float64(columns.zscale[row]), Float64(columns.zzero[row]), randoms, reader.second, blank)
+        blank = isnothing(columns.blank) ? reader.blank : tilenumber(columns.blank, row, "ZBLANK")
+        scale, zero_ = Float64(tilenumber(columns.zscale, row, "ZSCALE")), Float64(tilenumber(columns.zzero, row, "ZZERO"))
+        return dequantize!(pixels, values, scale, zero_, randoms, reader.second, blank)
     end
     gzipped, uncompressed = columns.gzipped, columns.uncompressed
     values = if !isnothing(gzipped) && !isempty(gzipped[row])
@@ -624,7 +625,7 @@ end
 #  I = NINT((F - ZZERO) / ZSCALE + R - 0.5) for the random number R of the subtractive dither, and NINT((F - ZZERO) / ZSCALE) without the dither, a NaN is `NULLVALUE`, and a 0.0 of the second
 #  dither is `ZEROVALUE`. The scale is the least of the noises of the tile (`floatnoise`) over the quantization level `quantize`, or the level itself if it is negative (an absolute scale). The zero is the least value, which is moved to a multiple of the scale,
 #  if the integers are positive (they are all above `NULLVALUE`, if the tile has a NaN or the dither is the second), or the middle of the range if it is too wide. The rows of the tile have `nx`
-#  pixels. The result is nothing if the values cannot be quantized (a tile of one pixel, an infinite value, or a noise that is 0, or a range of more than 2^32 of the scale), which are compressed
+#  pixels. The result is nothing if the values cannot be quantized (a tile of one pixel, an infinite value, or a noise that is 0 or not finite, or a range of more than 2^32 of the scale), which are compressed
 #  without loss.
 function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, dither::Integer, row::Integer, seed::Integer, space::QuantizeSpace{T} = QuantizeSpace{T}()) where T <: AbstractFloat
     npix = length(values)
@@ -635,7 +636,8 @@ function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, di
     #  (the range of a tile of NaN only is, for cfitsio, that of a noise of 1, or the least above the greatest if the scale is absolute)
     minval, maxval = ngood == 0 ? (level < 0 ? (floatmax(T), -floatmax(T)) : (zero(T), one(T))) : extrema(Iterators.filter(!isnan, values))
     delta = quantizescale(values, nx, level, ngood > 0, space.noise)
-    delta == 0 && return nothing
+    #  (the noise of values near the greatest of their type is infinite, and the scale with it, as is that of a level that is too large for a `Float32`)
+    0 < delta < Inf || return nothing
     (maxval - minval) / delta > 2 * 2147483647.0 - RESERVEDVALUES && return nothing
     if ngood != npix || dither == 2
         zero_ = fma(-delta, Float64(NULLVALUE + RESERVEDVALUES), Float64(minval))
@@ -644,8 +646,13 @@ function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, di
         steps = Float64(minval) / delta + 0.5
         zero_ = abs(steps) < typemax(Int64) ? trunc(Int64, steps) * delta : Float64(minval)
     else
-        zero_ = Float64(minval + maxval) / 2
+        #  (the sum of two values near the greatest of their type is not finite, so their halves are added)
+        middle = Float64(minval + maxval) / 2
+        zero_ = isfinite(middle) ? middle : Float64(minval) / 2 + Float64(maxval) / 2
     end
+    isfinite(zero_) || return nothing
+    #  (the zero of a scale that is finer than the precision of the values is rounded by many steps, which the integers may not hold)
+    ngood == 0 || (Float64(minval) - zero_) / delta > ZEROVALUE + 1 && (Float64(maxval) - zero_) / delta < typemax(Int32) || return nothing
     nint(x) = x >= 0 ? trunc(Int32, x + 0.5) : trunc(Int32, x - 0.5)
     randoms = resize!(space.randoms, dither > 0 ? npix : 0)
     dither > 0 && ditherrandoms!(randoms, row, seed)

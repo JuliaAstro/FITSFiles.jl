@@ -384,6 +384,15 @@
             end
             #  a step that is tiny beside the values, whose multiple is not an integer that fits
             @test roundtrip(fill(1.0f0, 100); quantize = -1e-20).data == fill(1.0f0, 100)
+            #  tiles whose scale or zero is not finite, or whose integers do not fit, are compressed without loss
+            big = floatmax(Float64)
+            for (image, options) in ((repeat([1.0, big, big, big], 15), (; dither = 0)), (noise(Float32, 30, 2), (; quantize = -1e40)),
+                    ([i == 2 ? NaN : big for i in 1:60], (; quantize = -1e300)), (Float32[i == 2 ? NaN : 5 for i in 1:60], (; quantize = -1e-20)))
+                @test isequal(roundtrip(image; options...).data, image)
+            end
+            #  the middle of a range of values near the greatest of their type
+            image = Float32[isodd(i) ? 3f38 : 3.2f38 for i in 1:60]
+            @test roundtrip(image; quantize = -6.5e27, dither = 0).data == image
             @test hdu_maxdiff(roundtrip(noise(Float32, 30, 12); compression = Gzip{Int32}()).data, noise(Float32, 30, 12)) < 1
         end
 
