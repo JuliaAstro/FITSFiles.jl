@@ -2136,9 +2136,10 @@
 
         #  the bytes of the arrays of the heap
         field(type) = FITSFiles.BinaryField("a", Int32, type, 1:8, 1, "", "", "", nothing, nothing, nothing, nothing, nothing, nothing, nothing, nothing)
-        @test FITSFiles.heapbytes(field(String), "abc") == 3 && FITSFiles.heapbytes(field(BitVector), BitVector(ones(Bool, 9))) == 2
-        @test FITSFiles.heapbytes(field(Int16), Int16[1, 2, 3]) == 6 && FITSFiles.heapbytes(field(Bool), [true, false]) == 2
-        @test FITSFiles.heapbytes(field(BitVector), BitVector()) == 0
+        nbytes(type, cell) = FITSFiles.arraybytes(FITSFiles.elementbits(field(type)), only(FITSFiles.arraycounts(field(type), (a = [cell],), 1)))
+        @test nbytes(String, "abc") == 3 && nbytes(BitVector, BitVector(ones(Bool, 9))) == 2
+        @test nbytes(Int16, Int16[1, 2, 3]) == 6 && nbytes(Bool, [true, false]) == 2
+        @test nbytes(BitVector, BitVector()) == 0 && nbytes(Int16, missing) == 0
     end
 
     ####    Test a table that is shorter than its header says (Sects. 7.3.1 and 7.3.3.1)    ####
@@ -2792,6 +2793,15 @@
         @test read(IOBuffer(written(scaled)), HDU).data.a == Float32[12, 14, 16]
         undefined = HDU(Bintable, (a = Union{Missing, Int16}[1, missing, 3],), Card{<:Any}[Card("TNULL1", -1)])
         @test isequal(read(IOBuffer(written(undefined)), HDU).data.a, Union{Missing, Int16}[1, missing, 3])
+        #  the variable-length arrays of a column of vectors of numbers are written a column at a time, and are the bytes of those written cell by cell
+        for T in (UInt8, Int16, Int32, Int64, Float32, Float64), descriptor in ("P", "Q")
+            arrays, id = [T[1, 2, 3], T[], T[4], T[5, 6]], Int32[1, 2, 3, 4]
+            options = (; variable = (; v = descriptor))
+            columns = HDU(Bintable, (v = arrays, id = id); options...)
+            cells = HDU(Bintable, (v = AbstractVector{T}[arrays...], id = id); options...)
+            @test written(columns) == written(cells)
+            @test read(IOBuffer(written(columns)), HDU).data.v == arrays
+        end
         #  the rows are made in blocks, so a table that has more rows than a block has is the same
         width = 8 + 8 + 2
         rows = FITSFiles.ROWBLOCKBYTES ÷ width * 2 + 5
