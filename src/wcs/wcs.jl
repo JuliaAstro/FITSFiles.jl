@@ -154,6 +154,12 @@ function versioncards(cards::Cards, version::Char, form::WCSForm)
     found, values
 end
 
+#  The number of axes of the image of a header, which is NAXIS, or ZNAXIS for a compressed image (ZIMAGE = T), whose NAXIS is that of the table of its tiles (Sect. 10.1.1)
+function naxis(cards::Cards)
+    value = get(cards, get(cards, "ZIMAGE", false) === true ? "ZNAXIS" : "NAXIS", 0)
+    value isa Integer && !(value isa Bool) ? Int(value) : 0
+end
+
 #  The keywords of a version of a WCS, as a `NamedTuple` of the fields of a `WCS`, with the default values of the standard. The form of the keywords is `ImageForm()`, for an image array,
 #  `BintableForm(column)`, for the image array of the column of a binary table, or `PixelListForm()`, for the columns of the coordinates of a pixel list, which are found from the
 #  keywords (Sect. 8.2 and Table 22).
@@ -223,9 +229,8 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::WCSForm = ImageFor
         @problem "WCSAXES$(version == ' ' ? "" : version) must be a positive integer (Sect. 8.2), but its value is $declared. It is read as the number of axes of the keywords."
         declared = nothing
     end
-    naxis = if form isa ImageForm
-        naxis = findfirst(card -> card.key == "NAXIS", cards)
-        isnothing(naxis) ? 0 : (v = joinvalue(cards, naxis); v isa Integer && !(v isa Bool) ? Int(v) : 0)
+    dimensions = if form isa ImageForm
+        naxis(cards)
     elseif form isa BintableForm
         tabledimensions(cards, form.column)
     else
@@ -233,7 +238,7 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::WCSForm = ImageFor
     end
     #  (the number of a parameter, which PVi_ma and PSi_ma have as j, is not an axis)
     largest = maximum((wcs.name in ("PV", "PS") ? wcs.i : max(wcs.i, wcs.j) for wcs in found); init = 0)
-    naxes = isnothing(declared) ? max(naxis, largest) : declared
+    naxes = isnothing(declared) ? max(dimensions, largest) : declared
     #  WCSAXESa must precede the other keywords of the WCS (Sect. 8.2)
     if !isnothing(k) && any(wcs -> wcs.index < found[k].index, found)
         @problem "WCSAXES$(version == ' ' ? "" : version) must precede the other keywords of the WCS (Sect. 8.2), but keyword $(found[k].index) of the header follows $(count(wcs -> wcs.index < found[k].index, found)) of them. It is read as it is."

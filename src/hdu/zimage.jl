@@ -88,7 +88,15 @@ function verify!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::A
     verifyinteger(reskeys, r"^(ZTILE\d+|ZDITHER0|ZGCOUNT|ZBLANK)$")
     verifyaxes(mankeys, reskeys)
     verifyseed(mankeys, reskeys)
+    verifyorigin(mankeys, reskeys)
     cards
+end
+
+#  The keywords of the structure of the original image are those of a primary array, or those of an IMAGE extension, so a header does not have both (Sect. 10.1.2)
+function verifyorigin(mankeys::AbstractDict, reskeys::AbstractDict)
+    present(keys) = filter(key -> haskey(mankeys, key) || haskey(reskeys, key), collect(keys))
+    primary, extension = present(ZPRIMARYKEYS), present(ZEXTENSIONKEYS)
+    isempty(primary) || isempty(extension) || @problem "The header has $(join(primary, ", ")) of a primary array, and $(join(extension, ", ")) of an IMAGE extension, but the image that was compressed was one of them (Sect. 10.1.2). It is read as it is, and restored as a primary array if it has ZSIMPLE."
 end
 
 #  The sizes of the axes of the image are positive (Sect. 10.1.1). This is verified too when an HDU is made from an image (see `verifycards!`)
@@ -98,7 +106,7 @@ function verifyaxes(mankeys::AbstractDict, reskeys::AbstractDict)
         value isa Integer && value == 0 && @problem "ZNAXIS$d is 0, but the sizes of the axes of a compressed image are positive (Sect. 10.1.1). It is read as it is."
     end
 end
-verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); verifyseed(mankeys, reskeys); cards)
+verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); verifyseed(mankeys, reskeys); verifyorigin(mankeys, reskeys); cards)
 
 #  The values of a floating-point image that are dithered have the seed of the dither, ZDITHER0, without which they are not those that were quantized (Sect. 10.2.1)
 function verifyseed(mankeys::AbstractDict, reskeys::AbstractDict)
@@ -113,8 +121,24 @@ function verifyseed(mankeys::AbstractDict, reskeys::AbstractDict)
     end
 end
 
-#  The image of an algorithm that is not known cannot be decompressed (see `decodable`)
-decodable(::Type{ZImage}, fields::ZImageField, standard::Standard) = canonical(standard, fields.algorithm) in ZIMAGEALGORITHMS
+#  The image of an algorithm, a quantization, or masks that are not known cannot be decompressed (see `decodable`). An image of no axes has no data, but its table may have rows, whose
+#  bytes are kept in the same way
+decodable(::Type{ZImage}, fields::ZImageField, standard::Standard) = !isempty(fields.shape) && canonical(standard, fields.algorithm) in ZIMAGEALGORITHMS && isnothing(unknown(fields))
+
+#  What the image needs to be decompressed and is not known, or nothing: the quantization of an image that has the scales of quantized values, and the algorithm of the masks of an image
+#  that has masks
+function unknown(fields::ZImageField)
+    hascolumn(name) = any(field -> uppercase(field.name) == name, fields.table)
+    if fields.image.type <: AbstractFloat && hascolumn("ZSCALE") && !(fields.quantization in ZIMAGEQUANTIZATIONS || fields.quantization == ZUNQUANTIZED)
+        "ZQUANTIZ is $(repr(fields.quantization)), but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1)."
+    elseif !isnothing(fields.maskcompression) && !(fields.maskcompression in ZMASKALGORITHMS) && hascolumn("NULL_PIXEL_MASK")
+        "ZMASKCMP is $(repr(fields.maskcompression)), but it is one of $(join(ZMASKALGORITHMS, ", ", " or ")) (Sect. 10.2.2)."
+    end
+end
+function check(fields::ZImageField)
+    message = unknown(fields)
+    isnothing(message) || throw(ArgumentError("The image cannot be decompressed: $message"))
+end
 
 #  The format of the data on the disk is that of a binary table
 DataFormat(::Type{ZImage}, data::Union{Missing, AbstractArray}, mankeys::Dict{S, V}) where {S <: AbstractString, V <: ValueType} = DataFormat(Bintable, missing, mankeys)
@@ -149,17 +173,19 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     end
     quantization = haskey(reskeys, "ZQUANTIZ") ? word(reskeys, "ZQUANTIZ") : "NO_DITHER"
     message = "ZQUANTIZ is $(repr(quantization)), but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1)."
+    #  (the header of an image whose quantization is not known is read, and its bytes are copied, but the values that are quantized with it cannot be decompressed)
     if quantization == ZUNQUANTIZED
         @warn "$message It is read as cfitsio writes it, for values that are not quantized."
-    else
-        quantization in ZIMAGEQUANTIZATIONS || throw(ArgumentError(message))
+    elseif !(quantization in ZIMAGEQUANTIZATIONS)
+        @problem "$message It is read as it is, but an image that is quantized with it cannot be decompressed."
     end
     #  The values of the image are described as those of an image
     image = FieldFormat(Image, DataFormat(type, prod(shape), shape, 0, 1, 0), reskeys, data)
     blank = get(reskeys, "ZBLANK", nothing)
     #  The algorithm of the masks of the undefined pixels, which are compressed without loss (Sect. 10.2.2)
     maskcompression = haskey(reskeys, "ZMASKCMP") ? word(reskeys, "ZMASKCMP") : nothing
-    isnothing(maskcompression) || maskcompression in ZMASKALGORITHMS || throw(ArgumentError("ZMASKCMP is $(repr(maskcompression)), but it is one of $(join(ZMASKALGORITHMS, ", ", " or ")), the algorithms without loss (Sect. 10.2.2)."))
+    isnothing(maskcompression) || maskcompression in ZMASKALGORITHMS ||
+        @problem "ZMASKCMP is $(repr(maskcompression)), but it is one of $(join(ZMASKALGORITHMS, ", ", " or ")), the algorithms without loss (Sect. 10.2.2). It is read as it is, but an image that has masks cannot be decompressed."
     ZImageField(table, image, shape, tile, algorithm, parameters, quantization, Int(get(reskeys, "ZDITHER0", ZSEED)), isnothing(blank) ? nothing : Int(blank), maskcompression)
 end
 
@@ -447,6 +473,7 @@ end
 
 #  The tiles of the table, which are numbered as the rows, in the order of the axes of the image, the first fastest, are put in the array of the image
 function decompress(fields::ZImageField, table::NamedTuple, standard::Standard)
+    check(fields)
     shape, tile = fields.shape, fields.tile
     N = length(shape)
     type = fields.image.type
@@ -488,6 +515,8 @@ function decompress!(image::Array{T, N}, fields::ZImageField, reader::TileReader
 end
 
 function Base.read(io::IO, ::Type{ZImage}, format::DataFormat, fields::ZImageField; scale::Bool = true, standard::Symbol = STANDARD, kwds...)
+    #  (an image of no axes has no data, as an image of NAXIS = 0, Sect. 7.1.1)
+    isempty(fields.shape) && return missing
     #  (the arrays of the compressed bytes are views of the heap, which is read once)
     table = readviews(field -> uppercase(field.name) in ZBYTECOLUMNS && viewable(field), io, format, fields.table)
     data = decompress(fields, table, Standard(standard))
@@ -506,8 +535,8 @@ end
 createcards!(::Type{ZImage}, format::DataFormat, fields::ZImageField, cards::Cards; kwds...) = offsetcards!(cards, fields.image)
 scalecards!(::Type{ZImage}, cards::Cards, data::ScaledArray) = scalecards!(Image, cards, data)
 Base.write(io::IO, ::Type{ZImage}, data::Missing, format::DataFormat, fields::ZImageField; kwds...) = nothing
-#  The data of an HDU that is made from its cards are the image of zeros
-createdata(::Type{ZImage}, format::DataFormat, fields::ZImageField; kwds...) = zeros(fields.image.type, fields.shape...)
+#  The data of an HDU that is made from its cards are the image of zeros, which an image of no axes does not have
+createdata(::Type{ZImage}, format::DataFormat, fields::ZImageField; kwds...) = isempty(fields.shape) ? missing : zeros(fields.image.type, fields.shape...)
 
 #  The keywords of the header of the table that are made when the HDU is written (the structure of the table, which the tiles that are made then give), and the keywords of the compression
 #  that are made when the HDU is made (the keywords of the image and of the compression, and the keywords that the options of the compression make)
@@ -952,6 +981,7 @@ end
 #  if the values that are quantized have NaN, which is nothing if it has none. The undefined pixels of a lossy compression (H-compress with a scale) are in the column NULL_PIXEL_MASK, if the
 #  algorithm of `maskalgorithm` compresses them (the column is not in the table if no tile has an undefined pixel)
 function compress(fields::ZImageField, image::AbstractArray, cards::Cards, standard::Standard; compression::Union{CompressionType, Nothing} = nothing)
+    check(fields)
     shape, tile = fields.shape, fields.tile
     gziplevel = level(compression)
     N = length(shape)
@@ -1088,6 +1118,11 @@ const ZRESTORED = Dict(zip(values(ZORIGINAL), keys(ZORIGINAL)))
 const ZPRIMARYKEYS = ("ZSIMPLE", "ZEXTEND", "ZBLOCKED")
 const ZEXTENSIONKEYS = ("ZTENSION", "ZPCOUNT", "ZGCOUNT")
 
+#  cfitsio names an image that it compresses and that has no name COMPRESSED_IMAGE, which is not a keyword of the image, so it is not restored, as cfitsio does not restore it. The standard
+#  does not have the name
+added(::Cfitsio, card::Card) = card.key == "EXTNAME" && card.value == "COMPRESSED_IMAGE"
+added(::FITSv4, card::Card) = false
+
 """
     HDU(hdu::HDU{ZImage}) -> HDU{Primary} or HDU{Image}
     HDU(Primary, hdu::HDU{ZImage})
@@ -1096,7 +1131,8 @@ const ZEXTENSIONKEYS = ("ZTENSION", "ZPCOUNT", "ZGCOUNT")
 The HDU of the image that was compressed, which has its array (the data of the compressed image, which are decompressed if they are not yet) and the cards of its header: the keywords of the structure that were
 kept (`ZSIMPLE`, `ZEXTEND`, `ZBLOCKED` for the primary array, `ZTENSION`, `ZPCOUNT`, `ZGCOUNT` for an IMAGE extension, and `ZHECKSUM` and `ZDATASUM`) are `SIMPLE`, `EXTEND`, `BLOCKED`, `XTENSION`, `PCOUNT`, `GCOUNT`,
 `CHECKSUM`, and `DATASUM` again, with their values and comments, and the keywords of the table and of the compression are not there (Sect. 10.1.1 of the standard). It is the primary array if the header has
-`ZSIMPLE`, and an IMAGE extension if it does not, as the standard describes, unless the type is given.
+`ZSIMPLE`, and an IMAGE extension if it does not, as the standard describes, unless the type is given. The name `EXTNAME = 'COMPRESSED_IMAGE'`, which cfitsio gives an image that has none when it compresses
+it, is not restored with `standard = :cfitsio`.
 """
 function HDU(type::Type{<:Union{Primary, Image}}, hdu::HDU{ZImage}; kwds...)
     cards = getfield(hdu, :cards)
@@ -1105,7 +1141,7 @@ function HDU(type::Type{<:Union{Primary, Image}}, hdu::HDU{ZImage}; kwds...)
     sums = Card{<:Any}[]
     for card in cards
         key = card.key
-        if isstandard(card)
+        if isstandard(card) || added(getfield(hdu, :standard), card)
         elseif key in own
             push!(kards, Card(ZRESTORED[key], card.value, card.comment))
         elseif occursin(ZSHAPEKEYS, key)
@@ -1119,8 +1155,8 @@ function HDU(type::Type{<:Union{Primary, Image}}, hdu::HDU{ZImage}; kwds...)
         end
     end
     data = hdu.data
-    #  (an image of no pixels has no data, and an array of its size is the data of the HDU that is made)
-    ismissing(data) && (data = zeros(BITS2TYPE[cards["ZBITPIX"]], size(hdu)...))
+    #  (an image of no pixels has no data, and an array of its size is the data of the HDU that is made, but an image of no axes has none)
+    ismissing(data) && !isempty(size(hdu)) && (data = zeros(BITS2TYPE[cards["ZBITPIX"]], size(hdu)...))
     HDU(type, data, append!(kards, sums); kwds...)
 end
 HDU(hdu::HDU{ZImage}; kwds...) = HDU(haskey(getfield(hdu, :cards), "ZSIMPLE") ? Primary : Image, hdu; kwds...)

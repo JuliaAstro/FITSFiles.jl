@@ -156,7 +156,8 @@ An HDU that was read from a file and whose data were not read is written by copy
 are written are read by cfitsio, which gives the same pixels as this package does.
 
 A file that has a compressed image of an algorithm that is not one of Table 36 (`ZCMPTYPE`) is read, with a warning, and so are its other HDUs. The pixels of that image cannot be read, and writing it, as it is in
-the file, is an error unless `check = false`.
+the file, is an error unless `check = false`. The same holds for an image whose quantized values or masks cannot be read, since its `ZQUANTIZ` or `ZMASKCMP` is not known. A header that has `ZSIMPLE`, `ZEXTEND`,
+or `ZBLOCKED` of a primary array and `ZTENSION`, `ZPCOUNT`, or `ZGCOUNT` of an IMAGE extension is a warning when it is read, and an error when it is written (Sect. 10.1.2).
 
 ## Tile-compressed tables
 
@@ -237,6 +238,7 @@ For compressed images:
 | `SMOOTH = 0` of `HCompress` | is written | is not written |
 | 32-bit pixels of a lossy `HCompress` beyond their range | wrap | are the limit of the range |
 | `ZCMPTYPE = 'RICE_ONE'` | is read as `RICE_1` | is not read |
+| `EXTNAME = 'COMPRESSED_IMAGE'`, which CFITSIO gives an image that has no name | is not restored by `HDU(hdu)` | is restored |
 
 An image that was read from a file and is compressed again for `:fitsv4` has blocks of 32 pixels if its own are not of Table 37, and one that has a `divisor` is compressed without loss, which keeps its pixels. An HDU that
 is made from an image with such parameters is an error when it is written for `:fitsv4`.

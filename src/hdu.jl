@@ -235,8 +235,8 @@ recorded(::Type{<:AbstractHDU}, cards::Cards) = nothing
 #  The keywords that the data of an HDU of the type are read with, which have the standard for the types that are compressed, which define their own
 options(::Type{<:AbstractHDU}, standard::Standard, kwds) = (; kwds...)
 
-#  Whether the data of an HDU of the type can be read. Those that cannot, e.g., an image of an algorithm of compression that is not known, are not read with the file, so the file is read, and
-#  they are copied as they are when the HDU is written. Reading them is an error
+#  Whether the data of an HDU of the type are decoded from their bytes. Those that are not, e.g., an image of an algorithm of compression that is not known, are not read with the file, so the
+#  file is read, and their bytes are copied as they are when the HDU is written. Reading those that cannot be decoded is an error
 decodable(::Type{<:AbstractHDU}, fields, standard::Standard) = true
 
 #  The lazy array of the data that begin at the position of `io`: that of its file, or of a temporary file of the bytes of the data and their fill, if `io` is not a file

@@ -32,6 +32,11 @@
 
 ### Fixed
 
+- The WCS of a compressed image has the axes of the image (`ZNAXIS`), and not those of the table of its tiles. A compressed spectrum had 2 axes, and a cube whose WCS is of 2 axes had 2, not 3.
+- A file that has a compressed image of an unknown `ZQUANTIZ` or `ZMASKCMP` is read, with a warning. It could not be read at all. The data of an image that needs them are an error.
+- A compressed image of no axes (`ZNAXIS = 0`) has no data. An array of one pixel was read, and restored.
+- `HDU(hdu)` of a compressed image does not restore `EXTNAME = 'COMPRESSED_IMAGE'`, which CFITSIO adds, unless `standard = :fitsv4`.
+- A compressed image whose header has keywords of both a primary array and an IMAGE extension (`ZSIMPLE` and `ZTENSION`) is a warning when it is read, and an error when it is written (Sect. 10.1.2).
 - A file that has a compressed table of an unknown `ZCTYPn` is read, with a warning. It could not be read at all. The data of that table are an error.
 - The pixels of a lossy H-compress that are beyond the range of their type are read as the limit of the range, as CFITSIO reads those of 8 and 16 bits, and those of 32 bits with `standard = :fitsv4`. They wrapped, without an error, e.g., a 0 of a `UInt16` image was read as 65535.
 - A file that has a compressed image of an unknown `ZCMPTYPE` is read, with a warning. It could not be read at all. The pixels of that image are an error.
