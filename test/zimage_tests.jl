@@ -751,7 +751,7 @@
             hdu = written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{Int16}(), tile) for tile in tiles], NULL_PIXEL_MASK = [UInt8[], FITSFiles.encode(Gzip{UInt8}(), UInt8.(masks[1])), UInt8[], UInt8[]]), cards(nothing))
             @test_throws inloop hdu.data
             #  a column of no tiles has no mask, and ZMASKCMP is one of the algorithms without loss
-            @test_throws ArgumentError written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{Int16}(), tile) for tile in tiles],), cards("HCOMPRESS_1"))
+            @test_logs (:warn, r"ZMASKCMP is \"HCOMPRESS_1\"") match_mode = :any written((COMPRESSED_DATA = [FITSFiles.encode(NoCompression{Int16}(), tile) for tile in tiles],), cards("HCOMPRESS_1"))
         end
 
         @testset "a lossy image that is read is compressed again with masks (Sect. 10.2.2)" begin
@@ -1104,6 +1104,103 @@
                 @testthrows ArgumentError "Use check = false" serialized(hdus)
                 @test silently(() -> serialized(hdus; check = false)) == bytes
             end
+        end
+
+        ####    The header of Sect. 10.1
+
+        #  overwrite the card of the keyword `key` of the bytes of a file with `card`
+        function patch!(bytes, key, card)
+            k = first(findfirst(Vector{UInt8}(rpad(key, 8) * "="), bytes))
+            bytes[k:k + 79] = codeunits(rpad(card, 80))
+            bytes
+        end
+        framed(data, cards = missing; kwds...) = [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(Z, data, cards; kwds...), FITSFiles.HDU(FITSFiles.Image, Int16[1, 2, 3])]
+
+        @testset "the WCS of a compressed image has the axes of the image (Sect. 10.1.1)" begin
+            axescards(n) = Card{<:Any}[card for i in 1:n for card in (Card("CTYPE$i", "PIX$i"), Card("CRVAL$i", 10.0i), Card("CDELT$i", 2.0))]
+            #  (the table of the tiles has 2 axes, and the image has fewer, as many, or more, than it, and more than the keywords of its WCS)
+            for (shape, n) in (((10,), 1), ((10, 8), 2), ((10, 8, 3), 2))
+                plain = fits(IOBuffer(serialized([FITSFiles.HDU(zeros(Int16, shape), axescards(n))])))[1]
+                hdu = fits(IOBuffer(serialized(framed(zeros(Int16, shape), axescards(n)))))[2]
+                pixel = collect(1.0:length(shape))
+                for wcs in (hdu.wcs.default, FITSFiles.WCS(hdu), FITSFiles.HDU(hdu).wcs.default)
+                    @test wcs.naxes == length(shape) && wcs(pixel) == plain.wcs.default(pixel)
+                end
+            end
+            #  a WCS that is given to a compressed image
+            spectrum = FITSFiles.WCS(; ctype = ["WAVE"], crpix = [1.0], crval = [500.0], cdelt = [0.5])
+            hdu = fits(IOBuffer(serialized(framed(Float32.(1:10); wcs = spectrum))))[2]
+            @test hdu.wcs.default.naxes == 1 && hdu.wcs.default([3.0]) == [501.0] && !haskey(hdu.cards, "CTYPE2")
+        end
+
+        @testset "a quantization or masks that are not known are a warning (Sects. 10.2.1 and 10.2.2)" begin
+            floats = Float32[sin(i + j) for i in 1:40, j in 1:8]
+            holes = Union{Missing, Int16}[i == 3 ? missing : Int16(i + j) for i in 1:40, j in 1:8]
+            lossy = FITSFiles.HCompress(; scale = 2)
+            for (hdus, key, old) in ((framed(floats), "ZQUANTIZ", "'SUBTRACTIVE_DITHER_1'"),
+                    (framed(holes, Card{<:Any}[Card("BLANK", -1)]; compression = lossy, tile = (40, 8)), "ZMASKCMP", "'PLIO_1'  "))
+                bytes = serialized(hdus)
+                k = findfirst(Vector{UInt8}(old), bytes)
+                bytes[k] = codeunits(rpad("'FOO'", length(k)))
+                write(path, bytes)
+                @test_logs (:warn, Regex("$key is \"FOO\"")) match_mode = :any fits(path)
+                for source in readers(bytes)
+                    got = silently(source)
+                    @test length(got) == 3 && size(got[2]) == (40, 8) && got[3].data == [1, 2, 3]
+                    @testthrows ArgumentError "cannot be decompressed: $key is \"FOO\"" got[2].data
+                    @testthrows ArgumentError "Use check = false" serialized(got)
+                    @test silently(() -> serialized(got; check = false)) == bytes
+                end
+                #  an HDU that is made from the cards is not compressed with what is not known
+                cards = silently(() -> fits(path))[2].cards
+                made = silently(() -> FITSFiles.HDU(Z, missing, cards))
+                @testthrows ArgumentError "cannot be decompressed" silently(() -> serialized([FITSFiles.HDU(Int16[], missing), made]; check = false))
+            end
+            #  an image that has no quantized values, or no masks, is read
+            image = smooth(Int16, 20, 4)
+            for key in ("ZQUANTIZ", "ZMASKCMP")
+                bytes = patch!(serialized(framed(image)), "STANDARD", rpad(key, 8) * "= 'FOO'")
+                @test silently(() -> fits(IOBuffer(bytes)))[2].data == image
+            end
+        end
+
+        @testset "the name that cfitsio gives a compressed image is not restored by cfitsio" begin
+            image = smooth(Int16, 20, 4)
+            for (standard, name, restored) in ((:cfitsio, "COMPRESSED_IMAGE", nothing), (:cfitsio, "SCI", "SCI"),
+                    (:fitsv4, "COMPRESSED_IMAGE", "COMPRESSED_IMAGE"), (:fitsv4, "SCI", "SCI"))
+                hdu = fits(IOBuffer(serialized(framed(image, Card{<:Any}[Card("EXTNAME", name)]; standard))))[2]
+                @test hdu.cards["EXTNAME"] == name && get(FITSFiles.HDU(hdu).cards, "EXTNAME", nothing) == restored
+            end
+        end
+
+        @testset "an image of no axes has no data (Sect. 7.1.1)" begin
+            #  (the table has rows, or none, and its bytes are copied)
+            for image in (Int16[1, 2, 3], Int16[])
+                bytes = silently(() -> serialized(framed(image); check = false))
+                patch!(bytes, "ZNAXIS", "ZNAXIS  =                    0")
+                patch!(bytes, "ZNAXIS1", "")
+                patch!(bytes, "ZTILE1", "")
+                write(path, bytes)
+                for source in (readers(bytes)..., () -> fits(IOBuffer(bytes); access = :memory))
+                    got = silently(source)
+                    @test ismissing(got[2].data) && size(got[2]) == () && got[3].data == [1, 2, 3]
+                    restored = FITSFiles.HDU(got[2])
+                    @test restored isa FITSFiles.HDU{FITSFiles.Image} && ismissing(restored.data) && restored.cards["NAXIS"] == 0
+                    @test silently(() -> serialized(got; check = false)) == bytes
+                end
+                @test ismissing(silently(() -> FITSFiles.HDU(Z, missing, fits(path)[2].cards)).data)
+            end
+        end
+
+        @testset "the keywords of the original are of one HDU (Sect. 10.1.2)" begin
+            image = smooth(Int16, 20, 4)
+            cards = vcat(Card{<:Any}[card for card in FITSFiles.HDU(Z, image).cards], Card{<:Any}[Card("ZSIMPLE", true), Card("ZTENSION", "IMAGE")])
+            both = @test_logs (:warn, r"ZSIMPLE of a primary array, and ZTENSION of an IMAGE extension") match_mode = :any FITSFiles.HDU(Z, image, cards)
+            hdus = [FITSFiles.HDU(Int16[], missing), both]
+            @testthrows ArgumentError "of an IMAGE extension" serialized(hdus)
+            bytes = silently(() -> serialized(hdus; check = false))
+            got = silently(() -> fits(IOBuffer(bytes)))[2]
+            @test got.data == image && FITSFiles.HDU(got) isa FITSFiles.HDU{FITSFiles.Primary}
         end
     end
 end
