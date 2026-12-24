@@ -64,10 +64,10 @@ Base.copy(array::MappedArray) = Array(array)
 
 #  The values of the data of a lazy array, which are the values of the file, memory-mapped. The file must be as it was when the HDU was read, and
 #  have the data of the header.
-function mappedvalues(data::LazyArray)
+function mappedvalues(data::LazyArray{String})
 	verifylazy(data)
 	type, nbytes = data.format.type, sizeof(data.format.type) * data.format.leng
-	open(data.filnam) do io
+	open(data.origin) do io
 		nbytes > filesize(io) - data.begpos && throw(ArgumentError("The data of the HDU are $nbytes bytes, as its header says, but the file has " *
 			"only $(max(filesize(io) - data.begpos, 0)) of them."))
 		Mmap.mmap(io, Vector{type}, data.format.leng, data.begpos)

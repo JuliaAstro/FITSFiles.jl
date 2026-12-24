@@ -32,6 +32,7 @@
 
 ### Fixed
 
+- A compressed image or table that is read at once, from memory or with `access = :memory`, and whose data are not changed is written as it was read, by copying its bytes, which are kept in memory with its data. It was compressed again, which added `STANDARD` to the header of a file of another program, and quantized a floating-point image again.
 - The undefined pixels of an integer compressed image that has `ZBLANK` are those of `ZBLANK`, as CFITSIO reads them, with a warning if they are not those of `BLANK`. They were read as values. The image that is restored has them as `BLANK`. With `standard = :fitsv4` they are those of `BLANK`, as before.
 - The WCS of a compressed image has the axes of the image (`ZNAXIS`), and not those of the table of its tiles. A compressed spectrum had 2 axes, and a cube whose WCS is of 2 axes had 2, not 3.
 - A file that has a compressed image of an unknown `ZQUANTIZ` or `ZMASKCMP` is read, with a warning. It could not be read at all. The data of an image that needs them are an error.

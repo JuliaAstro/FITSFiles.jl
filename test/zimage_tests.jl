@@ -1318,4 +1318,54 @@
             @test isequal(text.data, values) && text.cards["BLANK"] == -7 && !haskey(text.cards, "ZBLANK")
         end
     end
+
+    @testset "an image that is read into memory is written as it was read, unless its data are changed" begin
+        silently(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+        serialized(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
+        path = joinpath(mktempdir(), "a.fits")
+        #  the bytes of the file of another program, whose header has no STANDARD: its card is taken away, and a blank card follows END
+        function bare(bytes)
+            isat(k, text) = view(bytes, k:k + length(text) - 1) == codeunits(text)
+            k = first(k for k in 1:80:length(bytes) if isat(k, "STANDARD"))
+            e = first(e for e in k:80:length(bytes) if isat(e, "END "))
+            vcat(bytes[1:k - 1], bytes[k + 80:e + 79], fill(0x20, 80), bytes[e + 80:end])
+        end
+        ints = Int16[(i * j) % 97 for i in 1:20, j in 1:12]
+        #  (quantized values are not those that are compressed again, so that the image would not be the same)
+        floats = Float32[sin(i * j) + i / 10 for i in 1:20, j in 1:12]
+        for values in (ints, floats)
+            write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(FITSFiles.ZImage, values)])
+            bytes = bare(read(path))
+            write(path, bytes)
+            for source in (() -> fits(path; access = :memory), () -> fits(IOBuffer(bytes)))
+                hdus = source()
+                #  before and after the data are accessed
+                @test serialized(hdus) == bytes
+                data = hdus[2].data
+                @test serialized(hdus) == bytes && FITSFiles.mapdata(hdus[2]) === data
+                #  data that are changed are compressed again, and so are those that are written with another standard
+                converted = fits(IOBuffer(serialized(hdus; standard = :fitsv4)))[2]
+                @test converted.cards["STANDARD"] == "fitsv4" && size(converted.data) == size(values)
+                data[1] = 50
+                changed = fits(IOBuffer(serialized(hdus)))[2]
+                @test changed.cards["STANDARD"] == "cfitsio" && isapprox(changed.data[1], 50; atol = 1)
+            end
+        end
+        #  the data do not depend on the file, which can be written over, and removed
+        write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(FITSFiles.ZImage, floats)])
+        bytes = bare(read(path))
+        write(path, bytes)
+        hdus = fits(path; access = :memory)
+        write(path, hdus)
+        @test read(path) == bytes
+        rm(path)
+        @test serialized(hdus) == bytes
+        #  a fill that is not zeros is written as it is
+        filled = copy(bytes)
+        filled[end] = 0x01
+        hdus = @test_logs (:warn, r"fill is written as it is") fits(IOBuffer(filled))
+        @test serialized(hdus) == filled
+        #  and a file that ends before the end of its data is an error when it is read
+        @test_throws ArgumentError silently(() -> fits(IOBuffer(bytes[1:end - 2880])))
+    end
 end

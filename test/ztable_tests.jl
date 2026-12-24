@@ -605,4 +605,29 @@ end
         hdu = corrupt(d -> d[start + 8 + 1:start + 8 + 8] = collect(reinterpret(UInt8, [hton(Int64(0))])))
         @test_throws inloop hdu.data
     end
+
+    @testset "a table that is read into memory is written as it was read, unless its data are changed" begin
+        serialized(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
+        path = joinpath(mktempdir(), "a.fits")
+        #  the bytes of the file of another program, whose header has no STANDARD: its card is taken away, and a blank card follows END
+        function bare(bytes)
+            isat(k, text) = view(bytes, k:k + length(text) - 1) == codeunits(text)
+            k = first(k for k in 1:80:length(bytes) if isat(k, "STANDARD"))
+            e = first(e for e in k:80:length(bytes) if isat(e, "END "))
+            vcat(bytes[1:k - 1], bytes[k + 80:e + 79], fill(0x20, 80), bytes[e + 80:end])
+        end
+        columns = (A = collect(Int32, 1:200), B = Float64[i / 7 for i in 1:200])
+        write(path, [HDU(Int16[], missing), HDU(ZTable, columns)])
+        bytes = bare(read(path))
+        write(path, bytes)
+        for source in (() -> fits(path; access = :memory), () -> fits(IOBuffer(bytes)))
+            hdus = source()
+            @test serialized(hdus) == bytes
+            data = hdus[2].data
+            @test serialized(hdus) == bytes && sametable(data, columns)
+            data.A[1] = 50
+            changed = fits(IOBuffer(serialized(hdus)))[2]
+            @test changed.cards["STANDARD"] == "cfitsio" && changed.data.A[1] == 50
+        end
+    end
 end

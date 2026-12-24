@@ -650,6 +650,8 @@ function compresstable(fields::ZTableField, cards::Cards, table::AbstractVector{
     kards, vcat(vec(rows), heapbytes)
 end
 
+recompressed(::Type{ZTable}) = true
+
 #  An HDU that is made from a table is written as the compressed table of the tiles of its rows, as an HDU of the data that are read from a file and are not read is written as it is
 function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, standard::Union{Symbol, Nothing} = nothing, kwds...)
     data, target = written(hdu, standard)

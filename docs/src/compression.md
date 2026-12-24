@@ -152,7 +152,7 @@ The keywords of the HDU that is made are:
 
 A `NaN` of a quantized image is `ZBLANK = -2147483647`, as cfitsio has it, or -2147483648 with `standard = :fitsv4` (the keyword is in the header only if the image has a `NaN`), and the undefined values of an integer image are `missing` with the `BLANK` of the header, as for an image. The keywords of the structure of the table
 (`NAXIS1`, `NAXIS2`, `PCOUNT`, `TFORMn`) are made when the HDU is written, from the tiles that are made then, and those of the HDU that is made are those of a table of no values.
-An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again, which is lossy for a quantized image. It is quantized by the `FZQVALUE` of the header, or by the default level of 4 if the header has none, as those of cfitsio. The files that
+An HDU that was read, and whose data were not changed, is written by copying its bytes, however it was read: the bytes of one whose data are read at once, from memory or with `access = :memory`, are kept with its data. So it is for a compressed table. An HDU whose data were changed is compressed again, which is lossy for a quantized image. It is quantized by the `FZQVALUE` of the header, or by the default level of 4 if the header has none, as those of cfitsio. The files that
 are written are read by cfitsio, which gives the same pixels as this package does.
 
 A file that has a compressed image of an algorithm that is not one of Table 36 (`ZCMPTYPE`) is read, with a warning, and so are its other HDUs. The pixels of that image cannot be read, and writing it, as it is in
