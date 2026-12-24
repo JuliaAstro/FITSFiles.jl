@@ -238,7 +238,14 @@ For compressed images:
 | `SMOOTH = 0` of `HCompress` | is written | is not written |
 | 32-bit pixels of a lossy `HCompress` beyond their range | wrap | are the limit of the range |
 | `ZCMPTYPE = 'RICE_ONE'` | is read as `RICE_1` | is not read |
+| `ZBLANK` of an integer image | has the undefined pixels, with a warning if they are not those of `BLANK` | is not used: they are those of `BLANK` |
 | `EXTNAME = 'COMPRESSED_IMAGE'`, which CFITSIO gives an image that has no name | is not restored by `HDU(hdu)` | is restored |
+
+The undefined pixels of an integer image are those of `BLANK` (Sect. 10.1.3 of the standard), which has `ZBLANK` for floating-point images. CFITSIO takes them from `ZBLANK` if the header of an integer image has it, though it does not
+write it for one, and so does `:cfitsio`: from the column of that name, tile by tile, or else from the keyword, unless its value is not one of the type of the image (CFITSIO takes its low bits). The image that is restored has
+these pixels as `BLANK`, and no `ZBLANK`. Its `BLANK` is the keyword `ZBLANK`, or, for a column, the `BLANK` of the header, or the least value of a signed type and the greatest of an unsigned one if the header has
+none. With a column `ZBLANK`, the pixels that have that value are `missing` as well. An image that is compressed again keeps the `BLANK` and `ZBLANK` of its header, unless they would not say which pixels are undefined:
+when it is written with the other `standard`, and they differ, or when they were of a column, which is not written. It then has `BLANK` only.
 
 An image that was read from a file and is compressed again for `:fitsv4` has blocks of 32 pixels if its own are not of Table 37, and one that has a `divisor` is compressed without loss, which keeps its pixels. An HDU that
 is made from an image with such parameters is an error when it is written for `:fitsv4`.

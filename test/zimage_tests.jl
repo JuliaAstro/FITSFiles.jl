@@ -1202,5 +1202,120 @@
             got = silently(() -> fits(IOBuffer(bytes)))[2]
             @test got.data == image && FITSFiles.HDU(got) isa FITSFiles.HDU{FITSFiles.Primary}
         end
+
+        ####    The undefined pixels of integer images
+
+        #  the images of a file read into memory, whose data are compressed again when it is written
+        inmemory(bytes; kwds...) = (fits(path; access = :memory, kwds...), fits(IOBuffer(bytes); kwds...))
+        #  write an image of 8×4 pixels of the type `T`, whose tiles are its columns, which has the value `marks[1]` at (3, 2) and `marks[2]` at (5, 3)
+        function tiled(T, marks, cards...; columns = (;))
+            values = T[10j + i for i in 1:8, j in 1:4]
+            values[3, 2], values[5, 3] = marks
+            header = Card{<:Any}[Card("ZIMAGE", true), Card("ZBITPIX", 8sizeof(T)), Card("ZNAXIS", 2), Card("ZNAXIS1", 8), Card("ZNAXIS2", 4), Card("ZTILE1", 8), Card("ZTILE2", 1),
+                Card("ZCMPTYPE", "GZIP_1"), cards...]
+            data = merge((COMPRESSED_DATA = [FITSFiles.encode(Gzip{T}(), values[:, j]) for j in 1:4],), columns)
+            write(path, serialized([FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(FITSFiles.Bintable, data, header; variable = (COMPRESSED_DATA = "P",))]))
+            values
+        end
+        undefinedat(data) = Tuple.(findall(ismissing, data))
+
+        @testset "ZBLANK of an integer image is read as cfitsio reads it (Sect. 10.1.3)" begin
+            first_, second = (3, 2), (5, 3)
+            none = Tuple{Int, Int}[]
+            for T in (UInt8, Int16, Int32)
+                a, b = T == UInt8 ? (7, 9) : (-7, -9)
+                #  (the pixels that are undefined for :cfitsio and for :fitsv4, the BLANK of the image that is restored by :cfitsio, and whether :cfitsio says what it does)
+                for (cards, columns, cfitsio, fitsv4, restored, said) in (
+                        ((Card("ZBLANK", a),), (;), [first_], none, a, true),
+                        ((Card("BLANK", b), Card("ZBLANK", a)), (;), [first_], [second], a, true),
+                        ((Card("BLANK", a), Card("ZBLANK", a)), (;), [first_], [first_], a, false),
+                        ((), (ZBLANK = Int32[a, a, b, a],), [first_, second], none, Int(T <: Signed ? typemin(T) : typemax(T)), true),
+                        ((Card("BLANK", b),), (ZBLANK = Int32[a, a, a, a],), [first_, second], [second], b, true),
+                        ((Card("BLANK", b), Card("ZBLANK", a)), (ZBLANK = Int32[b, b, b, b],), [second], [second], b, true))
+                    values = tiled(T, (a, b), cards...; columns)
+                    bytes = read(path)
+                    if said
+                        @test_logs (:warn, r"pixels of ZBLANK are read as undefined, as cfitsio") fits(path)
+                    else
+                        @test_logs fits(path)
+                    end
+                    #  the standard has BLANK, so nothing is said of it
+                    @test_logs fits(path; standard = :fitsv4)
+                    for (standard, undefined) in ((:cfitsio, cfitsio), (:fitsv4, fitsv4))
+                        hdus = silently(() -> fits(path; standard))
+                        image = hdus[2].data
+                        @test undefinedat(image) == undefined && all(k -> ismissing(image[k]) || image[k] == values[k], eachindex(values))
+                        #  the restored image has the BLANK of the pixels, and no ZBLANK
+                        plain = FITSFiles.HDU(hdus[2])
+                        blank = standard == :cfitsio ? restored : get(hdus[2].cards, "BLANK", nothing)
+                        @test isequal(plain.data, image) && get(plain.cards, "BLANK", nothing) == blank && !haskey(plain.cards, "ZBLANK")
+                        #  an image that is not changed is copied
+                        @test silently(() -> serialized(silently(() -> fits(path; standard)))) == bytes
+                        #  one that is changed keeps BLANK and ZBLANK, but those of a column, which is not written, are BLANK, which both standards read the same
+                        hdus[2].data[1] = 12
+                        changed = serialized(hdus)
+                        keys_ = isempty(columns) ? (get(hdus[2].cards, "BLANK", nothing), get(hdus[2].cards, "ZBLANK", nothing)) : (blank, nothing)
+                        for other in (isempty(columns) ? (standard,) : (:cfitsio, :fitsv4))
+                            again = silently(() -> fits(IOBuffer(changed); standard = other))[2]
+                            @test isequal(again.data, hdus[2].data) && (get(again.cards, "BLANK", nothing), get(again.cards, "ZBLANK", nothing)) == keys_
+                        end
+                    end
+                    #  an image that is read into memory, and compressed again, is written as it was read, but for the column, which is not written
+                    for standard in (:cfitsio, :fitsv4)
+                        isempty(columns) || continue
+                        tiled(T, (a, b), cards..., Card("STANDARD", String(standard)))
+                        bytes = read(path)
+                        for hdus in silently(() -> inmemory(bytes))
+                            @test silently(() -> serialized(hdus)) == bytes
+                        end
+                    end
+                end
+            end
+        end
+
+        @testset "ZBLANK of an integer image with another standard, BZERO, and range" begin
+            none = Tuple{Int, Int}[]
+            #  the pixels of an image that is converted stay undefined
+            tiled(Int16, (-7, -9), Card("ZBLANK", -7))
+            for (source, target) in ((:cfitsio, :fitsv4), (:fitsv4, :cfitsio))
+                hdus = silently(() -> fits(path; standard = source))
+                converted = fits(IOBuffer(serialized(hdus; standard = target)))[2]
+                @test undefinedat(converted.data) == (source == :cfitsio ? [(3, 2)] : none) && !haskey(converted.cards, "ZBLANK")
+            end
+            #  an image that is read into memory and converted has BLANK only if the standards differ
+            for (blank, kept) in ((-9, false), (-7, true))
+                tiled(Int16, (-7, -9), Card("BLANK", blank), Card("ZBLANK", -7))
+                for (source, target) in ((:cfitsio, :fitsv4), (:fitsv4, :cfitsio)), hdus in silently(() -> inmemory(read(path); standard = source))
+                    converted = silently(() -> fits(IOBuffer(serialized(hdus; standard = target)); standard = target))[2]
+                    @test isequal(converted.data, hdus[2].data) && haskey(converted.cards, "ZBLANK") == kept
+                end
+            end
+            #  ZBLANK is of the values that are stored, which those of unsigned integers are offset from
+            tiled(Int16, (-7, -9), Card("BZERO", 32768), Card("ZBLANK", -7))
+            image = silently(() -> fits(path))[2].data
+            @test undefinedat(image) == [(3, 2)] && image[1, 1] == 11 + 32768
+            #  a ZBLANK that is not a value of the type is not used, rather than its low bits, and BLANK is
+            for (cards, undefined) in (((Card("ZBLANK", 65529),), none), ((Card("BLANK", -9), Card("ZBLANK", 65529)), [(5, 3)]))
+                tiled(Int16, (-7, -9), cards...)
+                @test_logs (:warn, r"ZBLANK is 65529, which is not a value of the type Int16") fits(path)
+                @test_logs fits(path; standard = :fitsv4)
+                @test undefinedat(silently(() -> fits(path))[2].data) == undefined
+                #  (and it is kept)
+                tiled(Int16, (-7, -9), cards..., Card("STANDARD", "cfitsio"))
+                bytes = read(path)
+                for hdus in silently(() -> inmemory(bytes))
+                    @test silently(() -> serialized(hdus)) == bytes
+                end
+            end
+            #  an HDU that is made from cards that have ZBLANK is written with it, and with BLANK for the standard, which does not use ZBLANK
+            cards = Card{<:Any}[card for card in FITSFiles.HDU(Z, Int16[1 2; 3 4]).cards]
+            push!(cards, Card("ZBLANK", -7))
+            values = Union{Missing, Int16}[1 missing; 3 4]
+            made = @test_logs (:warn, r"pixels of ZBLANK are read as undefined") FITSFiles.HDU(Z, values, cards)
+            written = silently(() -> fits(IOBuffer(serialized([FITSFiles.HDU(Int16[], missing), made]))))[2]
+            @test isequal(written.data, values) && written.cards["ZBLANK"] == -7 && !haskey(written.cards, "BLANK")
+            text = fits(IOBuffer(serialized([FITSFiles.HDU(Int16[], missing), made]; standard = :fitsv4)))[2]
+            @test isequal(text.data, values) && text.cards["BLANK"] == -7 && !haskey(text.cards, "ZBLANK")
+        end
     end
 end

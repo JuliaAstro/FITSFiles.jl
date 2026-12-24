@@ -121,6 +121,53 @@ function verifyseed(mankeys::AbstractDict, reskeys::AbstractDict)
     end
 end
 
+#  The raw value of the undefined pixels of an image, or nothing. Those of an integer image are BLANK (Sect. 10.1.3), but cfitsio takes them from ZBLANK, which the standard has for
+#  floating-point images, if the header has it: from the column of the table, tile by tile (see `mark!`), and if there is none, from the keyword. The image has one value for them, which is
+#  its BLANK when it is restored: that of the keyword, or, for a column, BLANK, or a value at the end of the range of the type if there is no BLANK. A keyword ZBLANK that is
+#  not a value of the type is not used (cfitsio takes its low bits, which are those of other values). (`blank` is BLANK, `zblank` the keyword ZBLANK, and `column` whether the table has a
+#  column ZBLANK)
+sentinel(::Standard, type::Type, blank, zblank, column::Bool) = blank
+function sentinel(::Cfitsio, type::Type{<:Integer}, blank, zblank, column::Bool)
+    column && return something(blank, Int(type <: Signed ? typemin(type) : typemax(type)))
+    !isnothing(zblank) && typemin(type) <= zblank <= typemax(type) ? Int(zblank) : blank
+end
+sentinel(standard::Standard, fields::ZImageField) = sentinel(standard, fields.image.type, fields.image.miss, fields.blank, hascolumn(fields, "ZBLANK"))
+
+#  Whether the table of the tiles has a column of the name
+hascolumn(fields::ZImageField, name::AbstractString) = any(field -> uppercase(field.name) == name, fields.table)
+
+#  The fields of an image whose undefined pixels are those of the standard that is followed
+function adopt(standard::Standard, fields::ZImageField)
+    miss = sentinel(standard, fields)
+    miss == fields.image.miss && return fields
+    image = fields.image
+    ZImageField(fields.table, ImageField(image.type, image.zero, image.scale, miss, image.dmin, image.dmax), fields.shape, fields.tile, fields.algorithm, fields.parameters,
+        fields.quantization, fields.dither, fields.blank, fields.maskcompression)
+end
+
+#  Give the cards of an image the BLANK of its undefined pixels, if it is not the one that they have
+function undefine!(cards::Cards, miss::Union{Integer, Nothing})
+    isnothing(miss) && return cards
+    k = Base.findfirst("BLANK", cards)
+    if ismissing(k)
+        push!(cards, Card("BLANK", miss))
+    elseif cards[k].value != miss
+        cards[k] = Card("BLANK", miss, cards[k].comment)
+    end
+    cards
+end
+
+#  An integer image whose undefined pixels cfitsio takes from ZBLANK is read as cfitsio reads it, which is said
+function verify(::Type{ZImage}, fields::ZImageField, standard::Cfitsio)
+    type, zblank = fields.image.type, fields.blank
+    type <: Integer || return nothing
+    isnothing(zblank) || typemin(type) <= zblank <= typemax(type) ||
+        @warn "ZBLANK is $zblank, which is not a value of the type $type of the image, so it is not used for its undefined pixels (Sect. 10.1.3)."
+    hascolumn(fields, "ZBLANK") || sentinel(standard, fields) != fields.image.miss || return nothing
+    @warn "The integer image has ZBLANK, but the undefined pixels of integers are those of BLANK (Sect. 10.1.3). The pixels of ZBLANK are read as undefined, as cfitsio reads them. " *
+        "Use standard = :fitsv4 to read those of BLANK."
+end
+
 #  The image of an algorithm, a quantization, or masks that are not known cannot be decompressed (see `decodable`). An image of no axes has no data, but its table may have rows, whose
 #  bytes are kept in the same way
 decodable(::Type{ZImage}, fields::ZImageField, standard::Standard) = !isempty(fields.shape) && canonical(standard, fields.algorithm) in ZIMAGEALGORITHMS && isnothing(unknown(fields))
@@ -128,10 +175,9 @@ decodable(::Type{ZImage}, fields::ZImageField, standard::Standard) = !isempty(fi
 #  What the image needs to be decompressed and is not known, or nothing: the quantization of an image that has the scales of quantized values, and the algorithm of the masks of an image
 #  that has masks
 function unknown(fields::ZImageField)
-    hascolumn(name) = any(field -> uppercase(field.name) == name, fields.table)
-    if fields.image.type <: AbstractFloat && hascolumn("ZSCALE") && !(fields.quantization in ZIMAGEQUANTIZATIONS || fields.quantization == ZUNQUANTIZED)
+    if fields.image.type <: AbstractFloat && hascolumn(fields, "ZSCALE") && !(fields.quantization in ZIMAGEQUANTIZATIONS || fields.quantization == ZUNQUANTIZED)
         "ZQUANTIZ is $(repr(fields.quantization)), but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1)."
-    elseif !isnothing(fields.maskcompression) && !(fields.maskcompression in ZMASKALGORITHMS) && hascolumn("NULL_PIXEL_MASK")
+    elseif !isnothing(fields.maskcompression) && !(fields.maskcompression in ZMASKALGORITHMS) && hascolumn(fields, "NULL_PIXEL_MASK")
         "ZMASKCMP is $(repr(fields.maskcompression)), but it is one of $(join(ZMASKALGORITHMS, ", ", " or ")) (Sect. 10.2.2)."
     end
 end
@@ -457,6 +503,13 @@ function tilemask(fields::ZImageField, column, row::Integer, npix::Integer)
     mask .!= 0
 end
 
+#  The pixels of a tile of an integer image that are the ZBLANK of its row are undefined for cfitsio, and are given the value of the undefined pixels of the image (see `sentinel`)
+mark!(pixels::AbstractArray, ::Standard, miss, column, row::Integer) = pixels
+function mark!(pixels::AbstractArray{T}, ::Cfitsio, miss::Integer, column, row::Integer) where T <: Integer
+    zblank = tilenumber(column, row, "ZBLANK")
+    replace!(value -> value == zblank ? miss % T : value, pixels)
+end
+
 #  The pixels of the tile of the row `row` that the null pixel mask says are undefined are BLANK for the integers, and NaN for the floating-point numbers (Sect. 10.2.2)
 function masktile!(pixels::AbstractArray{T}, fields::ZImageField, column, row::Integer) where T
     mask = tilemask(fields, column, row, length(pixels))
@@ -505,6 +558,7 @@ function decompress!(image::Array{T, N}, fields::ZImageField, reader::TileReader
                 ranges = ntuple(d -> (index[d] - 1) * extent[d] + 1:min(index[d] * extent[d], size(image, d)), Val(N))
                 pixels = view(image, ranges...)
                 readtile!(pixels, reader, space, row)
+                isnothing(reader.columns.blank) || mark!(pixels, reader.standard, fields.image.miss, reader.columns.blank, row)
                 isnothing(reader.columns.masks) || masktile!(pixels, fields, reader.columns.masks, row)
             end
         finally
@@ -519,6 +573,7 @@ function Base.read(io::IO, ::Type{ZImage}, format::DataFormat, fields::ZImageFie
     isempty(fields.shape) && return missing
     #  (the arrays of the compressed bytes are views of the heap, which is read once)
     table = readviews(field -> uppercase(field.name) in ZBYTECOLUMNS && viewable(field), io, format, fields.table)
+    fields = adopt(Standard(standard), fields)
     data = decompress(fields, table, Standard(standard))
     #  The undefined values are the ones equal to BLANK, and the values are those of the BSCALE and BZERO, as for an image
     data = setmissing(data, fields.image.miss)
@@ -532,7 +587,10 @@ end
 
 #  The keywords of the table are made when it is written (the structure of the table is that of the tiles that are made then), so the cards of an HDU that is made from an image have those of
 #  the table of its tiles with no values, which are its structure
-createcards!(::Type{ZImage}, format::DataFormat, fields::ZImageField, cards::Cards; kwds...) = offsetcards!(cards, fields.image)
+function createcards!(::Type{ZImage}, format::DataFormat, fields::ZImageField, cards::Cards; standard::Union{Symbol, Nothing} = nothing, kwds...)
+    verify(ZImage, fields, Standard(ZImage, cards, standard))
+    offsetcards!(cards, fields.image)
+end
 scalecards!(::Type{ZImage}, cards::Cards, data::ScaledArray) = scalecards!(Image, cards, data)
 Base.write(io::IO, ::Type{ZImage}, data::Missing, format::DataFormat, fields::ZImageField; kwds...) = nothing
 #  The data of an HDU that is made from its cards are the image of zeros, which an image of no axes does not have
@@ -1019,10 +1077,14 @@ end
 heappointer(bytes::Integer) = bytes > typemax(Int32) ? "Q" : "P"
 
 #  The cards of the table of the tiles that are made: those of the HDU without the structure of its table, with ZBLANK if a floating-point image has NaN (`blank` is its integer, or nothing),
-#  and ZMASKCMP if the table has masks (`mask` is their algorithm, or nothing). A ZBLANK of a floating-point image that was read is not kept, since its new integers may have its value
+#  and ZMASKCMP if the table has masks (`mask` is their algorithm, or nothing). A ZBLANK of a floating-point image that was read is not kept, since its new integers may have its value.
+#  The BLANK and the ZBLANK of an integer image are kept as they are, unless the standard of the write reads other pixels as undefined from them than the data have, or they are those of a
+#  column ZBLANK, which is not written: then BLANK is that of the data, and there is no ZBLANK
 function tablecards(cards::Cards, fields::ZImageField, blank::Union{Integer, Nothing}, mask::Union{AbstractString, Nothing}, standard::Standard)
-    floating = fields.image.type <: AbstractFloat
-    kards = Card{<:Any}[card for card in cards if !occursin(ZTABLEKEYS, card.key) && !(card.key == "ZBLANK" && floating) && !(card.key == "ZMASKCMP" && isnothing(mask)) && !omitted(standard, card)]
+    integer = fields.image.type <: Integer
+    kept = integer && !hascolumn(fields, "ZBLANK") && sentinel(standard, fields.image.type, get(cards, "BLANK", nothing), fields.blank, false) == fields.image.miss
+    kards = Card{<:Any}[card for card in cards if !occursin(ZTABLEKEYS, card.key) && !(card.key == "ZBLANK" && !kept) && !(card.key == "ZMASKCMP" && isnothing(mask)) && !omitted(standard, card)]
+    integer && !kept && undefine!(kards, fields.image.miss)
     record!(kards, standard)
     isnothing(blank) || push!(kards, Card("ZBLANK", blank))
     isnothing(mask) && return kards
@@ -1082,7 +1144,8 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
         cards = verify!(ZImage, cards, mankeys, reskeys)
         format = DataFormat(ZImage, missing, mankeys)
         cards = verify!(ZImage, cards, format, mankeys)
-        fields = FieldFormat(ZImage, format, reskeys, image)
+        #  (the undefined values of the data are those of the standard of the HDU, whatever that of the write is)
+        fields = adopt(getfield(hdu, :standard), FieldFormat(ZImage, format, reskeys, image))
         stored = image isa ScaledArray ? image.parent : image
         values = unsetmissing(storedvalues(stored, fields.image.type, fields.image.scale, fields.image.zero, fields.image.miss; check = get(kwds, :check, true)), fields.image.miss, fields.image.type)
         size(values) == fields.shape || throw(ArgumentError("The array has the size $(size(values)), but the image of the header has the size $(fields.shape) (ZNAXISn). Make an HDU of the array to change it."))
@@ -1132,7 +1195,7 @@ The HDU of the image that was compressed, which has its array (the data of the c
 kept (`ZSIMPLE`, `ZEXTEND`, `ZBLOCKED` for the primary array, `ZTENSION`, `ZPCOUNT`, `ZGCOUNT` for an IMAGE extension, and `ZHECKSUM` and `ZDATASUM`) are `SIMPLE`, `EXTEND`, `BLOCKED`, `XTENSION`, `PCOUNT`, `GCOUNT`,
 `CHECKSUM`, and `DATASUM` again, with their values and comments, and the keywords of the table and of the compression are not there (Sect. 10.1.1 of the standard). It is the primary array if the header has
 `ZSIMPLE`, and an IMAGE extension if it does not, as the standard describes, unless the type is given. The name `EXTNAME = 'COMPRESSED_IMAGE'`, which cfitsio gives an image that has none when it compresses
-it, is not restored with `standard = :cfitsio`.
+it, is not restored with `standard = :cfitsio`. An integer image whose undefined pixels are read from `ZBLANK`, as with `standard = :cfitsio`, has them as its `BLANK`.
 """
 function HDU(type::Type{<:Union{Primary, Image}}, hdu::HDU{ZImage}; kwds...)
     cards = getfield(hdu, :cards)
@@ -1154,6 +1217,9 @@ function HDU(type::Type{<:Union{Primary, Image}}, hdu::HDU{ZImage}; kwds...)
             push!(kards, card)
         end
     end
+    #  (the undefined pixels of an integer image are those of the BLANK of the image that is restored)
+    column = any(card -> occursin(r"^TTYPE\d+$", card.key) && uppercase(strip(card.value)) == "ZBLANK", cards)
+    undefine!(kards, sentinel(getfield(hdu, :standard), BITS2TYPE[cards["ZBITPIX"]], get(cards, "BLANK", nothing), get(cards, "ZBLANK", nothing), column))
     data = hdu.data
     #  (an image of no pixels has no data, and an array of its size is the data of the HDU that is made, but an image of no axes has none)
     ismissing(data) && !isempty(size(hdu)) && (data = zeros(BITS2TYPE[cards["ZBITPIX"]], size(hdu)...))
