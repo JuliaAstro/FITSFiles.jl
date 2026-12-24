@@ -32,6 +32,7 @@
 
 ### Fixed
 
+- A file that has a compressed table of an unknown `ZCTYPn` is read, with a warning. It could not be read at all. The data of that table are an error.
 - The pixels of a lossy H-compress that are beyond the range of their type are read as the limit of the range, as CFITSIO reads those of 8 and 16 bits, and those of 32 bits with `standard = :fitsv4`. They wrapped, without an error, e.g., a 0 of a `UInt16` image was read as 65535.
 - A file that has a compressed image of an unknown `ZCMPTYPE` is read, with a warning. It could not be read at all. The pixels of that image are an error.
 - `ZCMPTYPE = 'RICE_ONE'` of CFITSIO is read as `RICE_1`.
