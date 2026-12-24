@@ -219,7 +219,7 @@ end
 
 #  The cards of the header with the values of the row for the keywords that are columns, which have precedence over the keywords of the header (Appendix L of the standard)
 function rowcards(hdu::HDU, row::Integer)
-    cards = Card{<:Any}[getfield(hdu, :cards)...]
+    cards = Card{<:Any}[original(typeofhdu(hdu), getfield(hdu, :cards))...]
     data = hdu.data
     data isa NamedTuple || throw(ArgumentError("The table does not have its columns as a NamedTuple, which the keywords that are columns need."))
     rows = get(cards, "NAXIS2", 0)
@@ -263,7 +263,7 @@ end
 """
     WCS(hdu::HDU, column, row, version = ' '; tables = nothing)
 
-The [`WCS`](@ref) of the image in the cell of the `row` of the `column` of a binary table (a `Bintable`), which is given by its number or its name (`TTYPEn`), for a version. The keywords of the WCS that are columns
+The [`WCS`](@ref) of the image in the cell of the `row` of the `column` of a binary table (a `Bintable`, or a compressed table, a `ZTable`), which is given by its number or its name (`TTYPEn`), for a version. The keywords of the WCS that are columns
 of the table have their value in the row, and have precedence over the keywords of the header (the Green Bank convention, Appendix L of the standard): a column named as the keyword of
 the table, e.g., `1CRVL2` for the reference value of the first axis of the image in column 2, and the column `2V3_X` of the array of the parameters of the second axis of the image in
 column 3, whose cell has the parameters `PV2_0`, `PV2_1`, ... Their values are those of the observation too: the columns `DATE-OBS`, `OBSGEO-X`, `TIMESYS`, ... A version whose keywords have
@@ -276,7 +276,7 @@ julia> WCS(hdu, :flux, 3)([1.0])
 ```
 """
 function WCS(hdu::HDU, column, row::Integer, version::Char = ' '; tables = nothing)
-    typeofhdu(hdu) === Bintable || throw(ArgumentError("The WCS of the image in the cell of a row is that of a binary table, and the HDU is a $(typeofhdu(hdu))."))
+    columnar(typeofhdu(hdu)) === Bintable || throw(ArgumentError("The WCS of the image in the cell of a row is that of a binary table, and the HDU is a $(typeofhdu(hdu))."))
     keywords = wcskeywords(rowcards(hdu, row), version; form = BintableForm(columnnumber(hdu, column)))
     forward, backward = transforms(keywords, tables)
     WCS(values(keywords)..., forward, backward)
@@ -398,5 +398,13 @@ function makecolumnwcs(cards::Cards, given, S::Type = Bintable, tables = nothing
     (; made...)
 end
 
+#  The type of the table whose columns the keywords of the WCSs of an HDU of a type describe, or nothing for an image. A type of HDU that is a table defines it
+columnar(::Type) = nothing
+#  The cards of the header of that table, which are those of the HDU, unless its type defines others
+original(::Type, cards::Cards) = cards
+
 #  The WCSs of an HDU of a type: those of the keywords of an image, or those of the columns of a table
-makewcs(::Type{S}, cards::Cards, given = ()) where S = (S === Table || S === Bintable) ? makecolumnwcs(cards, given, S) : makewcs(cards, givenwcs(given))
+function makewcs(::Type{S}, cards::Cards, given = ()) where S
+    T = columnar(S)
+    isnothing(T) ? makewcs(cards, givenwcs(given)) : makecolumnwcs(original(S, cards), given, T)
+end

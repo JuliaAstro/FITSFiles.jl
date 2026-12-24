@@ -1368,4 +1368,29 @@
         #  and a file that ends before the end of its data is an error when it is read
         @test_throws ArgumentError silently(() -> fits(IOBuffer(bytes[1:end - 2880])))
     end
+
+    @testset "ZHECKSUM and ZDATASUM of an image that is compressed again (Sect. 10.1.1)" begin
+        HDU, Image, ZImage, Card = FITSFiles.HDU, FITSFiles.Image, FITSFiles.ZImage, FITSFiles.Card
+        #  the file of the HDUs, whose sums are those that the headers say when it is read
+        function tofile(hdus; kwds...)
+            file = joinpath(mktempdir(), "s.fits")
+            write(file, hdus; kwds...)
+            file
+        end
+        verified(hdu) = @test_logs min_level = FITSFiles.Logging.Warn fits(tofile([HDU(Int16[], missing), hdu]); checksum = true)
+        original = fits(tofile([HDU(Int16[], missing), HDU(Image, Int16[i + j for i in 1:20, j in 1:10])]; checksum = true))[2]
+        hdu = fits(tofile([HDU(Int16[], missing), HDU(ZImage, original)]))[2]
+        @test hdu.cards["ZDATASUM"] == original.cards["DATASUM"] && hdu.cards["ZHECKSUM"] == original.cards["CHECKSUM"]
+        verified(HDU(hdu))
+        #  the sums of an image whose data were changed are those of the image that is restored
+        hdu.data[1] = 1000
+        for checksum in (false, true)
+            changed = fits(tofile([HDU(Int16[], missing), hdu]; checksum))[2]
+            @test changed.cards["ZDATASUM"] != original.cards["DATASUM"]
+            verified(HDU(changed))
+        end
+        #  and those of a quantized image that was made, if they are asked for
+        made = HDU(ZImage, Float32[sin(i / 3) + j for i in 1:20, j in 1:10], Card{<:Any}[Card("CHECKSUM", "x"), Card("DATASUM", "1")])
+        verified(HDU(fits(tofile([HDU(Int16[], missing), made]; checksum = true))[2]))
+    end
 end

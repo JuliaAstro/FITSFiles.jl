@@ -16,6 +16,7 @@ struct Bintable <: AbstractHDU end
 fromdata(::Type{Bintable}, data) = data isa Union{Tuple, NamedTuple} || isrecords(data)
 frommandatory(::Type{Bintable}, mankeys) = isequal(xtensionvalue(mankeys), "BINTABLE")
 registerhdu!(Bintable)
+columnar(::Type{Bintable}) = Bintable
 
 #  The maximum number of fields of the table (Sect. 7.3.1)
 const MAXBINTABLEFIELDS = 999
@@ -538,6 +539,9 @@ function DataFormat(::Type{Bintable}, data::AbstractArray,
     heapformat(data, length(data), mankeys)
 end
 
+#  The keywords of the fields that scale their values (TSCALn and TZEROn) are reserved keywords, which say the types of the stored values of data that are made into a table
+DataFormat(::Type{Bintable}, data, mankeys::AbstractDict, reskeys::AbstractDict) = DataFormat(Bintable, data, merge(Dict{String, ValueType}(reskeys), mankeys))
+
 function FieldFormat(::Type{Bintable}, mankey::DataFormat, reskeys::Dict{S, V},
     data::AbstractArray; kwds...) where {S <: AbstractString, V <: ValueType}
 
@@ -639,9 +643,8 @@ heapelementsize(type::Type) = type <: Union{Bool, AbstractString} ? 1 : sizeof(t
 #  different lengths are a variable-length array, whose descriptor is two 32-bit integers (P) or two 64-bit integers (Q) if the heap
 #  is too large for them (Sect. 7.3.5), and the other cells are an array, a string, or a number, of the size of the first value that
 #  is not missing. A column that has no defined value may have the type and the sizes of the TFORMn `form` (see `undefineddescriptor`).
-function columndescriptor(values, pntr::Union{Type, Nothing} = nothing, form = nothing)
+function columndescriptor(values, pntr::Union{Type, Nothing} = nothing, form = nothing, stored = storedcolumntype(values))
     #  A field that is variable-length, whose descriptor `pntr` is a 32-bit (P) or 64-bit (Q) integer, whatever the lengths of its arrays are
-    stored = storedcolumntype(values)
     isnothing(pntr) || return variabledescriptor(values, pntr, form, stored)
     if values isa AbstractArray && (size(values, 1) == 0 || !isempty(values) && all(ismissing, values))
         descriptor = undefineddescriptor(values, form)
@@ -699,7 +702,23 @@ storedcolumntype(values) = nothing
 
 #  The descriptor of the field `j` from the cells `values` of its column, and the keywords `keys`, whose TFORMn gives the type of the array
 #  descriptor of a variable-length field, and the type and the sizes of a field of a column that has no defined value
-columndescriptor(values, keys::AbstractDict, j::Integer) = columndescriptor(values, forcedpointer(keys, j), get(keys, "TFORM$j", nothing))
+columndescriptor(values, keys::AbstractDict, j::Integer) = columndescriptor(values, forcedpointer(keys, j), get(keys, "TFORM$j", nothing), storedtype(values, keys, j))
+
+#  The type of the stored values of the field `j` of a column, if the values or the keywords say it, or nothing
+storedtype(values, keys, j::Integer) = something(scaledinteger(values, keys, j), Some(storedcolumntype(values)))
+
+#  A field whose TFORMn is of integers that TSCALn and TZEROn scale has floating-point values, the physical values, which are stored by the scale in integers, and not as they are (Sect. 7.3.2)
+function scaledinteger(values, keys, j::Integer)
+    code = formcode(get(keys, "TFORM$j", nothing))
+    (isnothing(code) || !haskey(NULLTYPES, code[3])) && return nothing
+    get(keys, "TSCAL$j", 1) == 1 && get(keys, "TZERO$j", 0) == 0 && return nothing
+    numbertype(nonmissingtype(eltype(values))) <: AbstractFloat ? BINARYTYPE[code[3]] : nothing
+end
+#  The type of the numbers of the values of a column, or of the arrays of its cells
+numbertype(::Type{T}) where T = T
+numbertype(::Type{T}) where T <: AbstractArray = nonmissingtype(eltype(T))
+#  (values that are all missing have no type)
+numbertype(::Type{Union{}}) = Union{}
 
 #  The descriptor (see `columndescriptor`) of a column that has no defined value, because it has no rows or its values are missing, and whose element
 #  type does not say the type or the sizes of its field, or nothing if it says them or the TFORMn `form` does not. Values of the type Missing say no
@@ -853,7 +872,7 @@ function keywordcards!(::Type{Bintable}, cards::Cards, data; variable = nothing,
         form = given ? cards[key] : nothing
         pntr = get(descriptors, j, nothing)
         isnothing(pntr) && form isa AbstractString && (m = match(r"^\s*\d*([PQ])", form); isnothing(m) || (pntr = POINTERTYPE[m[1]]))
-        type, leng, _, pntr, supp = columndescriptor(columns[j], pntr, form)
+        type, leng, _, pntr, supp = columndescriptor(columns[j], pntr, form, storedtype(columns[j], cards, j))
         new = isnothing(pntr) ? "$leng$(BINARYTYPE[rawtype(type)])" : "$leng$(POINTERTYPE[pntr])$(BINARYTYPE[rawtype(type)])($supp)"
         #  The card of the field is kept, with the largest number of elements that it gives, if it is the format of the field
         formcode(form) == formcode(new) && !haskey(descriptors, j) && continue

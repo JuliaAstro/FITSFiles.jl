@@ -676,6 +676,8 @@ end
 retain(::Type{ZImage}; compression = nothing, kwds...) = compression
 
 recompressed(::Type{ZImage}) = true
+#  (the sums of the image that was read are not those of the data that were changed)
+outdate(::Type{ZImage}, cards::Cards) = unsum(cards)
 level(gzip::Gzip) = gzip.level
 level(::Union{CompressionType, Nothing}) = GZIPLEVEL
 
@@ -1158,7 +1160,13 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
         kards = tablecards(cards, fields, blank, haskey(table, :NULL_PIXEL_MASK) ? maskcompression : nothing, target)
         arrays = Tuple(key for key in (:COMPRESSED_DATA, :GZIP_COMPRESSED_DATA, :NULL_PIXEL_MASK) if haskey(table, key))
         pointer_ = heappointer(sum(sum(sizeof, table[key]; init = 0) for key in arrays))
-        return writehdu(io, HDU(Bintable, table, kards; variable = NamedTuple{arrays}(map(_ -> pointer_, arrays))); checksum, kwds...)
+        made = HDU(Bintable, table, kards; variable = NamedTuple{arrays}(map(_ -> pointer_, arrays)))
+        if outdated(getfield(made, :cards), getfield(hdu, :data), checksum)
+            buffer = IOBuffer()
+            write(buffer, made; check = false)
+            resum!(getfield(made, :cards), take!(buffer), target)
+        end
+        return writehdu(io, made; checksum, kwds...)
     end
     invoke(writehdu, Tuple{IO, HDU{<:AbstractHDU}}, io, hdu; checksum, kwds...)
 end

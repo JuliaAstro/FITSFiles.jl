@@ -246,6 +246,21 @@ verify(::Type{<:AbstractHDU}, fields, standard::Standard) = nothing
 #  image, or one of another program. The bytes of those that are read at once are kept
 recompressed(::Type{<:AbstractHDU}) = false
 
+#  The format and the fields of the data that are in the file, which a type of HDU whose files of another program have more data than their header says measures from `io`, which is at their first
+#  byte and is left there, for the standard that is followed
+measure(::Type{<:AbstractHDU}, io::IO, cards::Cards, format::DataFormat, fields, standard::Standard) = (format, fields)
+
+#  Whether the data format of a header is that of the data that were read from the file, which was measured (see `measure`)
+agrees(::Type{<:AbstractHDU}, format::DataFormat, read::DataFormat) = format == read
+
+#  The cards of an HDU whose data are made again from memory, which a type of HDU that keeps what its header does not say with the data defines
+restate(hdu::HDU) = getfield(hdu, :cards)
+#  The cards of an HDU whose data were changed, of a type of HDU whose header has what was said of the data that were read
+outdate(::Type{<:AbstractHDU}, cards::Cards) = cards
+
+#  The data format of data with the keywords of their header
+DataFormat(type::Type{<:AbstractHDU}, data, mankeys::AbstractDict, reskeys::AbstractDict) = DataFormat(type, data, mankeys)
+
 #  The lazy array of the data that begin at the position of `io`: that of its file, or of a temporary file of the bytes of the data and their fill, if `io` is not a file
 lazyarray(io::IOStream, format::DataFormat, fields, keywds::NamedTuple) =
 	LazyArray(abspath(io.name[7:end-1]), stat(io).mtime, position(io), format, fields, keywds)
@@ -299,7 +314,7 @@ function HDU(type::Type, data::AbstractArray, cards::C = missing; wcs = nothing,
 	mankeys, reskeys = getreservedkeys(kards)
 
 	verifymade(type, kards)
-	format = DataFormat(type, data, mankeys)
+	format = DataFormat(type, data, mankeys, reskeys)
 	verifycards!(type, kards, mankeys, reskeys, format)
 	kards  = verify!(type, kards, format, mankeys)
 	fields = FieldFormat(type, format, reskeys, data)
@@ -329,7 +344,7 @@ function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) wh
 	mankeys, reskeys = getreservedkeys(kards)
 
 	verifymade(type, kards)
-	format = DataFormat(type, data, mankeys)
+	format = DataFormat(type, data, mankeys, reskeys)
 	verifycards!(type, kards, mankeys, reskeys, format)
 	kards  = verify!(type, kards, format, mankeys)
 	fields = FieldFormat(type, format, reskeys, data; kwds...)
@@ -500,8 +515,8 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	data = desc.cache[]
 	isnothing(data) && return hdu
 	mankeys, _ = getreservedkeys(getfield(hdu, :cards))
-	DataFormat(T, missing, mankeys) == desc.format && isequal(data, readlazy(T, desc)) && return hdu
-	HDU{T}(getfield(hdu, :cards), data, getfield(hdu, :wcs), getfield(hdu, :compression), getfield(hdu, :standard))
+	agrees(T, DataFormat(T, missing, mankeys), desc.format) && isequal(data, readlazy(T, desc)) && return hdu
+	HDU{T}(outdate(T, restate(hdu)), data, getfield(hdu, :wcs), getfield(hdu, :compression), getfield(hdu, :standard))
 end
 
 """
@@ -553,6 +568,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, strict::Bool = true, uni
 	fields = FieldFormat(type_, format, reskeys, missing)
 	#  The standard is that of the keyword, or that which the header of a compressed HDU records
 	followed = Standard(type_, cards, standard)
+	format.leng > 0 && ((format, fields) = measure(type_, io, cards, format, fields, followed))
 	verify(type_, fields, followed)
 	reading = options(type_, followed, kwds)
 	known = decodable(type_, fields, followed)
@@ -601,12 +617,12 @@ emptydata(::Type{<:AbstractHDU}, format::DataFormat, fields; kwds...) = missing
 #  the type of HDU. The format of the header must be that of the data that
 #  were read, so that the data have the same type and size.
 function rawcopy(io::IO, ::Type{T}, data::LazyArray, format::DataFormat) where T<:AbstractHDU
-	format == data.format || throw(ArgumentError("The header of the HDU has a data format that is not that of the data of the file " *
+	agrees(T, format, data.format) || throw(ArgumentError("The header of the HDU has a data format that is not that of the data of the file " *
 		"that were not read, which are copied as they are: the header has the type $(format.type), the shape $(format.shape), the " *
 		"parameters $(format.param), and the groups $(format.group), and the data have the type $(data.format.type), the shape " *
 		"$(data.format.shape), the parameters $(data.format.param), and the groups $(data.format.group). Read the data (`hdu.data`) " *
 		"to change them."))
-	nbytes = sizeof(format.type)*format.leng
+	nbytes = sizeof(data.format.type)*data.format.leng
 	src = openlazy(data)
 	try
 		nbytes > unreadbytes(src) && throw(ArgumentError("The data of the HDU are $nbytes bytes, as its header says, but the file has " *
@@ -1018,6 +1034,9 @@ function samekey(card::Card, upkey::AbstractString)
 end
 
 Base.haskey(cards::Cards, key::AbstractString) = !ismissing(Base.findfirst(key, cards))
+
+#  The card with another keyword, whose value and comment are written as they are
+rename(card::Card, key::AbstractString) = Card(typename(card), key, card.value, card.units, card.comment, card.format)
 
 """
     joinvalue(cards, j)

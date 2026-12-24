@@ -49,7 +49,7 @@ tablehdus(tables) = tables
 #  The binary table with the EXTNAME, EXTVER, and EXTLEVEL (Sect. 6.1.3): the result is undefined if the file has none of them, or more than one, and the version and the level
 #  of a table are 1 if the table does not have them
 function tabletable(tables, extname::AbstractString, extver::Integer, extlevel::Integer)
-    found = [hdu for hdu in tablehdus(tables) if hdu isa HDU{Bintable} &&
+    found = [hdu for hdu in tablehdus(tables) if columnar(typeofhdu(hdu)) === Bintable &&
         strip(string(get(getfield(hdu, :cards), "EXTNAME", ""))) == extname &&
         get(getfield(hdu, :cards), "EXTVER", 1) == extver && get(getfield(hdu, :cards), "EXTLEVEL", 1) == extlevel]
     length(found) == 1 || throw(ArgumentError("The file has $(isempty(found) ? "no" : "more than one") binary table with the EXTNAME $(repr(extname)), the EXTVER $extver, and the " *
@@ -123,7 +123,7 @@ function tabalgorithms(keywords, tables)
 end
 
 #  The HDU with the WCSs
-withwcs(hdu::HDU{S}, wcs) where S = HDU{S}(getfield(hdu, :cards), getfield(hdu, :data), wcs, getfield(hdu, :compression))
+withwcs(hdu::HDU{S}, wcs) where S = HDU{S}(getfield(hdu, :cards), getfield(hdu, :data), wcs, getfield(hdu, :compression), getfield(hdu, :standard))
 
 #  The keywords of the primary header that the WCSs of an extension that has INHERIT = T inherit (Appendix K): those of the observation that the WCSs use and that have no
 #  axis, which are the frame and the rest of the spectrum (EQUINOXa, RADESYSa, SPECSYSa, SSYSOBSa, SSYSSRCa, VELOSYSa, ZSOURCEa, VELANGLa, RESTFRQa, RESTWAVa, and the deprecated EPOCH,
@@ -186,8 +186,8 @@ function maketables!(hdus::AbstractVector)
     #  (the tables, whose WCSs of the image of a column and of the pixel list have the -TAB axes of the keywords of a table, have them made too, with the WCSs that are made as they are)
     for (j, hdu) in enumerate(hdus)
         S = typeofhdu(hdu)
-        (S === Table || S === Bintable) || continue
-        made = makecolumnwcs(wcscardsof(hdus, j), hdu.wcs, S, hdus)
+        isnothing(columnar(S)) && continue
+        made = makecolumnwcs(original(S, wcscardsof(hdus, j)), hdu.wcs, columnar(S), hdus)
         count(w -> w isa WCS, wcsleaves(made)) > count(w -> w isa WCS, wcsleaves(hdu.wcs)) && (hdus[j] = withwcs(hdu, made))
     end
     hdus

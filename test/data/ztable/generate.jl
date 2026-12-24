@@ -1,7 +1,8 @@
 #  Makes the compressed tables that the tests of ZTable read (test/ztable_tests.jl) with the cfitsio library, whose compression of the table in the file NAME.expected.fits is NAME.fits. The
 #  keywords FZTILELN, FZALGOR, and FZALGn of the header of the table (Sect. 10.3.3 of the standard) say how it is compressed. The files are not made when the tests run: they are in this directory.
-#  Run it in an environment that has the CFITSIO package: julia --project=<that environment> generate.jl <this directory>
+#  Run it in an environment that has the CFITSIO and FITSFiles packages: julia --project=<that environment> generate.jl <this directory>
 using CFITSIO
+using FITSFiles: HDU, Bintable
 const LIB = CFITSIO.libcfitsio
 function check(s, what)
     s[] == 0 || error("$what failed with status $(s[])")
@@ -67,6 +68,13 @@ vlacomplex(n = 100) = [
     ("X", "0X", nothing),
     ("S", "16A", ["row$(i)" for i in 1:n]),
 ]
+#  A table whose THEAP leaves a gap before the heap, which cfitsio keeps in the header of the compressed table, where it writes the heap, without counting the gap in PCOUNT. cfitsio does not count the
+#  gap in the PCOUNT of a table that it makes with a THEAP either, so the table is written with FITSFiles
+function writegap(path, n = N; gap = 1000)
+    data = (V = [Int32[i * k for k in 1:(1 + i % 5)] for i in 1:n], I = Int32[7i for i in 1:n])
+    table = HDU(Bintable, data; variable = (; V = 'P'), heapoffset = 12n + gap)
+    write(path, [HDU(Int16[], missing), table])
+end
 cases = [
     "default" => (fixed(), ()),
     "tiles" => (fixed(), ("FZTILELN" => 70,)),
@@ -90,3 +98,5 @@ for (name, (columns, keywords)) in cases
         println(rpad(name, 14), "FAILED: ", first(sprint(showerror, e), 200))
     end
 end
+writegap(joinpath(dir, "heapgap.expected.fits"))
+compresstable(joinpath(dir, "heapgap.expected.fits"), joinpath(dir, "heapgap.fits"))

@@ -104,6 +104,40 @@ function decodechecksum(text::AbstractString)
     ~complement
 end
 
+#  The keywords of a compressed HDU that keep the CHECKSUM and the DATASUM of the HDU that was compressed (Sects. 10.1.1 and 10.3.4)
+const ZSUMS = ("ZHECKSUM" => "CHECKSUM", "ZDATASUM" => "DATASUM")
+
+#  ZHECKSUM and ZDATASUM are verbatim copies of the sums of the HDU that was compressed, unless its data were read from a file and are compressed again, or were changed, so that their values are
+#  blank (see `unsum`), or the sums are asked for
+outdated(cards::Cards, data, checksum::Bool) = any(((key, _),) -> haskey(cards, key) && (checksum || !isnothing(lazysource(data)) || cards[key] == ""), ZSUMS)
+
+#  The cards with blank values of ZHECKSUM and ZDATASUM, which are not known, of an HDU whose data were changed
+function unsum(cards::Cards)
+    kards = Card{<:Any}[card for card in cards]
+    for (key, _) in ZSUMS
+        haskey(kards, key) && (kards[key] = "")
+    end
+    kards
+end
+
+#  Set the ZHECKSUM and ZDATASUM that the cards of a compressed HDU have to the sums of the HDU that it is restored as, which they are not when the data are compressed again. The bytes are those
+#  of the compressed HDU, its header and its data
+function resum!(cards::Cards, bytes::AbstractVector{UInt8}, standard::Standard)
+    restored = IOBuffer()
+    #  (the problems of the header are those of the write of the compressed HDU)
+    Logging.with_logger(Logging.NullLogger()) do
+        compressed = read(IOBuffer(bytes), HDU; standard = Symbol(standard), scale = false)
+        write(restored, HDU(compressed); checksum = true, check = false)
+    end
+    kards = first(read(seekstart(restored), Card))
+    #  (the whole card, whose comment is in the sum of the header too)
+    for (key, original) in ZSUMS
+        j = Base.findfirst(key, cards)
+        ismissing(j) || (cards[j] = rename(kards[Base.findfirst(original, kards)], key))
+    end
+    cards
+end
+
 #  The value of the DATASUM card, which is the unsigned integer of the sum of the data records, or nothing if
 #  the value is not known, i.e., blank, or is not a number
 function datasumvalue(cards::Cards)

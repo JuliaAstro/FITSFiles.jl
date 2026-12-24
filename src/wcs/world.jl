@@ -381,7 +381,7 @@ end
 function wcsforms(S::Type, wcs::NamedTuple)
     forms = Tuple{WCSForm, WCS}[]
     for value in values(wcs)
-        if !(S === Table || S === Bintable)
+        if isnothing(columnar(S))
             push!(forms, (ImageForm(), value))
         elseif value isa WCS
             push!(forms, (PixelListForm(value.columns, value.ctype), value))
