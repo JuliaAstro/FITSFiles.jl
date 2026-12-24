@@ -239,6 +239,9 @@ options(::Type{<:AbstractHDU}, standard::Standard, kwds) = (; kwds...)
 #  file is read, and their bytes are copied as they are when the HDU is written. Reading those that cannot be decoded is an error
 decodable(::Type{<:AbstractHDU}, fields, standard::Standard) = true
 
+#  Verify what of the header of an HDU of the type depends on the standard that is followed. A type of HDU that is compressed defines its own
+verify(::Type{<:AbstractHDU}, fields, standard::Standard) = nothing
+
 #  The lazy array of the data that begin at the position of `io`: that of its file, or of a temporary file of the bytes of the data and their fill, if `io` is not a file
 lazyarray(io::IOStream, format::DataFormat, fields, keywds::NamedTuple) =
 	LazyArray(abspath(io.name[7:end-1]), stat(io).mtime, position(io), format, fields, keywds)
@@ -541,6 +544,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, strict::Bool = true, uni
 	fields = FieldFormat(type_, format, reskeys, missing)
 	#  The standard is that of the keyword, or that which the header of a compressed HDU records
 	followed = Standard(type_, cards, standard)
+	verify(type_, fields, followed)
 	reading = options(type_, followed, kwds)
 	known = decodable(type_, fields, followed)
 	if format.leng > 0 || !known
