@@ -763,7 +763,7 @@ end
     @testset "directives of the compression that cannot be obeyed are disregarded (Sect. 10.3.3)" begin
         data = (a = Int32.(1:40),)
         made(key, value; kwds...) = HDU(ZTable, data, Card{<:Any}[Card(key, value)]; kwds...)
-        for (key, value) in (("FZALGOR", "NONE"), ("FZALG1", "PLIO_1"), ("FZALGOR", 3), ("FZTILELN", 0), ("FZTILELN", "many"))
+        for (key, value) in (("FZALGOR", "NONE"), ("FZALG1", "PLIO_1"), ("FZALGOR", 3), ("FZTILELN", 0), ("FZTILELN", true), ("FZTILELN", "many"))
             hdu = @test_logs (:warn, r"disregarded") made(key, value)
             @test hdu.cards["ZCTYP1"] == "RICE_1" && hdu.cards["ZTILELEN"] == 40
         end
