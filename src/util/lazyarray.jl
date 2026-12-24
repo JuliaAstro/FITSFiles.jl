@@ -32,7 +32,7 @@ end
 LazyArray(origin, mtime, begpos, format, fields, keywds) = LazyArray(origin, Float64(mtime), Int64(begpos), format, fields, keywds, Ref{Any}(nothing))
 
 """
-	verifylazy(data::LazyArray)
+	verifylazy(data::LazyArray{String})
 
 Return the lazy array `data` of the data of an HDU, or raise an `ArgumentError` if the file that the data are read from does not exist, or
 has been modified since the HDU was read, since the position and the size of the data that the header says are not those of the file then.
@@ -43,9 +43,6 @@ function verifylazy(data::LazyArray{String})
 		"has been modified since the HDU was read, so the data are not those that the header describes."))
 	data
 end
-
-#  (bytes that are in memory are not changed by another program)
-verifylazy(data::LazyArray{Vector{UInt8}}) = data
 
 #  The file of the lazy array that is open at the first byte of the data, which `verifylazy` verifies, or its bytes
 function openlazy(data::LazyArray{String})
