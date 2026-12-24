@@ -49,7 +49,7 @@
             @test hdu isa HDU{ZTable}
             @test sametable(hdu.data, table())
             @test size(hdu) == (70, 130)
-            @test hdu.cards["ZTILELEN"] == something(tilelen, 130)
+            @test hdu.cards["ZTILELEN"] == min(something(tilelen, 130), 130)
         end
         for compression in (nothing, "RICE_1", "GZIP_1", "GZIP_2", "NOCOMPRESS"), tilelen in (nothing, 33)
             hdu = roundtrip(vtable(); compression, tilelen)
@@ -167,18 +167,18 @@ end
             write(path, back)
             @test written(fits(path)[1]) == written(original) && sametable(fits(path)[1].data, data)
         end
-        #  the tables of cfitsio are the tables that were compressed (but for the keywords of cfitsio that steer the compression, FZTILELN, FZALGOR, and FZALGn, which are copied from the header as every keyword is,
-        #  and for the width NAXIS1 of the table that was compressed if it has strings, which are read without their fill)
-        kept(hdu) = [(card.key, card.value) for card in hdu.cards if card.key ∉ ("CHECKSUM", "DATASUM", "NAXIS1") && !startswith(card.key, "FZ") && !(startswith(card.key, "TFORM") && endswith(card.value, "A"))]
-        for name in ("default", "tiles", "gzip2", "mixed", "vla", "vla_tiles")
+        #  the tables of cfitsio are the tables that were compressed: their keywords, values, and comments in their order, and the bytes of their data (the keywords of cfitsio that steer the compression,
+        #  FZTILELN, FZALGOR, and FZALGn, are keywords of the header that was compressed, as every keyword is)
+        second(bytes) = bytes[first(findfirst(Vector{UInt8}("XTENSION"), bytes)):end]
+        databytes(bytes) = (hdu = second(bytes); hdu[2880 * cld(last(findfirst(Vector{UInt8}("END" * " "^77), hdu)), 2880) + 1:end])
+        for name in ("default", "tiles", "rice", "gzip1", "gzip2", "mixed", "wide", "wide_gzip2", "vla", "vla_tiles", "vla_complex")
             want = expected(name)
-            #  (the strings that are read have not their fill, so the table that is made warns of the TFORMn and NAXIS1 that it sets, and the TFORMn of the strings are not compared)
-            back = Base.CoreLogging.with_logger(() -> HDU(compressed(name)), Base.CoreLogging.NullLogger())
+            back = @test_logs HDU(compressed(name))
             @test back isa HDU{FITSFiles.Bintable}
-            #  (cfitsio has TTYPEn before TFORMn, and the header of a table that is made has them the other way)
-            @test Dict(kept(back)) == Dict(kept(want))
+            @test written(back) == written(want)
             @test sametable(back.data, want.data)
-            @test !any(card -> startswith(card.key, "Z"), back.cards)
+            open(io -> write(io, [HDU(Int16[], missing), back]), path, "w")
+            @test databytes(read(path)) == databytes(read(joinpath(dir, name * ".expected.fits")))
         end
         #  THEAP, which is ZTHEAP of the compressed table
         hdu = compressed("vla_tiles")
@@ -206,11 +206,11 @@ end
             io = IOBuffer()
             for hdu in fits(joinpath(dir, name * ".fits")) write(io, hdu) end
             @test take!(io) == original
-            #  and the table that is read is compressed again (the strings that are read have not their fill, so the width of the field of the data is less than the width that the header says)
+            #  and the table that is read is compressed again, with the widths of its strings, which are read without their fill
             hdu = compressed(name)
             data = hdu.data
-            copy = name == "default" ? @test_logs((:warn, r"TFORM5"), (:warn, r"NAXIS1"), roundtrip(data, hdu.cards)) : roundtrip(data, hdu.cards)
-            @test sametable(copy.data, data)
+            copy = @test_logs roundtrip(data, hdu.cards)
+            @test sametable(copy.data, data) && copy.cards["ZNAXIS1"] == hdu.cards["ZNAXIS1"]
         end
     end
 
@@ -303,6 +303,241 @@ end
         @test_throws ArgumentError HDU(broken("ZFORM1", "SMOOTH"))
         @test_throws ArgumentError HDU(broken("ZNAXIS1", typemax(Int)))
         @test_throws ArgumentError HDU(broken("ZPCOUNT", -1))
+    end
+
+    @testset "the widths of the columns of strings are kept (Sect. 10.3.1)" begin
+        #  an edit of a column of a table that is read leaves the widths of the others
+        hdu = compressed("default")
+        hdu.data.I16[1] += 1
+        @test_logs write(path, [HDU(Primary), hdu])
+        again = fits(path)[2]
+        @test again.cards["ZFORM5"] == "8A" && again.cards["ZNAXIS1"] == 36 && sametable(again.data, hdu.data)
+        records = fits(joinpath(dir, "default.fits"); record = true)[2]
+        records.data[1] = merge(records.data[1], (I16 = Int16(5),))
+        @test_logs write(path, [HDU(Primary), records])
+        @test fits(path)[2].cards["ZFORM5"] == "8A"
+        #  an HDU that is made of a table with cards that give the widths, of strings and of arrays of strings, with a heap after a gap
+        cards = Card{<:Any}[Card("TFORM1", "8A", "name"), Card("TFORM2", "20A"), Card("TDIM2", "(10,2)"), Card("THEAP", 200)]
+        data = (s = ["ab", "c"], m = ["a" "bb"; "ccc" "d"], v = [Int32[1], Int32[2, 3]])
+        hdu = @test_logs roundtrip(data, cards; variable = (; v = 'P'))
+        @test hdu.cards["ZFORM1"] == "8A" && hdu.cards["ZFORM2"] == "20A" && hdu.cards["TDIM2"] == "(10,2)" && hdu.cards["ZNAXIS1"] == 36
+        @test hdu.cards["ZTHEAP"] == 200 && hdu.cards["ZPCOUNT"] == 200 - 2 * 36 + 12 && sametable(hdu.data, data)
+        back = @test_logs HDU(hdu)
+        @test back.cards["NAXIS1"] == 36 && back.cards["PCOUNT"] == hdu.cards["ZPCOUNT"] && back.cards["TDIM2"] == "(10,2)"
+        @test_logs write(path, back)
+        @test sametable(fits(path)[1].data, data)
+        #  strings that are longer than the width that the cards give widen it, with a warning
+        hdu = @test_logs (:warn, r"TFORM1") match_mode = :any roundtrip((s = ["abcd", "c"],), Card[Card("TFORM1", "2A")])
+        @test hdu.cards["ZFORM1"] == "4A" && hdu.data.s == ["abcd", "c"]
+    end
+
+    @testset "the comments and the order of the keywords are kept (Sects. 10.3.1 and 10.3.4)" begin
+        cards = Card{<:Any}[Card("NAXIS1", 12, "width of a row"), Card("NAXIS2", 3, "rows"), Card("PCOUNT", 10, "heap bytes"), Card("TFORM1", "1J", "counts"),
+            Card("CHECKSUM", "AAAAAAAAAAAAAAAA", "the checksum"), Card("DATASUM", "12345", "the datasum"), Card("THEAP", 40, "the heap"), Card("EXTNAME", "TAB")]
+        #  (the constructor of a binary table warns that it sets the NAXISn that are given)
+        hdu = Base.CoreLogging.with_logger(() -> roundtrip((a = Int32[1, 2, 3], v = [Int16[1], Int16[2, 3], Int16[]]), cards; variable = (; v = 'P')), Base.CoreLogging.NullLogger())
+        for key in ("NAXIS1", "NAXIS2", "PCOUNT", "TFORM1")
+            comment(k) = only(card.comment for card in hdu.cards if card.key == k)
+            original = only(card.comment for card in cards if card.key == key)
+            @test comment(key) == original && comment(replace(key, "TFORM" => "ZFORM", r"^(NAXIS|PCOUNT)" => s"Z\1")) == original
+        end
+        names = [card.key for card in hdu.cards]
+        @test filter(in(("ZHECKSUM", "ZDATASUM", "ZTHEAP", "EXTNAME")), names) == ["ZHECKSUM", "ZDATASUM", "ZTHEAP", "EXTNAME"]
+        back = HDU(hdu)
+        @test [card.key for card in back.cards][end - 3:end] == ["CHECKSUM", "DATASUM", "THEAP", "EXTNAME"]
+        @test all(only(c.comment for c in back.cards if c.key == card.key) == card.comment for card in cards)
+    end
+
+    @testset "a tile has no more rows than the table (Sect. 10.3.1)" begin
+        for hdu in (roundtrip(table(); tilelen = 500), roundtrip(table(), Card[Card("FZTILELN", 500)]), roundtrip(table(), Card[Card("ZTILELEN", 500)]))
+            @test hdu.cards["ZTILELEN"] == hdu.cards["ZNAXIS2"] == 130
+        end
+        #  nor when the columns of a table that is read are made shorter
+        hdu = roundtrip((a = Int32.(1:10),); tilelen = 8)
+        resize!(hdu.data.a, 3)
+        write(path, [HDU(Primary), hdu])
+        @test fits(path)[2].cards["ZTILELEN"] == 3 && fits(path)[2].data.a == 1:3
+    end
+
+    @testset "ZPCOUNT is mandatory (Sect. 10.3.1)" begin
+        without(name) = Card{<:Any}[card for card in compressed(name).cards if card.key != "ZPCOUNT"]
+        #  the heap of a table that has arrays cannot be read without its size
+        @test_throws "ZPCOUNT is missing" HDU(without("vla"))
+        #  a table that has none is read, with a warning, and written with it
+        bytes = read(joinpath(dir, "default.fits"))
+        k = first(findfirst(Vector{UInt8}("ZPCOUNT ="), bytes))
+        bytes[k:k + 6] = Vector{UInt8}("HIDDEN ")
+        write(path, bytes)
+        hdu = @test_logs (:warn, r"ZPCOUNT is missing") match_mode = :any fits(path)[2]
+        @test sametable(hdu.data, expected("default").data)
+        hdu.data.I16[1] += 1
+        @test_throws "ZPCOUNT is missing" write(IOBuffer(), [HDU(Primary), hdu])
+        @test_logs (:warn, r"ZPCOUNT is missing") match_mode = :any write(path, [HDU(Primary), hdu]; check = false)
+        @test fits(path)[2].cards["ZPCOUNT"] == 0
+    end
+
+    ####    The standard that is followed where cfitsio differs from the text
+
+    #  the values of the columns that the standards write differently
+    both = (c = ComplexF32[1 + 2im, 3 + 4im, 5 + 6im, 7 + 8im], m = ComplexF64[1 + 2im, 3 + 4im, 5 + 6im, 7 + 8im], k = Int64[typemin(Int64), -1, 0, typemax(Int64)],
+        s = ["a", "bb", "ccc", "dddd"], v = [Int32[1], Int32[], Int32[1, 2, 3], collect(Int32, 1:100)], w = [ComplexF32[k + k * im for k in 1:n] for n in (1, 0, 3, 40)])
+    function compressto(data; kwds...)
+        open(io -> write(io, [HDU(Int16[], missing), HDU(ZTable, data; kwds...)]), path, "w")
+        read(path)
+    end
+
+    @testset "standard = $standard" for standard in (:cfitsio, :fitsv4)
+        for compression in (nothing, "RICE_1", "GZIP_1", "GZIP_2", "NOCOMPRESS"), tilelen in (nothing, 1, 3)
+            compressto(both; compression, tilelen, standard)
+            @test sametable(fits(path; standard)[2].data, both)
+            compressto(vtable(); compression, tilelen, standard)
+            @test sametable(fits(path; standard, access = :memory)[2].data, vtable())
+        end
+        #  the HDU keeps its standard, so an edit is written with it
+        compressto(both; standard)
+        edited = joinpath(dirname(path), "edited.fits")
+        hdu = fits(path; standard)[2]
+        hdu.data.k[2] = 7
+        write(edited, [HDU(Primary), hdu])
+        @test sametable(fits(edited; standard)[2].data, merge(both, (k = Int64[typemin(Int64), 7, 0, typemax(Int64)],)))
+        #  and an HDU that is not read is copied
+        io = IOBuffer()
+        for h in fits(path; standard) write(io, h) end
+        @test take!(io) == read(path)
+    end
+
+    @testset "what the standards write (Sects. 10.3.6, 10.4.1, and 10.4.2)" begin
+        #  the algorithms: the text shuffles the bytes of complex numbers, and compresses 64-bit integers by Rice
+        algorithms(hdu) = [hdu.cards["ZCTYP$j"] for j in 1:6]
+        compressto(both)
+        @test algorithms(fits(path)[2]) == ["GZIP_1", "GZIP_1", "GZIP_2", "GZIP_1", "RICE_1", "GZIP_1"]
+        compressto(both; compression = "RICE_1")
+        @test algorithms(fits(path)[2]) == ["GZIP_1", "GZIP_1", "GZIP_2", "GZIP_1", "RICE_1", "GZIP_1"]
+        compressto(both; standard = :fitsv4)
+        @test algorithms(fits(path; standard = :fitsv4)[2]) == ["GZIP_2", "GZIP_2", "GZIP_2", "GZIP_1", "RICE_1", "GZIP_2"]
+        compressto(both; compression = "RICE_1", standard = :fitsv4)
+        @test algorithms(fits(path; standard = :fitsv4)[2]) == ["GZIP_2", "GZIP_2", "RICE_1", "GZIP_1", "RICE_1", "GZIP_2"]
+        #  Rice of 64-bit integers is read with either standard, and is not written for cfitsio, which does not read it, so a table that is written again for it has another algorithm
+        large = (k = both.k,)
+        compressto(large; compression = "RICE_1", standard = :fitsv4)
+        hdu = fits(path)[2]
+        @test hdu.cards["ZCTYP1"] == "RICE_1" && hdu.data.k == large.k
+        hdu.data.k[2] = 7
+        edited = joinpath(dirname(path), "rice.fits")
+        write(edited, [HDU(Primary), hdu]; standard = :cfitsio)
+        @test fits(edited)[2].cards["ZCTYP1"] == "GZIP_2" && fits(edited)[2].data.k[2] == 7
+
+        #  the bytes of the cells of the first tile of the columns, which are decompressed by gzip, as the text describes them, not by the reader of the package
+        function cell(standard, j; kwds...)
+            compressto(both; standard, kwds...)
+            hdu = fits(path; standard)[2]
+            bytes = read(path)[end - (2880 * cld(16 * 6 + hdu.cards["PCOUNT"], 2880)) + 1:end]
+            count, offset = (ntoh(only(reinterpret(Int64, bytes[16 * (j - 1) + i:16 * (j - 1) + i + 7]))) for i in (1, 9))
+            heap = bytes[16 * 6 + 1:end]
+            (FITSFiles.decode(FITSFiles.Gzip{UInt8}(), heap[offset + 1:offset + count]), heap)
+        end
+        bigendian(values) = collect(reinterpret(UInt8, hton.(values)))
+        shuffled(bytes, size) = vec(permutedims(reshape(bytes, size, :)))
+        floats = bigendian(collect(reinterpret(Float32, both.c)))
+        @test first(cell(:fitsv4, 1)) == shuffled(floats, 4)
+        @test first(cell(:fitsv4, 2)) == shuffled(bigendian(collect(reinterpret(Float64, both.m))), 8)
+        @test first(cell(:cfitsio, 1; compression = "GZIP_1")) == floats
+        #  the descriptors of the arrays of the column v: the compressed ones (Q) and then the original ones (P) for the text, and the other way for cfitsio
+        int(bytes, T, at) = ntoh(only(reinterpret(T, bytes[at + 1:at + sizeof(T)])))
+        for (standard, compressed, original) in ((:fitsv4, 0, 16 * 4), (:cfitsio, 8 * 4, 0))
+            descriptors, heap = cell(standard, 5; compression = "GZIP_1")
+            @test [int(descriptors, Int32, original + 8 * (i - 1)) for i in 1:4] == [1, 0, 3, 100]
+            for (i, array) in enumerate(both.v)
+                count, offset = int(descriptors, Int64, compressed + 16 * (i - 1)), int(descriptors, Int64, compressed + 16 * (i - 1) + 8)
+                packed = heap[offset + 1:offset + count]
+                if isempty(array)
+                    @test count == 0
+                elseif standard == :fitsv4
+                    #  every array is compressed, though the gzip stream of a few bytes is longer than they are
+                    @test FITSFiles.decode(FITSFiles.Gzip{UInt8}(), packed) == bigendian(array)
+                    @test i > 1 || length(packed) > sizeof(array)
+                else
+                    @test i > 1 || packed == bigendian(array)
+                end
+            end
+        end
+    end
+
+    @testset "the header records the standard (the keyword STANDARD)" begin
+        @test_throws "standard is :cfitsio or :fitsv4" fits(joinpath(dir, "default.fits"); standard = :fits)
+        @test_throws "standard is :cfitsio or :fitsv4" HDU(ZTable, table(); standard = :fits)
+        @test_throws "standard is :cfitsio or :fitsv4" write(IOBuffer(), HDU(ZTable, table()); standard = :fits)
+        for standard in (:cfitsio, :fitsv4)
+            #  an HDU that is made has the keyword, and a file that has it is read with it
+            @test HDU(ZTable, table(); standard).cards["STANDARD"] == String(standard)
+            compressto(both; standard)
+            hdu = fits(path)[2]
+            @test hdu.cards["STANDARD"] == String(standard) && sametable(hdu.data, both) && sametable(fits(path; access = :memory)[2].data, both)
+            #  and the table that is restored has not
+            @test !haskey(HDU(hdu).cards, "STANDARD")
+            #  and the cards of a compressed table give it to the table that is compressed with them
+            @test HDU(ZTable, hdu.data, hdu.cards).cards["STANDARD"] == String(standard)
+        end
+        #  the keyword of the file is not followed if the keyword `standard` says otherwise
+        compressto(vtable(); standard = :fitsv4)
+        @test_throws inloop fits(path; standard = :cfitsio)[2].data
+        #  the files of others, which have no STANDARD, are read as cfitsio writes them
+        @test !haskey(compressed("vla").cards, "STANDARD")
+        @test_throws inloop fits(joinpath(dir, "vla.fits"); standard = :fitsv4)[2].data
+        data = (c = ComplexF32[1 + 2im, 3 + 4im],)
+        compressto(data; standard = :fitsv4)
+        bytes = read(path)
+        k = first(findfirst(Vector{UInt8}("STANDARD="), bytes))
+        bytes[k:k + 7] = Vector{UInt8}("HIDDEN  ")
+        write(path, bytes)
+        @test fits(path)[2].data.c != data.c && fits(path; standard = :fitsv4)[2].data.c == data.c
+        #  a keyword STANDARD of another meaning is kept, and a table of :fitsv4 cannot be recorded in it
+        cards = Card{<:Any}[Card("STANDARD", "Landolt", "the standard star")]
+        hdu = HDU(ZTable, table(), cards)
+        @test hdu.cards["STANDARD"] == "Landolt"
+        write(path, [HDU(Primary), hdu])
+        @test fits(path)[2].cards["STANDARD"] == "Landolt" && HDU(fits(path)[2]).cards["STANDARD"] == "Landolt" && sametable(fits(path)[2].data, table())
+        hdu = @test_logs (:warn, r"STANDARD is \"Landolt\"") match_mode = :any HDU(ZTable, table(), cards; standard = :fitsv4)
+        @test_throws "does not record" write(IOBuffer(), [HDU(Primary), hdu])
+        @test_logs (:warn, r"does not record") match_mode = :any write(path, [HDU(Primary), hdu]; check = false)
+        @test sametable(fits(path; standard = :fitsv4)[2].data, table())
+    end
+
+    @testset "the keyword standard is that of the compressed HDUs only" begin
+        plain = [HDU(Int16[1 2; 3 4]), HDU(FITSFiles.Bintable, (a = Int32[1, 2], v = [Int32[1], Int32[2, 3]]); variable = (; v = 'P'))]
+        write(path, plain; standard = :fitsv4)
+        for access in (:memory, :lazy)
+            hdus = fits(path; standard = :fitsv4, access)
+            @test hdus[1].data == plain[1].data && hdus[2].data.v == plain[2].data.v && !any(h -> haskey(h.cards, "STANDARD"), hdus)
+        end
+    end
+
+    @testset "a table is written with another standard by the keyword of write" begin
+        compressto(both; standard = :fitsv4, compression = "RICE_1")
+        source = joinpath(dirname(path), "source.fits")
+        cp(path, source; force = true)
+        #  the data are read with the standard of the HDU, and compressed again, with the algorithms that the standard writes
+        for data in (fits(source; standard = :fitsv4), fits(source; standard = :fitsv4, access = :memory))
+            write(path, data; standard = :cfitsio)
+            hdu = fits(path)[2]
+            #  (cfitsio reads neither GZIP_2 of the complex numbers of a column of a fixed size nor RICE_1 of 64-bit integers)
+            @test sametable(hdu.data, both) && [hdu.cards["ZCTYP$j"] for j in 1:3] == ["GZIP_1", "GZIP_1", "GZIP_2"]
+        end
+        made = HDU(ZTable, both)
+        write(path, [HDU(Primary), made]; standard = :fitsv4)
+        @test sametable(fits(path; standard = :fitsv4)[2].data, both)
+        #  a table of cfitsio, whose complex arrays are shuffled, is written as cfitsio has them after an edit
+        hdu = compressed("vla_complex")
+        hdu.data.M[1][1] += 1
+        write(path, [HDU(Primary), hdu])
+        again = fits(path)[2]
+        @test again.cards["ZCTYP1"] == "GZIP_2" && sametable(again.data, hdu.data)
+        #  but not of a column of a fixed size, which cfitsio writes and does not read
+        hdu = compressed("wide_gzip2")
+        hdu.data.C[1] += 1
+        write(path, [HDU(Primary), hdu])
+        again = fits(path)[2]
+        @test hdu.cards["ZCTYP2"] == "GZIP_2" && again.cards["ZCTYP2"] == "GZIP_1" && sametable(again.data, hdu.data)
     end
 
     @testset "data that are not those of the header" begin

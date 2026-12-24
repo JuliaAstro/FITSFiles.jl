@@ -115,7 +115,7 @@ The keywords of the HDU that is made are:
   The `level` of `Gzip{T}`, from 1 (the default, as in cfitsio) to 9 (the smallest), is not a keyword of the header, so the HDU keeps the compression that it is made with (`hdu.compression`); an HDU that is
   read has none, and its data are compressed again with the level 1.
   The `npix` is set to that of each tile when it is written. A Rice integer has at least the bits of the type of the values of the image, and of the quantized integers (32 bits) of a floating-point
-  image, and at most 32; use `Gzip` for 64-bit integers. `NoCompression` (`NOCOMPRESS`) writes the bytes of the values of each tile; floating-point values are not quantized with it unless `quantize` is given, and cfitsio cannot read such tiles. `HCompress` is of the tiles of two dimensions (the axes of the tile after
+  image, and at most 32 (64 with `standard = :fitsv4`); use `Gzip` for 64-bit integers otherwise. `NoCompression` (`NOCOMPRESS`) writes the bytes of the values of each tile; floating-point values are not quantized with it unless `quantize` is given, and cfitsio cannot read such tiles. `HCompress` is of the tiles of two dimensions (the axes of the tile after
   the second have one pixel) of integers of 32 bits or less, or of the quantized values of a floating-point image: its `scale` and `divisor` are exclusive, and are `ZVAL` of `SCALE` as cfitsio has it: both are 0 for a lossless compression; a `scale` is a floating-point multiple of the RMS noise of each tile (the least of the 2nd, 3rd, and 5th order estimates of
   its background noise that cfitsio makes, `FITSFiles.hnoise`; the pixels that are `BLANK` are not counted), so the coefficients are divided by the integer that is the scale times the noise of the tile, rounded
   (`scale = 1.5`); and a `divisor` is the integer factor itself (`divisor = 4` divides by 4 in every tile). The factor of each tile is in its bytes, and `ZVAL1` is the `scale`, or minus the `divisor`,
@@ -139,15 +139,16 @@ The keywords of the HDU that is made are:
   of ARM that were tested, as the compilers do), and so does Julia here (`fma`), where the cfitsio of a processor that does not may differ in the last bits of `ZSCALE` and `ZZERO`. The same holds for `HCompress`, whose
   transform has 64-bit integers as that of cfitsio for 32-bit integers has, so the integers near those of the undefined pixels, and those near the limits of 32 bits, are not changed by the transform of a lossless
   compression (the files are those of cfitsio, tile by tile, for the integers of 32 bits of large values, and for quantized values with undefined pixels).
-- `dither = 1`: the dither of the quantization, 0 for none, 1 for the first subtractive dither (`SUBTRACTIVE_DITHER_1`), and 2 for the second, which keeps the pixels of 0.0 (not for `HCompress`, which a lossy compression would change, and which cfitsio does not allow either).
+- `dither = 1`: the dither of the quantization, 0 for none, 1 for the first subtractive dither (`SUBTRACTIVE_DITHER_1`), and 2 for the second, which keeps the pixels of 0.0 (not for `HCompress`, whose lossy compression would change them, and which cfitsio does not allow at all).
 - `seed = nothing`: the seed of the dither, from 1 to 10000, which is `ZDITHER0`. If it is `nothing` it is made from the bytes of the values of the image, so that an image is written the same each time,
   and different images have different dithers, as Sect. 10.2.1 asks (images that are subtracted or added should not have the same one). A dithered image that is read without `ZDITHER0`, or with one that is
   not from 1 to 10000, is a warning, and writing it is an error unless `check = false`; a missing seed is read as 1.
+- `standard`: `:cfitsio` or `:fitsv4`, which the header records in `STANDARD` (see [CFITSIO and the FITS Standard](@ref)).
 - `mask = "PLIO_1"`: the algorithm of the masks of the undefined pixels (`missing` or `NaN`) of a lossy `HCompress` (a `scale` or a `divisor` that is not 0), `"PLIO_1"` or `"GZIP_1"`, which is `ZMASKCMP`; `nothing` writes no masks,
   and then the compression changes the undefined pixels. A tile that has no undefined pixels has an empty mask, and an image that has none has no column `NULL_PIXEL_MASK` and no `ZMASKCMP`. The pixels of a mask
   are replaced by the mean of the others in the tile that is compressed.
 
-A `NaN` of a quantized image is `ZBLANK = -2147483647`, as cfitsio has it (the keyword is in the header only if the image has a `NaN`), and the undefined values of an integer image are `missing` with the `BLANK` of the header, as for an image. The keywords of the structure of the table
+A `NaN` of a quantized image is `ZBLANK = -2147483647`, as cfitsio has it, or -2147483648 with `standard = :fitsv4` (the keyword is in the header only if the image has a `NaN`), and the undefined values of an integer image are `missing` with the `BLANK` of the header, as for an image. The keywords of the structure of the table
 (`NAXIS1`, `NAXIS2`, `PCOUNT`, `TFORMn`) are made when the HDU is written, from the tiles that are made then, and those of the HDU that is made are those of a table of no values.
 An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again, which is lossy for a quantized image. It is quantized by the `FZQVALUE` of the header, or by the default level of 4 if the header has none, as those of cfitsio. The files that
 are written are read by cfitsio, which gives the same pixels as this package does.
@@ -161,10 +162,9 @@ of a `Bintable` (a named tuple of columns, or the records if the HDU is read wit
 `ZNAXIS2`, without reading the data. The tiles are made of `ZTILELEN` rows, the last of fewer. A table of no rows has no tiles and no data blocks, and its data are the empty columns of the fields, or the
 empty vector of records.
 
-The values of a column of a tile that has fixed-size cells are the bytes of its rows in order. `GZIP_2` shuffles the bytes of each number, and `RICE_1` compresses the 1, 2, or 4-byte integers. The cells of
+The values of a column of a tile that has fixed-size cells are the bytes of its rows in order. `GZIP_2` shuffles the bytes of each number, and `RICE_1` compresses the 1, 2, 4, or 8-byte integers. The cells of
 a variable-length column are compressed one by one, and those of a tile are described by the gzip-compressed array of the descriptors of the table that was compressed and those of the arrays that were
-compressed (Sect. 10.3.6). The files of cfitsio are read as the table that cfitsio gives back, and have two details that the standard does not say: the descriptors of the table that was compressed come first,
-and an array that is not smaller compressed is not compressed, which is known from its number of bytes.
+compressed (Sect. 10.3.6).
 
 ```julia
 julia> using FITSFiles: HDU, ZTable
@@ -183,22 +183,23 @@ The keywords of the HDU that is made are:
 
 - `compression`: the algorithm of the columns, a string of one of them for all, or the columns that a named tuple, a dictionary, or a vector of pairs names (by name or by number) with their algorithms;
   the others have that of the keywords `FZALGn` and `FZALGOR` of the header (Sect. 10.3.3), or the algorithm that cfitsio chooses: `RICE_1` for the 32-bit integers, `GZIP_2` for the other numbers, and
-  `GZIP_1` for the others. `RICE_1` is for the integers of 1, 2, or 4 bytes, so the other numbers have `GZIP_2`, and the columns of one byte, of strings, of logicals, of bits, and of complex numbers have
-  `GZIP_1`, since cfitsio does not read them as shuffled. cfitsio cannot read `NOCOMPRESS`, which is written as the standard says.
-- `tilelen`: the number of rows of a tile, which is `ZTILELEN` of the cards, or `FZTILELN` of the header, or all of the rows (up to 10 MB, as cfitsio has it).
+  `GZIP_1` for the others. `RICE_1` is for the integers of 1, 2, or 4 bytes (and 8 with `standard = :fitsv4`), so the other numbers have `GZIP_2`, and the columns of one byte, of strings, of logicals,
+  of bits, and of complex numbers (but with `standard = :fitsv4`) have `GZIP_1`. CFITSIO cannot read `NOCOMPRESS`, which is written as the standard says.
+- `tilelen`: the number of rows of a tile, which is `ZTILELEN` of the cards, or `FZTILELN` of the header, or all of the rows (up to 10 MB, as cfitsio has it). It is no more than the number of rows.
+- `standard`: `:cfitsio` or `:fitsv4` (see [CFITSIO and the FITS Standard](@ref)).
 
 The keywords of the structure of the compressed table (`NAXIS1`, `NAXIS2`, `PCOUNT`, `TFORMn`) are made when the HDU is written, from the tiles that are made then, and those of the HDU that is made are
 those of a table of no values. An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again. The tables that are written
-are read by cfitsio (`fits_uncompress_table`), which gives the same table.
+of `standard = :cfitsio` are read by cfitsio (`fits_uncompress_table`), which gives the same table.
 
 The keywords of a column that describe its values (`TNULLn`, `TSCALn`, `TZEROn`, `TDISPn`, and the minimum and maximum) are those of the table that was compressed, so they are checked against the type of
 `ZFORMn`, not against the bytes of the tiles that `TFORMn` says (Sect. 10.3.1). A `TNULLn` of -99 for an `Int16` column is written and read.
 
 The checksums of the table that is compressed, `CHECKSUM` and `DATASUM` of its cards, are kept as `ZHECKSUM` and `ZDATASUM` with their values and comments (Sect. 10.3.4), as they are for an image. The table that
 was compressed is made again from a compressed table with `HDU(hdu)` (or `HDU(Bintable, hdu)`), which has its data and the cards of its header: `ZNAXIS1`, `ZNAXIS2`, `ZPCOUNT`, `ZTHEAP`, and `ZFORMn` are
-`NAXIS1`, `NAXIS2`, `PCOUNT`, `THEAP`, and `TFORMn` again, `ZHECKSUM` and `ZDATASUM` are the last cards, `CHECKSUM` and `DATASUM`, and the keywords of the compression (`ZTABLE`, `ZTILELEN`, `ZCTYPn`) are
-not there. The keywords of cfitsio that steer the compression (`FZTILELN`, `FZALGOR`, `FZALGn`) are kept, since they are keywords of the header that was compressed. The strings that are read have not their
-fill, so the width of a column of strings is that of the longest string, and a warning says the `TFORMn` and `NAXIS1` that are set.
+`NAXIS1`, `NAXIS2`, `PCOUNT`, `THEAP`, and `TFORMn` again, `ZHECKSUM` and `ZDATASUM` are `CHECKSUM` and `DATASUM` again, in their places and with their comments, and the keywords of the compression
+(`ZTABLE`, `ZTILELEN`, `ZCTYPn`) are not there. The keywords of cfitsio that steer the compression (`FZTILELN`, `FZALGOR`, `FZALGn`) are kept, since they are keywords of the header that was compressed.
+The columns of strings have the widths of `ZFORMn`, though the strings are read without their fill.
 
 ```julia
 julia> plain = HDU(hdu);   # the HDU of a Bintable, which is written as any other
@@ -208,6 +209,53 @@ julia> open("plain.fits", "w") do io
            write(io, plain)
        end;
 ```
+
+## CFITSIO and the FITS Standard
+
+The compressed images and tables that CFITSIO writes differ from the text of the FITS Standard 4.0, and the keyword `standard` says which of the two is followed, `:cfitsio` (the default) or `:fitsv4`.
+For compressed images:
+
+| | `:cfitsio` | `:fitsv4` |
+|:--|:--|:--|
+| Integer of a `NaN` of a quantized image (`ZBLANK`) | -2147483647 | -2147483648 |
+| Integer of a pixel of 0.0 of `dither = 2` | -2147483646 | -2147483647 |
+| Offset of the random numbers of the first tile (Eq. 15) | `mod(ZDITHER0 - 1, 10000)` | `mod(ZDITHER0, 10000)` |
+| Random numbers of a tile are started again at | 10000 | 500 |
+| `dither = 2` with `HCompress` | is not written | is written without loss (a scale of 0) |
+| `RICE_1` of 64-bit integers (`Rice{Int64}`) | is not written | is written |
+| `ZQUANTIZ = 'NONE'` of a file of CFITSIO | is kept when it is written again | is removed |
+
+For compressed tables:
+
+| | `:cfitsio` | `:fitsv4` |
+|:--|:--|:--|
+| Descriptors of the variable-length arrays of a tile | original, then compressed | compressed, then original |
+| Array that is not smaller compressed | is not compressed | is compressed |
+| Complex numbers with `GZIP_2` | not shuffled (but `ComplexF32` arrays of variable length, as 8 bytes) | shuffled, each part |
+| Default algorithm of complex numbers | `GZIP_1` | `GZIP_2` |
+| `RICE_1` of 64-bit integers | is not written | is written |
+
+The header of a compressed HDU that is written records which was followed in the keyword `STANDARD`, so the file is read without the keyword. A file that has no `STANDARD`, as those of CFITSIO and of
+other packages, is read as `:cfitsio` unless `standard = :fitsv4` is given. The keyword overrides the header. A file that is read with the wrong standard is often an error, but not always: the pixels of
+a dithered image and the values of complex columns are then wrong without one.
+
+```julia
+julia> write("standard.fits", [HDU(Int16[], missing), HDU(ZTable, (flux = [1.0 + 2.0im],); standard = :fitsv4)])
+
+julia> hdu = fits("standard.fits")[2];
+
+julia> hdu.cards["STANDARD"]
+"fitsv4"
+```
+
+The keyword is that of `fits`, `read`, `HDU`, and `write`. An HDU keeps the standard that it was read or made with, and `write` with another `standard` reads its data and compresses them again, which
+is lossy for a quantized image. The image or table that is restored from a compressed HDU has no `STANDARD`. A keyword `STANDARD` of the header that has another meaning is kept, and then the standard
+is not recorded.
+
+CFITSIO reads the files of `:cfitsio`, and those of `:fitsv4` that do not differ. It cannot read 64-bit compressed images. `RICE_1` of 64-bit integers is read with either standard. CFITSIO writes
+`GZIP_2` for the complex numbers of the columns of a fixed size, and cannot decompress it, so a table that has such a column is written again with `GZIP_1`. An image with `RICE_1` of 64-bit integers
+that is written for `:cfitsio` has `BYTEPIX = 4`, or `GZIP_2` for 64-bit images. The unsigned 16-bit images that are compressed by `PLIO_1` are shifted as CFITSIO has them with either standard, which
+the text does not say.
 
 ## Threads
 

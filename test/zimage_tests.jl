@@ -852,5 +852,131 @@
                 @test take!(io) == original
             end
         end
+
+        ####    The standard that is followed where cfitsio differs from the text
+
+        #  the table of the tiles of the file, which is read as a binary table
+        tiletable() = open(io -> (read(io, FITSFiles.HDU); read(io, FITSFiles.HDU; type = FITSFiles.Bintable, access = :memory).data), path)
+        #  a floating-point image with an undefined pixel and pixels of 0.0
+        function pixels(m, n)
+            image = noise(Float32, m, n)
+            image[2, 3] = NaN
+            image[5, 1] = image[m, n] = 0
+            image
+        end
+
+        @testset "standard = $standard" for standard in (:cfitsio, :fitsv4)
+            image = pixels(700, 6)
+            for dither in 0:2, compression in (Rice{Int32}(npix = 1), Gzip{Float32}(shuffle = true), FITSFiles.HCompress(scale = 2))
+                #  (the second dither is not for a lossy H-compress)
+                compression isa FITSFiles.HCompress && dither == 2 && continue
+                tile = compression isa FITSFiles.HCompress ? (700, 6) : (700, 1)
+                hdu = roundtrip(image; compression, dither, tile, standard)
+                got = hdu.data
+                @test isnan.(got) == isnan.(image) && hdu_maxdiff(got, image) < 5
+                @test dither != 2 || got[5, 1] == got[700, 6] == 0
+                #  the header records the standard, so a file is read without the keyword, and the integer of the undefined pixels is that of the standard
+                @test hdu.cards["STANDARD"] == String(standard) && hdu.cards["ZBLANK"] == (standard == :cfitsio ? -2147483647 : -2147483648)
+                @test isequal(fits(path; access = :memory)[2].data, got)
+                #  the image that is restored has not the keyword
+                @test !haskey(FITSFiles.HDU(hdu).cards, "STANDARD")
+            end
+            #  the HDU keeps its standard, so an edit is written with it
+            hdu = roundtrip(image; standard)
+            hdu.data[1] = 7
+            edited = joinpath(dirname(path), "edited.fits")
+            write(edited, [FITSFiles.HDU(Int16[], missing), hdu])
+            again = fits(edited)[2]
+            @test again.cards["STANDARD"] == String(standard) && hdu_maxdiff(again.data, hdu.data) < 5
+        end
+
+        @testset "the integers and the dither of the standard (Eqs. 13 to 16, Sects. 10.1.3 and 10.2.1)" begin
+            #  the image is restored by the text of the standard, not by the reader of the package: the offset of a tile is from the number mod(row - 1 + ZDITHER0, 10000), and the numbers
+            #  of a tile are started again at 500
+            random = FITSFiles.ZRANDOM
+            function restore(ints, row, seed, scale, zero_, dither)
+                i0 = mod(row - 1 + seed, 10000)
+                i1 = floor(Int, random[i0 + 1] * 500.0)
+                map(ints) do integer
+                    r = Float64(random[i1 + 1])
+                    i1 += 1
+                    if i1 == 500
+                        i0 = mod(i0 + 1, 10000)
+                        i1 = floor(Int, random[i0 + 1] * 500.0)
+                    end
+                    integer == -2147483648 ? NaN32 : dither == 2 && integer == -2147483647 ? 0.0f0 : Float32(fma(integer - r + 0.5, scale, zero_))
+                end
+            end
+            image = pixels(1300, 3)
+            for dither in 1:2
+                hdu = roundtrip(image; dither, seed = 9999, standard = :fitsv4)
+                table = tiletable()
+                for row in 1:3
+                    ints = FITSFiles.decode(Rice{Int32}(npix = 1300), Vector{UInt8}(table.COMPRESSED_DATA[row]))
+                    @test isequal(restore(ints, row, 9999, table.ZSCALE[row], table.ZZERO[row], dither), hdu.data[:, row])
+                    @test count(==(typemin(Int32)), ints) == count(isnan, image[:, row])
+                    @test count(==(-2147483647), ints) == (dither == 2 ? count(==(0), image[:, row]) : 0)
+                end
+            end
+            #  the dither of cfitsio begins one place earlier, and goes on past 500
+            @test FITSFiles.ditherrandoms(600, 2, 1) != FITSFiles.ditherrandoms(600, 1, 1, FITSFiles.FITSv4())
+            alike = 500 - floor(Int, random[2] * 500.0)
+            cfitsio, text = FITSFiles.ditherrandoms(600, 2, 1), FITSFiles.ditherrandoms(600, 1, 1, FITSFiles.FITSv4())
+            @test cfitsio[1:alike] == text[1:alike] && cfitsio[alike + 1] != text[alike + 1]
+        end
+
+        @testset "a file that has no STANDARD is read as cfitsio writes it" begin
+            image = pixels(40, 3)
+            hdu = roundtrip(image; standard = :fitsv4)
+            values = hdu.data
+            bytes = read(path)
+            k = first(findfirst(Vector{UInt8}("STANDARD="), bytes))
+            bytes[k:k + 7] = Vector{UInt8}("HIDDEN  ")
+            write(path, bytes)
+            #  (the other dither)
+            @test !isequal(fits(path)[2].data, values) && isequal(fits(path; standard = :fitsv4)[2].data, values)
+        end
+
+        @testset "Rice of 64-bit integers (Table 37), which cfitsio does not have" begin
+            large = Int64[i * j * 10^9 for i in 1:40, j in 1:5]
+            @test_throws "standard = :fitsv4" FITSFiles.HDU(Z, large; compression = Rice{Int64}(npix = 1))
+            hdu = roundtrip(large; compression = Rice{Int64}(npix = 1), standard = :fitsv4)
+            @test hdu.cards["ZCMPTYPE"] == "RICE_1" && hdu.cards["ZVAL2"] == 8 && hdu.data == large
+            #  written for cfitsio, the integers of 8 bytes are compressed by GZIP_2, and the others, and the quantized values, by Rice of 4 bytes
+            source = joinpath(dirname(path), "source.fits")
+            for (image, algorithm) in ((large, "GZIP_2"), (smooth(Int16, 40, 5), "RICE_1"), (pixels(40, 5), "RICE_1"))
+                roundtrip(image; compression = Rice{Int64}(npix = 1), standard = :fitsv4)
+                cp(path, source; force = true)
+                write(path, fits(source); standard = :cfitsio)
+                again = fits(path)[2]
+                @test again.cards["ZCMPTYPE"] == algorithm && again.cards["STANDARD"] == "cfitsio"
+                @test algorithm == "RICE_1" ? again.cards["ZVAL2"] == 4 : !haskey(again.cards, "ZNAME1")
+                @test eltype(image) <: AbstractFloat ? hdu_maxdiff(again.data, image) < 5 : again.data == image
+            end
+        end
+
+        @testset "the second dither with H-compress, and PLIO" begin
+            image = pixels(40, 12)
+            for standard in (:cfitsio, :fitsv4)
+                @test_throws "keep the pixels of 0.0" FITSFiles.HDU(Z, image; compression = FITSFiles.HCompress(scale = 2), dither = 2, standard)
+            end
+            @test_throws "keep the pixels of 0.0" FITSFiles.HDU(Z, image; compression = FITSFiles.HCompress(), dither = 2)
+            #  the standard keeps the pixels of 0.0 of a compression without loss
+            hdu = roundtrip(image; compression = FITSFiles.HCompress(), dither = 2, tile = (40, 4), standard = :fitsv4)
+            @test hdu.data[5, 1] == hdu.data[40, 12] == 0 && isnan(hdu.data[2, 3]) && hdu_maxdiff(hdu.data, image) < 5
+            #  the unsigned 16-bit integers of PLIO are those of cfitsio with either standard, which the text does not say
+            unsigned = UInt16[40000 2; 3 65535]
+            for standard in (:cfitsio, :fitsv4)
+                @test roundtrip(unsigned; compression = PLIO(npix = 1), standard).data == unsigned
+            end
+        end
+
+        @testset "ZQUANTIZ = 'NONE' of cfitsio is not written for the standard (Sect. 10.2.1)" begin
+            hdu = Base.CoreLogging.with_logger(() -> fits(joinpath(dir, "gzip1_float32_lossless.fits"))[2], Base.CoreLogging.NullLogger())
+            values = Base.CoreLogging.with_logger(() -> hdu.data, Base.CoreLogging.NullLogger())
+            Base.CoreLogging.with_logger(() -> write(path, [FITSFiles.HDU(Int16[], missing), hdu]; standard = :fitsv4), Base.CoreLogging.NullLogger())
+            again = @test_logs fits(path)[2]
+            @test !haskey(again.cards, "ZQUANTIZ") && again.cards["STANDARD"] == "fitsv4" && isequal(again.data, values)
+        end
     end
 end
