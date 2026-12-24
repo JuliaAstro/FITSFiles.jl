@@ -1102,5 +1102,8 @@ Base.eltype(::Type{HCompress}) = Int32
 function decode!(data::AbstractVector, hcompress::HCompress, bytes::AbstractVector{UInt8}; space = nothing)
     state = isnothing(space) ? HCompressSpace() : space.state
     a, = invert!(state, hcompress, bytes, length(data))
-    map!(value -> value % Int32, data, a)
+    map!(value -> pixelvalue(eltype(data), value), data, a)
 end
+#  (the values are the 32-bit integers of cfitsio, or the 64-bit ones of the transform, which a lossy compression may take beyond them)
+pixelvalue(::Type, value::Int64) = value % Int32
+pixelvalue(::Type{Int64}, value::Int64) = value

@@ -10,6 +10,8 @@
 
 ### Changed
 
+- The default compression of an image is `RICE_1` with integers of the size of its pixels (`BYTEPIX` of Table 37), as in CFITSIO, and not of 32 bits, so the compressed images of 8 and 16-bit integers are a little smaller. An image of 64-bit integers is compressed by default with `standard = :fitsv4`.
+- With `standard = :fitsv4`, the blocks of Rice are of 16 or 32 pixels, and H-compress has no `divisor` (Tables 37 and 39 of the FITS Standard), and `SMOOTH` is written only if the image is smoothed.
 - The seed of the dither of a quantized image (`ZDITHER0`) is made from the values of the image if `seed` is not given, and is not 1, so that different images have different dithers (Sect. 10.2.1 of the FITS Standard). The bytes of a dithered image that is made differ from those written before.
 - A dithered image without `ZDITHER0`, or with one that is not from 1 to 10000, is a warning when it is read, and an error when it is written, unless `check = false`.
 - A compressed image that has an axis of no pixels (`ZNAXISn = 0`) is a warning when it is made or read, and an error when it is written, unless `check = false`, since `ZNAXISn` are positive (Sect. 10.1.1).
@@ -30,6 +32,9 @@
 
 ### Fixed
 
+- The pixels of a lossy H-compress that are beyond the range of their type are read as the limit of the range, as CFITSIO reads those of 8 and 16 bits, and those of 32 bits with `standard = :fitsv4`. They wrapped, without an error, e.g., a 0 of a `UInt16` image was read as 65535.
+- A file that has a compressed image of an unknown `ZCMPTYPE` is read, with a warning. It could not be read at all. The pixels of that image are an error.
+- `ZCMPTYPE = 'RICE_ONE'` of CFITSIO is read as `RICE_1`.
 - A compressed table that is edited and written, or restored with `HDU(hdu)`, keeps the widths of its columns of strings (Sect. 10.3.1 of the FITS Standard). They became as narrow as their longest string, with a warning.
 - The comments of `NAXIS1`, `NAXIS2`, `PCOUNT`, and `TFORMn` of a compressed table are kept, and given back to the table that is restored (Sect. 10.3.1). They were lost. `THEAP`, `CHECKSUM`, and `DATASUM` are restored in their places, and not at the end of the header.
 - `ZTILELEN` of a compressed table is not more than its number of rows.

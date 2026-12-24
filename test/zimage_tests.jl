@@ -978,5 +978,132 @@
             again = @test_logs fits(path)[2]
             @test !haskey(again.cards, "ZQUANTIZ") && again.cards["STANDARD"] == "fitsv4" && isequal(again.data, values)
         end
+
+        ####    The algorithms of Sect. 10.4
+
+        silently(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+        #  the keywords of the parameters of the compression of a header
+        algorithmkeys(hdu) = [card.key => card.value for card in hdu.cards if occursin(r"^Z(NAME|VAL)\d+$", card.key)]
+        #  write the file of `path` again, with another standard
+        function rewrite(standard)
+            source = joinpath(dirname(path), "source.fits")
+            cp(path, source; force = true)
+            write(path, fits(source); standard)
+            fits(path)[2]
+        end
+
+        @testset "a lossy H-compress is limited to the range of the image (Sect. 10.4.4)" begin
+            #  the exact values of the tile are those of the transform, as 64-bit integers
+            exact(bytes, smooth) = FITSFiles.decode!(Vector{Int64}(undef, 64 * 64), FITSFiles.HCompress(; smooth), bytes)
+            for T in (UInt8, Int16, UInt16, Int32), smoothing in (false, true)
+                #  a faint background near the least value of the type, and stars at the largest
+                image = T[(i - 20)^2 + (j - 30)^2 < 20 ? typemax(T) : typemin(T) + T((7i + 3j) % 7) for i in 1:64, j in 1:64]
+                compression = FITSFiles.HCompress(; scale = 4, smooth = smoothing)
+                got = vec(roundtrip(image; compression, tile = (64, 64)).data)
+                bytes = Vector{UInt8}(tiletable().COMPRESSED_DATA[1])
+                #  the stored values are those of the image, less the BZERO of the unsigned integers
+                zero_ = T == UInt16 ? 32768 : 0
+                S = T == UInt16 ? Int16 : T
+                values = exact(bytes, smoothing)
+                @test any(value -> !(typemin(S) <= value <= typemax(S)), values)
+                if T == Int32
+                    #  cfitsio wraps the integers of 32 bits, and the standard does not
+                    @test got == values .% Int32
+                    @test vec(fits(path; standard = :fitsv4)[2].data) == clamp.(values, Int32)
+                else
+                    @test got == Int.(clamp.(values, S)) .+ zero_
+                    @test vec(fits(path; standard = :fitsv4)[2].data) == got
+                end
+            end
+        end
+
+        @testset "the default Rice is of the bytes of the pixels (BYTEPIX of Table 37)" begin
+            for (T, bytepix) in ((UInt8, 1), (Int8, 1), (Int16, 2), (UInt16, 2), (Int32, 4)), standard in (:cfitsio, :fitsv4)
+                image = T == Int8 ? Int8.(smooth(Int16, 20, 10) .- 100) : smooth(T, 20, 10)
+                hdu = roundtrip(image; standard)
+                @test hdu.cards["ZCMPTYPE"] == "RICE_1" && hdu.cards["ZVAL1"] == 32 && hdu.cards["ZVAL2"] == bytepix && hdu.data == image
+            end
+            @test roundtrip(noise(Float32, 20, 10)).cards["ZVAL2"] == 4
+            large = Int64[i * j * 10^12 for i in 1:20, j in 1:5]
+            @testthrows ArgumentError "standard = :fitsv4" FITSFiles.HDU(Z, large)
+            hdu = roundtrip(large; standard = :fitsv4)
+            @test hdu.cards["ZVAL2"] == 8 && hdu.data == large
+        end
+
+        @testset "the blocks of Rice are of 16 or 32 pixels for the standard (Table 37)" begin
+            image = smooth(Int16, 70, 5)
+            for blocksize in (16, 32)
+                @test roundtrip(image; compression = Rice{Int16}(; blocksize, npix = 1), standard = :fitsv4).data == image
+            end
+            compression = Rice{Int16}(; blocksize = 64, npix = 1)
+            @testthrows ArgumentError "16 or 32 pixels (Table 37), but it is 64" FITSFiles.HDU(Z, image; compression, standard = :fitsv4)
+            made = FITSFiles.HDU(Z, image; compression)
+            @testthrows ArgumentError "Table 37" write(IOBuffer(), made; standard = :fitsv4)
+            #  a file that is read has its blocks made 32 when it is written for the standard
+            @test roundtrip(image; compression).cards["ZVAL1"] == 64
+            again = rewrite(:fitsv4)
+            @test again.cards["ZVAL1"] == 32 && again.cards["ZVAL2"] == 2 && again.cards["STANDARD"] == "fitsv4" && again.data == image
+        end
+
+        @testset "the keywords of H-compress of the standard (Table 39)" begin
+            image = smooth(Int32, 32, 32)
+            znames(hdu) = [value for (key, value) in algorithmkeys(hdu) if startswith(key, "ZNAME")]
+            @test znames(roundtrip(image; compression = FITSFiles.HCompress())) == ["SCALE", "SMOOTH"]
+            @test znames(roundtrip(image; compression = FITSFiles.HCompress(), standard = :fitsv4)) == ["SCALE"]
+            @test znames(roundtrip(image; compression = FITSFiles.HCompress(; scale = 2, smooth = true), standard = :fitsv4)) == ["SCALE", "SMOOTH"]
+            divisor = FITSFiles.HCompress(; divisor = 8, smooth = true)
+            @testthrows ArgumentError "0.0 or larger (Table 39)" FITSFiles.HDU(Z, image; compression = divisor, standard = :fitsv4)
+            @testthrows ArgumentError "Table 39" write(IOBuffer(), FITSFiles.HDU(Z, image; compression = divisor); standard = :fitsv4)
+            #  a file of a divisor is written for the standard without loss, which keeps its pixels
+            pixels_ = roundtrip(image; compression = divisor).data
+            again = rewrite(:fitsv4)
+            @test algorithmkeys(again) == ["ZNAME1" => "SCALE", "ZVAL1" => 0.0] && !haskey(again.cards, "ZMASKCMP") && again.data == pixels_
+            #  and one of cfitsio's SMOOTH = 0 without it
+            roundtrip(image; compression = FITSFiles.HCompress())
+            again = rewrite(:fitsv4)
+            @test znames(again) == ["SCALE"] && again.data == image
+        end
+
+        #  the bytes of a file of a compressed image, whose ZCMPTYPE is another, and an image after it
+        function relabelled(name)
+            write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(Z, smooth(Int16, 20, 4)), FITSFiles.HDU(FITSFiles.Image, Int16[1, 2, 3])])
+            bytes = read(path)
+            k = findfirst(Vector{UInt8}("'RICE_1'  "), bytes)
+            bytes[k] = Vector{UInt8}(rpad("'$name'", 10))
+            write(path, bytes)
+            bytes
+        end
+        readers(bytes) = (() -> fits(path), () -> fits(path; access = :memory), () -> fits(IOBuffer(bytes)), () -> fits(path; access = :mapped))
+        serialized(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
+
+        @testset "RICE_ONE of cfitsio is RICE_1" begin
+            bytes = relabelled("RICE_ONE")
+            for source in readers(bytes)
+                hdus = source()
+                @test hdus[2].data == smooth(Int16, 20, 4) && serialized(hdus) == bytes
+            end
+            #  the name is kept when the image is changed, since cfitsio has it, and is that of the standard when the image is written for it
+            hdus = fits(path)
+            hdus[2].data[1] = 7
+            @test fits(IOBuffer(serialized(hdus)))[2].cards["ZCMPTYPE"] == "RICE_ONE"
+            converted = fits(IOBuffer(serialized(fits(path); standard = :fitsv4)))[2]
+            @test converted.cards["ZCMPTYPE"] == "RICE_1" && converted.data == smooth(Int16, 20, 4)
+            #  the standard does not have the name
+            text = fits(path; standard = :fitsv4)
+            @testthrows ArgumentError "read as RICE_1 with standard = :cfitsio" text[2].data
+        end
+
+        @testset "a file of an image of an algorithm that is not known is read (Table 36)" begin
+            bytes = relabelled("FOO")
+            @test_logs (:warn, r"ZCMPTYPE is \"FOO\"") match_mode = :any fits(path)
+            for source in readers(bytes)
+                hdus = silently(source)
+                @test length(hdus) == 3 && size(hdus[2]) == (20, 4) && hdus[3].data == [1, 2, 3]
+                @testthrows ArgumentError "cannot be decompressed: ZCMPTYPE is \"FOO\"" hdus[2].data
+                @testthrows ArgumentError "cannot be decompressed" FITSFiles.HDU(hdus[2])
+                @testthrows ArgumentError "Use check = false" serialized(hdus)
+                @test silently(() -> serialized(hdus; check = false)) == bytes
+            end
+        end
     end
 end

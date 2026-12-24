@@ -235,6 +235,23 @@ recorded(::Type{<:AbstractHDU}, cards::Cards) = nothing
 #  The keywords that the data of an HDU of the type are read with, which have the standard for the types that are compressed, which define their own
 options(::Type{<:AbstractHDU}, standard::Standard, kwds) = (; kwds...)
 
+#  Whether the data of an HDU of the type can be read. Those that cannot, e.g., an image of an algorithm of compression that is not known, are not read with the file, so the file is read, and
+#  they are copied as they are when the HDU is written. Reading them is an error
+decodable(::Type{<:AbstractHDU}, fields, standard::Standard) = true
+
+#  The lazy array of the data that begin at the position of `io`: that of its file, or of a temporary file of the bytes of the data and their fill, if `io` is not a file
+lazyarray(io::IOStream, format::DataFormat, fields, keywds::NamedTuple) =
+	LazyArray(abspath(io.name[7:end-1]), stat(io).mtime, position(io), format, fields, keywds)
+function lazyarray(io::IO, format::DataFormat, fields, keywds::NamedTuple)
+	path, file = mktemp()
+	try
+		write(file, read(io, BLOCKLEN*cld(sizeof(format.type)*format.leng, BLOCKLEN)))
+	finally
+		close(file)
+	end
+	LazyArray(path, stat(path).mtime, 0, format, fields, keywds)
+end
+
 #  The standard of an HDU of the type: that of the keyword `standard` if it is given, or that which the header records (see `recorded`), or `STANDARD`
 Standard(type::Type, cards::Cards, standard::Union{Symbol, Nothing}) = Standard(something(standard, recorded(type, cards), STANDARD))
 
@@ -525,14 +542,14 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, strict::Bool = true, uni
 	#  The standard is that of the keyword, or that which the header of a compressed HDU records
 	followed = Standard(type_, cards, standard)
 	reading = options(type_, followed, kwds)
-	if format.leng > 0
+	known = decodable(type_, fields, followed)
+	if format.leng > 0 || !known
 		#  The data begin at the position, and the next HDU begins after the blocks of the data
 		pos = position(io)
-		if io isa IOStream && access != :memory
+		if !known || io isa IOStream && access != :memory
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
-			name, mtime = abspath(io.name[7:end-1]), stat(io).mtime
-			data = LazyArray(name, mtime, pos, format, fields, reading)
-			access == :mapped && mappable(type_, reading) && (data = mapdata(type_, data))
+			data = lazyarray(io, format, fields, reading)
+			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
 		else
 			data = read(io, type_, format, fields; reading...)
 		end
