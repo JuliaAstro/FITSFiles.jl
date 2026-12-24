@@ -297,7 +297,8 @@ end
         @test_throws ArgumentError HDU(broken("ZTILELEN", 0))
         @test_throws ArgumentError HDU(broken("ZNAXIS1", -1))
         @test_throws ArgumentError HDU(broken("ZNAXIS1", 10))
-        @test_throws ArgumentError HDU(broken("ZCTYP1", "LZ4"))
+        #  (an algorithm that is not known is a warning, as when a file is read)
+        @test_logs (:warn, r"ZCTYP1 is \"LZ4\"") match_mode = :any HDU(broken("ZCTYP1", "LZ4"))
         #  the names are character strings, ZFORMn is a form of TFORMn, and the table has a number of bytes that can be read
         @test_throws ArgumentError HDU(broken("ZCTYP1", 65536))
         @test_throws ArgumentError HDU(broken("ZFORM1", "SMOOTH"))
@@ -538,6 +539,46 @@ end
         write(path, [HDU(Primary), hdu])
         again = fits(path)[2]
         @test hdu.cards["ZCTYP2"] == "GZIP_2" && again.cards["ZCTYP2"] == "GZIP_1" && sametable(again.data, hdu.data)
+    end
+
+    @testset "a file of a table of an algorithm that is not known is read (Sect. 10.3.5)" begin
+        silently(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+        serialized(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
+        readers(bytes) = (() -> fits(path), () -> fits(path; access = :memory), () -> fits(path; access = :mapped), () -> fits(IOBuffer(bytes)))
+        #  the file of a table of `n` rows whose second column says that its algorithm is `name`, followed by an image
+        function relabelled(name, n = 100)
+            data = (a = Int32.(1:n), b = Float64.(1:n))
+            write(path, [HDU(Primary), HDU(ZTable, data; compression = "GZIP_1"), HDU(FITSFiles.Image, Int16[1, 2, 3])])
+            bytes = read(path)
+            k = findfirst(Vector{UInt8}("ZCTYP2  = 'GZIP_1'  "), bytes)
+            bytes[k] = Vector{UInt8}(rpad("ZCTYP2  = '$name'", length(k)))
+            write(path, bytes)
+            bytes
+        end
+        bytes = relabelled("FOO")
+        @test_logs (:warn, r"ZCTYP2 is \"FOO\"") match_mode = :any fits(path)
+        for source in readers(bytes)
+            hdus = silently(source)
+            @test length(hdus) == 3 && size(hdus[2]) == (12, 100) && hdus[3].data == [1, 2, 3]
+            @testthrows ArgumentError "cannot be decompressed: ZCTYP2 is \"FOO\"" hdus[2].data
+            @testthrows ArgumentError "cannot be decompressed" HDU(hdus[2])
+            #  the table is shown without its rows, which are not read
+            shown = sprint(show, MIME"text/plain"(), hdus[2])
+            @test occursin("ZTable", shown) && !occursin('\n', strip(split(shown, "ZTable")[2]))
+            @testthrows ArgumentError "Use check = false" serialized(hdus)
+            @test silently(() -> serialized(hdus; check = false)) == bytes
+            @testthrows ArgumentError "cannot be decompressed" silently(() -> serialized(hdus; check = false, standard = :fitsv4))
+        end
+        #  an HDU that is made from the cards has a table of zeros, which is not compressed, and is not written as if it were NOCOMPRESS
+        cards = silently(() -> fits(path))[2].cards
+        made = silently(() -> HDU(ZTable, missing, cards))
+        @testthrows ArgumentError "cannot be decompressed" silently(() -> serialized([HDU(Primary), made]; check = false))
+        #  a table of no rows has nothing to decompress
+        bytes = relabelled("FOO", 0)
+        for source in readers(bytes)
+            hdus = silently(source)
+            @test isempty(hdus[2].data.a) && isempty(hdus[2].data.b) && hdus[3].data == [1, 2, 3]
+        end
     end
 
     @testset "data that are not those of the header" begin

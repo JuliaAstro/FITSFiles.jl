@@ -167,6 +167,9 @@ of a `Bintable` (a named tuple of columns, or the records if the HDU is read wit
 `ZNAXIS2`, without reading the data. The tiles are made of `ZTILELEN` rows, the last of fewer. A table of no rows has no tiles and no data blocks, and its data are the empty columns of the fields, or the
 empty vector of records.
 
+A file that has a compressed table with a column of an algorithm that is not one of these (`ZCTYPn`) is read, with a warning, and so are its other HDUs. That table cannot be read, unless it has no rows, and
+writing it, as it is in the file, is an error unless `check = false`.
+
 The values of a column of a tile that has fixed-size cells are the bytes of its rows in order. `GZIP_2` shuffles the bytes of each number, and `RICE_1` compresses the 1, 2, 4, or 8-byte integers. The cells of
 a variable-length column are compressed one by one, and those of a tile are described by the gzip-compressed array of the descriptors of the table that was compressed and those of the arrays that were
 compressed (Sect. 10.3.6).

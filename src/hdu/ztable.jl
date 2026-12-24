@@ -78,7 +78,9 @@ function FieldFormat(::Type{ZTable}, format::DataFormat, reskeys::Dict{S, V}, da
         #  cfitsio writes no ZCTYPn for a field of no bytes, which has nothing to compress
         haskey(reskeys, "ZCTYP$j") || tformbytes("ZFORM$j", reskeys["ZFORM$j"]) == 0 || missed("ZCTYP$j")
         algorithm = haskey(reskeys, "ZCTYP$j") ? word(reskeys, "ZCTYP$j") : "GZIP_1"
-        algorithm in ZTABLEALGORITHMS || throw(ArgumentError("ZCTYP$j is $(repr(algorithm)), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5)."))
+        #  (the header of a table with a column whose algorithm is not known is read, and its bytes are copied, but it cannot be decompressed)
+        algorithm in ZTABLEALGORITHMS ||
+            @problem "ZCTYP$j is $(repr(algorithm)), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5). It is read as it is, but its table cannot be decompressed."
         push!(algorithms, algorithm)
     end
     param = heapsize(reskeys, original, length(table))
@@ -89,6 +91,14 @@ function FieldFormat(::Type{ZTable}, format::DataFormat, reskeys::Dict{S, V}, da
     fields = FieldFormat(Bintable, original_format, original, missing; kwds...)
     sum(length(field.slice) for field in fields; init = 0) <= width || throw(ArgumentError("ZNAXIS1 is $width, but the fields ZFORMn of the table have more bytes (Sect. 10.3.1)."))
     ZTableField(table, fields, original_format, Int(tilelen), algorithms)
+end
+
+#  A table that has a column of an algorithm that is not known cannot be decompressed (see `decodable`), but one of no rows has nothing to decompress
+unknown(fields::ZTableField) = fields.format.shape[2] == 0 ? nothing : findfirst(!in(ZTABLEALGORITHMS), fields.algorithms)
+decodable(::Type{ZTable}, fields::ZTableField, standard::Standard) = isnothing(unknown(fields))
+function check(fields::ZTableField)
+    j = unknown(fields)
+    isnothing(j) || throw(ArgumentError("The table cannot be decompressed: ZCTYP$j is $(repr(fields.algorithms[j])), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5)."))
 end
 
 #  ZPCOUNT, the size of the heap of the table, which is mandatory (Sect. 10.3.1): a table that has columns of arrays, which are in the heap, cannot be read without it
@@ -269,6 +279,7 @@ isasis(::FITSv4, nbytes::Integer, original::Integer) = false
 
 #  The bytes of the table that was compressed (its rows and its heap), from the bytes of the compressed table, which are the table of the tiles and its heap
 function decompress(fields::ZTableField, bytes::Vector{UInt8}, format::DataFormat, standard::Standard)
+    check(fields)
     width, nrows = fields.format.shape
     buffer = zeros(UInt8, width * nrows + fields.format.param)
     tilelen = fields.tilelen
@@ -570,6 +581,7 @@ end
 #  The data of the compressed table from the bytes of the table to compress (its rows and its heap) and the descriptor of the compressed table: the header cards (with the structure of the table of tiles) and
 #  its bytes, which are the descriptors of the table and its heap
 function compresstable(fields::ZTableField, cards::Cards, table::AbstractVector{UInt8}, standard::Standard)
+    check(fields)
     width, nrows = fields.format.shape
     ncols, tilelen = length(fields.fields), fields.tilelen
     ntiles = cld(nrows, tilelen)
@@ -693,5 +705,9 @@ compressed table has as `ZNAXIS1`, `ZNAXIS2`, `ZPCOUNT`, `ZTHEAP`, and `ZFORMn`,
 HDU(::Type{Bintable}, hdu::HDU{ZTable}; kwds...) = originaltable(hdu.data, originalcards(getfield(hdu, :cards)); kwds...)
 HDU(hdu::HDU{ZTable}; kwds...) = HDU(Bintable, hdu; kwds...)
 
-#  The first rows of the table are shown with the display formats of its fields (see `showtable`)
-showdata(io::IO, ::Type{ZTable}, hdu::HDU) = showtable(io, hdu)
+#  The first rows of the table are shown with the display formats of its fields (see `showtable`), if it can be decompressed
+function showdata(io::IO, ::Type{ZTable}, hdu::HDU)
+    data = getfield(hdu, :data)
+    data isa LazyArray && !decodable(ZTable, data.fields, getfield(hdu, :standard)) && return
+    showtable(io, hdu)
+end
