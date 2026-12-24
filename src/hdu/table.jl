@@ -30,6 +30,7 @@ struct Table <: AbstractHDU end
 fromdata(::Type{Table}, data) = eltype(data) !== Union{} && eltype(data) <: AbstractString
 frommandatory(::Type{Table}, mankeys) = isequal(xtensionvalue(mankeys), "TABLE")
 registerhdu!(Table)
+columnar(::Type{Table}) = Table
 
 #  The maximum number of fields of the table (Sect. 7.2.1)
 const MAXTABLEFIELDS = 999

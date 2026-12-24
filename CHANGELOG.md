@@ -7,8 +7,14 @@
 - The keyword `standard` (`:cfitsio`, the default, or `:fitsv4`) of `fits`, `read`, `HDU`, and `write` chooses how compressed images and tables are read and written where CFITSIO differs from the FITS Standard 4.0. For images: the integers of the `NaN` and 0.0 pixels of quantized images, the offsets and restarts of the dither, `dither = 2` with lossless H-compress, `RICE_1` of 64-bit integers, and no `ZQUANTIZ = 'NONE'`. For tables: the order of the descriptors of variable-length arrays, arrays that are not smaller compressed, the shuffling of complex numbers, and `RICE_1` of 64-bit integers. The header of a compressed HDU records it in the keyword `STANDARD`, and a file without it is read as `:cfitsio`.
 - Compressed images are written with `compression = NoCompression{T}()` (`NOCOMPRESS`), whose tiles are the bytes of their values. It was an error. cfitsio cannot read such images.
 - `FITSFiles.register!` registers other names of units, e.g., `FITSFiles.register!("DEGREES" => "deg")`, which are then read by `parseunit`, in the comments of cards, and in CUNITn, with Unitful and DynamicQuantities. BUNIT and TUNITn are still checked against the units of the FITS Standard (#178).
+- `HDU(ZTable, hdu)` compresses the table of a binary table extension. An unchanged table that was read from a file is compressed from its bytes.
+- The world coordinates of the columns and pixel lists of compressed tables are read and written, and a `-TAB` coordinate array may be in a compressed table (Sect. 10.3.1).
 
 ### Changed
+
+- `ZHECKSUM` and `ZDATASUM` of a compressed image or table are made again when its data are changed or `checksum = true` is given to `write`. They were those of the data before the change.
+- A keyword `FZALGOR`, `FZALGn`, or `FZTILELN` with a value that cannot be obeyed is disregarded with a warning, and is not an error (Sect. 10.3.3). With `standard = :cfitsio`, `GZIP` is `GZIP_1`, and `FZTILELN` may be a string.
+- A binary table whose cards give an integer `TFORMn` with `TSCALn` or `TZEROn` keeps it for floating-point values, which are written as integers of that type.
 
 - The default compression of an image is `RICE_1` with integers of the size of its pixels (`BYTEPIX` of Table 37), as in CFITSIO, and not of 32 bits, so the compressed images of 8 and 16-bit integers are a little smaller. An image of 64-bit integers is compressed by default with `standard = :fitsv4`.
 - With `standard = :fitsv4`, the blocks of Rice are of 16 or 32 pixels, and H-compress has no `divisor` (Tables 37 and 39 of the FITS Standard), and `SMOOTH` is written only if the image is smoothed.
@@ -32,6 +38,10 @@
 
 ### Fixed
 
+- A compressed table that has not changed is restored with `HDU(hdu)` byte for byte. It was made again from the values, which, e.g., copied arrays that shared their bytes.
+- A compressed table with scaled integer columns that have `TNULLn` can be written after a change, restored, and compressed from the plain table. It was an error.
+- A table that CFITSIO compressed, whose original had a gap before its heap (`THEAP`), is read, with a warning, unless `standard = :fitsv4`. It could not be read.
+- A compressed table that has more rows than its tiles is a warning when it is read, and an error when it is written. The rows were ignored without one.
 - A compressed image or table that is read at once, from memory or with `access = :memory`, and whose data are not changed is written as it was read, by copying its bytes, which are kept in memory with its data. It was compressed again, which added `STANDARD` to the header of a file of another program, and quantized a floating-point image again.
 - The undefined pixels of an integer compressed image that has `ZBLANK` are those of `ZBLANK`, as CFITSIO reads them, with a warning if they are not those of `BLANK`. They were read as values. The image that is restored has them as `BLANK`. With `standard = :fitsv4` they are those of `BLANK`, as before.
 - The WCS of a compressed image has the axes of the image (`ZNAXIS`), and not those of the table of its tiles. A compressed spectrum had 2 axes, and a cube whose WCS is of 2 axes had 2, not 3.

@@ -11,6 +11,9 @@ recorded(::Type{ZTable}, cards::Cards) = named(get(cards, STANDARDKEY, nothing))
 options(::Type{ZTable}, standard::Standard, kwds) = (; kwds..., standard = Symbol(standard))
 frommandatory(::Type{ZTable}, mankeys) = isequal(xtensionvalue(mankeys), "BINTABLE") && get(mankeys, "ZTABLE", false) === true
 registerhdu!(ZTable)
+#  The keywords of the WCSs are those of the columns of the table that was compressed (Sect. 10.3.1)
+columnar(::Type{ZTable}) = Bintable
+original(::Type{ZTable}, cards::Cards) = originalcards(cards)
 
 #  The mandatory and reserved keywords of the HDU (see `getreservedkeys`): the keywords of the table that was compressed are reserved too, since the fields of the HDU have them
 union!(MANDATORYKEYS, ["ZTABLE", "ZNAXIS", "ZPCOUNT", "ZFORM", "ZCTYP", "ZTILELEN"])
@@ -21,6 +24,8 @@ fillrule(::Type{ZTable}) = (0x00, "zeros", "Sect. 7.3.3")
 
 #  The values of ZCTYPn (Sect. 10.3.5 and Table 36 of the standard)
 const ZTABLEALGORITHMS = ["RICE_1", "GZIP_1", "GZIP_2", "NOCOMPRESS"]
+#  The names of the algorithms in the directives that cfitsio has besides them
+const ZTABLEALIASES = Dict("GZIP" => "GZIP_1")
 #  The most bytes of the rows of a tile if the number of its rows is not given, which is that of cfitsio
 const ZTABLETILEBYTES = 10_000_000
 
@@ -46,9 +51,14 @@ the file.
 """
 Base.size(hdu::HDU{ZTable}) = (get(getfield(hdu, :cards), "ZNAXIS1", 0), get(getfield(hdu, :cards), "ZNAXIS2", 0))
 
+#  Whether the header has the THEAP of the table that was compressed, which is past the data that PCOUNT counts (see `measure`)
+keptheap(mankeys::AbstractDict, reskeys::AbstractDict) = !haskey(reskeys, "ZTHEAP") && pastdata((get(mankeys, key, 0) for key in ("THEAP", "NAXIS1", "NAXIS2", "PCOUNT"))...)
+pastdata(heap::Integer, width::Integer, rows::Integer, param::Integer) = heap > width * rows + param
+pastdata(heap, width, rows, param) = false
+
 #  The keywords that describe the compressed table are integers (Sect. 10.3.1), and the header is that of a binary table
 function verify!(::Type{ZTable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    cards = verify!(Bintable, cards, mankeys, reskeys)
+    cards = verify!(Bintable, cards, keptheap(mankeys, reskeys) ? filter(pair -> pair.first != "THEAP", mankeys) : mankeys, reskeys)
     verifyinteger(mankeys, r"^(ZNAXIS\d*|ZPCOUNT|ZTILELEN)$")
     verifyinteger(reskeys, r"^ZTHEAP$")
     cards
@@ -86,11 +96,60 @@ function FieldFormat(::Type{ZTable}, format::DataFormat, reskeys::Dict{S, V}, da
     param = heapsize(reskeys, original, length(table))
     param >= 0 || throw(ArgumentError("ZPCOUNT is the number of bytes of the heap of the table, which is not negative, but it is $param (Sect. 10.3.1)."))
     nrows == 0 || width <= (typemax(Int) - param) ÷ nrows || throw(ArgumentError("The table of ZNAXIS2 = $nrows rows of ZNAXIS1 = $width bytes has more bytes than can be read (Sect. 10.3.1)."))
+    ntiles = cld(nrows, tilelen)
+    format.shape[2] > ntiles && @problem "NAXIS2 of the compressed table is $(format.shape[2]), but the table has $ntiles tiles of $tilelen rows, which are its rows (Sect. 10.3.1). The rows after them are not read."
     shape = (Int(width), Int(nrows))
     original_format = DataFormat(UInt8, prod(shape) + param, shape, param, 1, Int(get(reskeys, "ZTHEAP", prod(shape))))
     fields = FieldFormat(Bintable, original_format, original, missing; kwds...)
     sum(length(field.slice) for field in fields; init = 0) <= width || throw(ArgumentError("ZNAXIS1 is $width, but the fields ZFORMn of the table have more bytes (Sect. 10.3.1)."))
     ZTableField(table, fields, original_format, Int(tilelen), algorithms)
+end
+
+#  cfitsio keeps the THEAP of the table that it compresses in the header of the compressed table, and writes the heap there, but does not count the gap that this leaves before the heap in PCOUNT, so
+#  the data that are in the file have the bytes of the gap more than the header says. It is known by the compressed arrays, which end after the bytes that the header says
+function measure(::Type{ZTable}, io::IO, cards::Cards, format::DataFormat, fields::ZTableField, ::Cfitsio)
+    gap = format.heap - prod(format.shape)
+    (gap > 0 && !haskey(cards, "ZTHEAP")) || return (format, fields)
+    last = heapend(io, format, fields)
+    (!isnothing(last) && last <= format.param < gap + last) || return (format, fields)
+    @warn "THEAP is $(format.heap), where the heap of the compressed table is, but PCOUNT, $(format.param), does not count the $gap bytes of the gap before it (Sect. 7.3.5), as cfitsio writes a table " *
+        "whose THEAP it keeps. The data are read with the gap."
+    measured = DataFormat(format.type, format.leng + gap, format.shape, format.param + gap, format.group, format.heap)
+    table = fields.format
+    #  (the THEAP is that of the table that was compressed)
+    table = DataFormat(table.type, table.leng, table.shape, table.param, table.group, format.heap)
+    (measured, ZTableField(fields.table, fields.fields, table, fields.tilelen, fields.algorithms))
+end
+
+#  The byte of the heap that is after the last of the compressed arrays of the columns, which the descriptors of the compressed table at the position of `io` say, or nothing if the data end before
+#  the descriptors
+function heapend(io::IO, format::DataFormat, fields::ZTableField)
+    rowbytes, nrows = format.shape
+    start = position(io)
+    bytes = read(io, rowbytes * nrows)
+    seek(io, start)
+    length(bytes) == rowbytes * nrows || return nothing
+    last = 0
+    for field in fields.table, tile in 1:nrows
+        isnothing(field.pntr) && continue
+        at = (tile - 1) * rowbytes + first(field.slice) - 1
+        last = max(last, integerat(bytes, field.pntr, at) + integerat(bytes, field.pntr, at + sizeof(field.pntr)))
+    end
+    last
+end
+
+#  The data that were measured (see `measure`) have the gap, which the header does not count
+function agrees(::Type{ZTable}, format::DataFormat, read::DataFormat)
+    gap = read.heap - prod(read.shape)
+    format == read || format == DataFormat(read.type, read.leng - gap, read.shape, read.param - gap, read.group, read.heap)
+end
+
+#  The THEAP that cfitsio keeps (see `measure`) is the ZTHEAP of the table that was compressed, which the header does not have
+function restate(hdu::HDU{ZTable})
+    cards = getfield(hdu, :cards)
+    source = lazysource(getfield(hdu, :data))
+    (isnothing(source) || haskey(cards, "ZTHEAP") || source.fields.format.heap == prod(source.fields.format.shape)) && return cards
+    Card{<:Any}[card.key == "THEAP" ? rename(card, "ZTHEAP") : card for card in cards]
 end
 
 #  A table that has a column of an algorithm that is not known cannot be decompressed (see `decodable`), but one of no rows has nothing to decompress
@@ -335,18 +394,16 @@ const TABLEKEPT = Dict(value => key for (key, value) in TABLERESTORED)
 function originalcards(cards::Cards)
     any(card -> card.key == "ZTABLE", cards) || return Card{<:Any}[card for card in cards]
     zcards = Dict{String, Card}(card.key => card for card in cards)
-    #  the card of the keyword `key` with the value and the comment of the card that keeps them
-    restored(key, card) = Card(key, card.value, card.comment)
     kards = Card{<:Any}[]
     for card in cards
         key = card.key
         if isstandard(card)
         elseif key in ("NAXIS1", "NAXIS2", "PCOUNT")
-            haskey(zcards, "Z" * key) && push!(kards, restored(key, zcards["Z" * key]))
+            haskey(zcards, "Z" * key) && push!(kards, rename(zcards["Z" * key], key))
         elseif (m = match(r"^TFORM(\d+)$", key); !isnothing(m))
-            push!(kards, restored(key, get(zcards, "ZFORM" * m[1], card)))
+            push!(kards, rename(get(zcards, "ZFORM" * m[1], card), key))
         elseif haskey(TABLERESTORED, key)
-            push!(kards, restored(TABLERESTORED[key], card))
+            push!(kards, rename(card, TABLERESTORED[key]))
         elseif key in ("THEAP", "ZTABLE", "ZTILELEN", "ZNAXIS1", "ZNAXIS2", "ZPCOUNT", "CHECKSUM", "DATASUM") || occursin(r"^(ZFORM|ZCTYP)\d+$", key)
         else
             push!(kards, card)
@@ -408,41 +465,43 @@ end
 function keywordcards!(::Type{ZTable}, cards::Cards, data::Union{AbstractArray, NamedTuple, Tuple}; compression = nothing, tilelen::Union{Integer, Nothing} = nothing,
     standard::Union{Symbol, Nothing} = nothing, kwds...)
 
-    followed = Standard(ZTable, cards, standard)
     table = originaltable(data, originalcards(cards); kwds...)
-    mankeys, reskeys = getreservedkeys(getfield(table, :cards))
+    pack(getfield(table, :cards), cards, Standard(ZTable, cards, standard); compression, tilelen)
+end
+
+#  The cards of the compressed table of a table whose header has the cards `header`, with the keywords of the compression that the arguments and the cards `cards` give
+function pack(header::Cards, cards::Cards, followed::Standard; compression = nothing, tilelen::Union{Integer, Nothing} = nothing)
+    mankeys, reskeys = getreservedkeys(header)
     format = DataFormat(Bintable, missing, mankeys)
     fields = FieldFormat(Bintable, format, reskeys, missing)
     #  the algorithms of the columns, by the keyword, the keywords ZCTYPn of the cards, and the keywords FZALGn and FZALGOR of the cards
     given = Dict{String, Any}(card.key => card.value for card in cards)
     names = [field.name for field in fields]
-    base = get(given, "FZALGOR", nothing)
-    requested = requestedalgorithms(compression, names, isnothing(base) ? nothing : uppercase(strip(String(base))))
+    requested = requestedalgorithms(compression, names, directive(given, "FZALGOR", followed))
     algorithms = String[]
     for (j, field) in enumerate(fields)
         algorithm = if !isnothing(compression) && (compression isa AbstractString || any(key -> key isa Integer ? key == j : String(key) == field.name, keys(compression)))
             requested[j]
         elseif haskey(given, "ZCTYP$j")
             uppercase(strip(String(given["ZCTYP$j"])))
-        elseif haskey(given, "FZALG$j")
-            uppercase(strip(String(given["FZALG$j"])))
         else
-            requested[j]
+            something(directive(given, "FZALG$j", followed), Some(requested[j]))
         end
         algorithm = columnalgorithm(field, algorithm, followed)
         algorithm in ZTABLEALGORITHMS || throw(ArgumentError("The algorithm of the column $j is $(repr(algorithm)), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5)."))
         push!(algorithms, algorithm)
     end
     nrows, width = format.shape[2], format.shape[1]
-    len = !isnothing(tilelen) ? tilelen : haskey(given, "ZTILELEN") ? given["ZTILELEN"] : haskey(given, "FZTILELN") ? given["FZTILELN"] : max(1, min(nrows, ZTABLETILEBYTES ÷ max(width, 1)))
+    len = !isnothing(tilelen) ? tilelen : haskey(given, "ZTILELEN") ? given["ZTILELEN"] : something(tiledirective(given, followed), max(1, min(nrows, ZTABLETILEBYTES ÷ max(width, 1))))
     len isa Integer && len >= 1 || throw(ArgumentError("The number of rows of a tile is 1 or more, but it is $len."))
     #  (a table of one tile has its number of rows in ZTILELEN and ZNAXIS2, Sect. 10.3.1)
     len = tilerows(len, nrows)
     #  the comments of the keywords of the structure of the table, which the Z keywords keep too (Sect. 10.3.1)
-    comments = Dict{String, String}(card.key => card.comment for card in getfield(table, :cards))
-    comment(key) = get(comments, key, "")
+    index = Dict{String, Card}(card.key => card for card in header)
+    #  the card of the keyword `zkey` that keeps the keyword `key` of the table, which has the value
+    keep(key, zkey, value) = haskey(index, key) && index[key].value == value ? rename(index[key], zkey) : Card(zkey, value, haskey(index, key) ? index[key].comment : "")
     kards = Card{<:Any}[]
-    for card in getfield(table, :cards)
+    for card in header
         key = card.key
         if key == "NAXIS1"
             push!(kards, Card(key, 16 * length(fields), card.comment))
@@ -454,17 +513,42 @@ function keywordcards!(::Type{ZTable}, cards::Cards, data::Union{AbstractArray, 
             push!(kards, Card(key, "1QB(0)", card.comment))
         elseif haskey(TABLEKEPT, key)
             #  THEAP, CHECKSUM, and DATASUM are in their places, with their values and comments (Sect. 10.3.4)
-            push!(kards, Card(TABLEKEPT[key], card.value, card.comment))
+            push!(kards, rename(card, TABLEKEPT[key]))
         else
             push!(kards, card)
         end
     end
-    push!(kards, Card("ZTABLE", true), Card("ZTILELEN", Int(len)), Card("ZNAXIS1", width, comment("NAXIS1")), Card("ZNAXIS2", nrows, comment("NAXIS2")),
-        Card("ZPCOUNT", format.param, comment("PCOUNT")))
-    for j in 1:length(fields) push!(kards, Card("ZFORM$j", reskeys["TFORM$j"], comment("TFORM$j"))) end
+    push!(kards, Card("ZTABLE", true), Card("ZTILELEN", Int(len)), keep("NAXIS1", "ZNAXIS1", width), keep("NAXIS2", "ZNAXIS2", nrows), keep("PCOUNT", "ZPCOUNT", format.param))
+    for j in 1:length(fields) push!(kards, keep("TFORM$j", "ZFORM$j", reskeys["TFORM$j"])) end
     for j in 1:length(fields) push!(kards, Card("ZCTYP$j", algorithms[j])) end
     record!(kards, followed)
 end
+
+#  The directives of the compression (Sect. 10.3.3), which may be disregarded if they cannot be obeyed: one whose value is not permitted is, with a warning. cfitsio also has names of the
+#  algorithms that the standard does not (`aliased`), and reads a number that is a string
+function directive(given::AbstractDict, key::AbstractString, standard::Standard)
+    haskey(given, key) || return nothing
+    name = aliased(standard, algorithmname(given[key]))
+    name in ZTABLEALGORITHMS && return name
+    @warn "$key is $(repr(given[key])), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.3). It is disregarded."
+    nothing
+end
+algorithmname(value::AbstractString) = uppercase(strip(value))
+algorithmname(value) = value
+aliased(::Cfitsio, name) = get(ZTABLEALIASES, name, name)
+aliased(::FITSv4, name) = name
+
+#  The number of rows of a tile of the directive FZTILELN, if it has one that can be obeyed
+function tiledirective(given::AbstractDict, standard::Standard)
+    haskey(given, "FZTILELN") || return nothing
+    rows = tilecount(standard, given["FZTILELN"])
+    isnothing(rows) && @warn "FZTILELN is $(repr(given["FZTILELN"])), but it is a number of rows of 1 or more (Sect. 10.3.3). It is disregarded."
+    rows
+end
+tilecount(::Standard, value) = nothing
+tilecount(::Standard, value::Integer) = value >= 1 ? Int(value) : nothing
+tilecount(::Standard, value::Bool) = nothing
+tilecount(standard::Cfitsio, value::AbstractString) = tilecount(standard, something(tryparse(Int, strip(value)), 0))
 
 #  The number of rows of a tile of a table of `nrows` rows, which is no more than them, and 1 if there are none
 tilerows(len::Integer, nrows::Integer) = min(Int(len), max(nrows, 1))
@@ -646,17 +730,21 @@ function compresstable(fields::ZTableField, cards::Cards, table::AbstractVector{
     kards["NAXIS1"] = 16 * ncols
     kards["NAXIS2"] = ntiles
     kards["PCOUNT"] = length(heapbytes)
+    #  (the heap follows the rows, so the compressed table has no THEAP of its own; that of the table is ZTHEAP)
+    popat!(kards, "THEAP")
     for j in 1:ncols kards["TFORM$j"] = "1QB($(longest[j]))" end
     kards, vcat(vec(rows), heapbytes)
 end
 
 recompressed(::Type{ZTable}) = true
+#  (the sums of the table that was read are not those of the data that were changed)
+outdate(::Type{ZTable}, cards::Cards) = unsum(cards)
 
 #  An HDU that is made from a table is written as the compressed table of the tiles of its rows, as an HDU of the data that are read from a file and are not read is written as it is
 function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, standard::Union{Symbol, Nothing} = nothing, kwds...)
     data, target = written(hdu, standard)
     if isnothing(lazysource(data)) && !ismissing(data)
-        cards = writewcs(ZTable, getfield(hdu, :cards), getfield(hdu, :wcs))
+        cards = writewcs(ZTable, restate(hdu), getfield(hdu, :wcs))
         mankeys, reskeys = getreservedkeys(cards)
         cards = verify!(ZTable, cards, mankeys, reskeys)
         format = DataFormat(ZTable, missing, mankeys)
@@ -685,6 +773,12 @@ function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, standard::Un
         haskey(umankeys, "THEAP") ? (cards["ZTHEAP"] = umankeys["THEAP"]) : haskey(cards, "ZTHEAP") && popat!(cards, "ZTHEAP")
         kards, bytes = compresstable(ufields, record!(cards, target), table, target)
         length(bytes) % BLOCKLEN == 0 || (bytes = vcat(bytes, zeros(UInt8, BLOCKLEN - length(bytes) % BLOCKLEN)))
+        if outdated(kards, getfield(hdu, :data), checksum)
+            buffer = IOBuffer()
+            write(buffer, kards)
+            write(buffer, bytes)
+            resum!(kards, take!(buffer), target)
+        end
         checksum && (kards = setchecksum!(copy(kards), bytes))
         write(io, kards)
         write(io, bytes)
@@ -704,8 +798,67 @@ compressed table has as `ZNAXIS1`, `ZNAXIS2`, `ZPCOUNT`, `ZTHEAP`, and `ZFORMn`,
 `DATASUM` again, with their values and comments, in their places. The columns of strings have the widths of `ZFORMn`. The keywords of the compression (`ZTABLE`, `ZTILELEN`, and `ZCTYPn`) are not there
 (Sect. 10.3.1 and 10.3.4 of the standard).
 """
-HDU(::Type{Bintable}, hdu::HDU{ZTable}; kwds...) = originaltable(hdu.data, originalcards(getfield(hdu, :cards)); kwds...)
+function HDU(::Type{Bintable}, hdu::HDU{ZTable}; kwds...)
+    cards = originalcards(writewcs(ZTable, restate(hdu), getfield(hdu, :wcs)))
+    source = lazysource(getfield(hdu, :data))
+    #  (the bytes of a table that has not changed are restored as they are, and not from the values)
+    !isnothing(source) && isempty(kwds) && haskey(cards, "PCOUNT") && changeddata(hdu) === hdu && return restore(source, cards)
+    originaltable(hdu.data, cards; kwds...)
+end
 HDU(hdu::HDU{ZTable}; kwds...) = HDU(Bintable, hdu; kwds...)
+
+#  The bytes of the data of a lazy array, which are read from its file or from its bytes
+function databytes(source::LazyArray)
+    io = openlazy(source)
+    try
+        read(io, sizeof(source.format.type) * source.format.leng)
+    finally
+        close(io)
+    end
+end
+
+#  The Bintable HDU of the cards of the table that was compressed, whose data are the bytes of the table, which are decompressed from those of the compressed table
+function restore(source::LazyArray, cards::Cards)
+    table = decompress(source.fields, databytes(source), source.format, Standard(source.keywds.standard))
+    mankeys, reskeys = getreservedkeys(cards)
+    format = DataFormat(Bintable, missing, mankeys)
+    fields = FieldFormat(Bintable, format, reskeys, missing)
+    keywds = Base.structdiff(source.keywds, NamedTuple{(:standard,)})
+    data = format.leng > 0 ? lazyarray(table, format, fields, keywds) : emptydata(Bintable, format, fields; keywds...)
+    HDU{Bintable}(cards, data)
+end
+
+"""
+    HDU(ZTable, hdu::HDU{Bintable}; kwds...)
+
+The compressed table of the binary table extension `hdu`, whose columns are the table and whose cards are those of its header. The keywords are those of `HDU(ZTable, data, cards; kwds...)`. The
+columns of an HDU that is read from a file and is not changed are compressed from the bytes of the file, if the keywords are only those of the compression (`compression`, `tilelen`, and `standard`),
+so that the table that is restored is the same, byte for byte, except for bytes of the heap that no array uses, which a compressed table does not have.
+"""
+function HDU(::Type{ZTable}, hdu::HDU{Bintable}; kwds...)
+    data = hdu.data
+    ismissing(data) && throw(ArgumentError("The HDU has no data, but a compressed table has a table."))
+    cards = writewcs(Bintable, getfield(hdu, :cards), getfield(hdu, :wcs))
+    source = lazysource(getfield(hdu, :data))
+    asis = !isnothing(source) && source.format.leng > 0 && all(in((:compression, :tilelen, :standard)), keys(kwds)) && changeddata(hdu) === hdu
+    asis ? repack(source, cards; kwds...) : HDU(ZTable, data, cards; kwds...)
+end
+
+#  The compressed table of the bytes of the data of a binary table, whose header has the cards
+function repack(source::LazyArray, cards::Cards; compression = nothing, tilelen::Union{Integer, Nothing} = nothing, standard::Union{Symbol, Nothing} = nothing)
+    followed = Standard(ZTable, cards, standard)
+    #  (the format and the fields of the compressed table of the cards)
+    function described(kards)
+        mankeys, reskeys = getreservedkeys(kards)
+        format = DataFormat(ZTable, missing, mankeys)
+        (format, FieldFormat(ZTable, format, reskeys, missing))
+    end
+    kards = pack(cards, cards, followed; compression, tilelen)
+    kards, bytes = compresstable(last(described(kards)), kards, databytes(source), followed)
+    format, fields = described(kards)
+    data = lazyarray(bytes, format, fields, options(ZTable, followed, source.keywds))
+    HDU{ZTable}(kards, data, (), nothing, followed)
+end
 
 #  The first rows of the table are shown with the display formats of its fields (see `showtable`), if it can be decompressed
 function showdata(io::IO, ::Type{ZTable}, hdu::HDU)

@@ -2821,4 +2821,16 @@
         @testthrows ArgumentError r"Field s has 2 bytes in row 1, but its TFORMn has 1" write(IOBuffer(), Bintable, (s = ["ab"],), format, [short])
     end
 
+    @testset "floating-point values of a scaled integer field" begin
+        #  the TFORM of the cards is kept if it is an integer and has a scale, so the values are written as integers, and the undefined ones as TNULL
+        cards = Card{<:Any}[Card("TFORM1", "1I"), Card("TSCAL1", 0.5), Card("TZERO1", 10.0), Card("TNULL1", -99), Card("TFORM2", "1PI"), Card("TSCAL2", 0.5)]
+        data = (c = Union{Missing, Float32}[10.5, missing, 11.5], v = [Float32[0.5], Float32[1.0, 1.5], Float32[]])
+        hdu = HDU(Bintable, data, cards)
+        @test hdu.cards["TFORM1"] == "1I" && startswith(hdu.cards["TFORM2"], "1PI") && size(hdu) == (10, 3)
+        buffer = IOBuffer()
+        write(buffer, hdu)
+        again = read(seekstart(buffer), HDU)
+        @test isequal(again.data.c, data.c) && again.data.v == data.v
+    end
+
 end

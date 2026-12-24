@@ -630,4 +630,161 @@ end
             @test changed.cards["STANDARD"] == "cfitsio" && changed.data.A[1] == 50
         end
     end
+
+    ####    The bytes of HDUs, and those of the second HDU of a file, whose first has one block
+    tobytes(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
+    extension(hdu; kwds...) = tobytes([HDU(Int16[], missing), hdu]; kwds...)[2881:end]
+    function tofile(name, bytes)
+        file = joinpath(mktempdir(), name)
+        write(file, bytes)
+        file
+    end
+    resaved(hdus; kwds...) = tofile("s.fits", tobytes(hdus; kwds...))
+
+    @testset "the WCS of the columns of the table that was compressed (Sect. 10.3.1)" begin
+        cards = Card{<:Any}[Card("TCTYP1", "RA---TAN"), Card("TCTYP2", "DEC--TAN"), Card("TCRVL1", 10.0), Card("TCRVL2", 20.0), Card("TCDLT1", -0.001), Card("TCDLT2", 0.001),
+            Card("TCRPX1", 1.0), Card("TCRPX2", 1.0), Card("1CTYP3", "FREQ"), Card("1CRVL3", 1.0e9), Card("1CDLT3", 1.0e6), Card("1CRPX3", 1.0)]
+        data = (x = Float32[1, 2, 3], y = Float32[1, 2, 3], flux = Float32[1 2; 3 4; 5 6])
+        plain = HDU(Bintable, data, cards)
+        made = HDU(ZTable, data, cards)
+        got = fits(resaved([HDU(Int16[], missing), made]))[2]
+        for hdu in (made, got, HDU(Bintable, got))
+            @test keys(hdu.wcs) == keys(plain.wcs)
+            @test hdu.wcs.default.ctype == plain.wcs.default.ctype
+            @test WCS(hdu, :flux, 1)([2.0]) == WCS(plain, :flux, 1)([2.0])
+        end
+        #  a WCS that is given is written with the keywords of the columns
+        given = WCS(; ctype = ["RA---TAN", "DEC--TAN"], columns = [1, 2], crval = [10.0, 20.0], cdelt = [-0.001, 0.001])
+        hdu = HDU(ZTable, data; wcs = given)
+        got = fits(resaved([HDU(Int16[], missing), hdu]))[2]
+        for h in (got, HDU(Bintable, hdu))
+            @test h.cards["TCTYP1"] == "RA---TAN" && h.cards["TCTYP2"] == "DEC--TAN" && !haskey(h.cards, "CTYPE1")
+            @test h.wcs.default.ctype == ["RA---TAN", "DEC--TAN"]
+        end
+        #  the coordinate array of a -TAB WCS may be in a table that is compressed
+        table_ = HDU(Bintable, (coords = reshape(Float64[10, 20, 40], 1, 1, 3),), Card{<:Any}[Card("EXTNAME", "TAB"), Card("TDIM1", "(1,3)")])
+        image = HDU(Float32[1, 2, 3], Card{<:Any}[Card("CTYPE1", "FREQ-TAB"), Card("PS1_0", "TAB"), Card("PS1_1", "coords"), Card("CRVAL1", 1.0), Card("CRPIX1", 1.0), Card("CDELT1", 1.0)])
+        hdus = fits(resaved([image, HDU(ZTable, table_)]))
+        @test hdus[1].wcs.default([3.0]) == [40.0]
+    end
+
+    @testset "scaled integer columns that have undefined values" begin
+        cards = Card{<:Any}[Card("TFORM1", "1I"), Card("TSCAL1", 0.5), Card("TZERO1", 10.0), Card("TNULL1", -99), Card("TFORM2", "1PI"), Card("TSCAL2", 0.5)]
+        data = (c = Union{Missing, Float32}[10.5, missing, 11.5], v = [Float32[0.5], Float32[1.0, 1.5], Float32[]])
+        plain = fits(resaved([HDU(Int16[], missing), HDU(Bintable, data, cards)]))[2]
+        @test plain.cards["TFORM1"] == "1I" && startswith(plain.cards["TFORM2"], "1PI")
+        @test isequal(plain.data.c, data.c) && plain.data.v == data.v
+        for hdu in (HDU(ZTable, data, cards), HDU(ZTable, plain))
+            got = fits(resaved([HDU(Int16[], missing), hdu]))[2]
+            @test got.cards["ZFORM1"] == "1I" && startswith(got.cards["ZFORM2"], "1PI")
+            @test isequal(got.data.c, data.c) && got.data.v == data.v
+            @test HDU(Bintable, got).cards["TFORM1"] == "1I" && isequal(HDU(Bintable, got).data.c, data.c)
+            got.data.c[1] = 20
+            changed = fits(resaved([HDU(Int16[], missing), got]))[2]
+            @test changed.cards["ZFORM1"] == "1I" && isequal(changed.data.c, Union{Missing, Float32}[20, missing, 11.5])
+        end
+    end
+
+    @testset "a table that is compressed and restored is the same, byte for byte (Sects. 10.3.4 and 10.3.6)" begin
+        #  the second row of `v` has the array of the first, and the bytes of its own, which no row uses then, are zeros, since a compressed table does not have them
+        bytes = extension(HDU(Bintable, (v = [Int16[1, 2, 3], Int16[4, 5, 6]], j = Int32[1, 2]), Card{<:Any}[Card("EXTNAME", "SHARED", "the name")]; variable = (; v = 'P')))
+        #  (the descriptors of a row are two 32-bit integers, and the rows are 12 bytes)
+        bytes[2880 .+ (17:20)] .= 0x00
+        bytes[2880 .+ (31:36)] .= 0x00
+        shared = vcat(tobytes([HDU(Int16[], missing)]), bytes)
+        gapped = tobytes([HDU(Int16[], missing), HDU(Bintable, (v = [Int16.(1:mod1(i, 5)) for i in 1:60], j = Int32.(1:60)); variable = (; v = 'P'), heapoffset = 12 * 60 + 100)])
+        #  (a table that is not compressed and is read into memory keeps its values, not its bytes, so it is compressed from them, which copies a shared array)
+        for (original, access) in ((shared, :lazy), (gapped, :lazy), (gapped, :memory))
+            table_ = fits(tofile("p.fits", original); access)[2]
+            for compression in (nothing, "GZIP_2"), tilelen in (nothing, 1)
+                compressed_ = fits(resaved([HDU(Int16[], missing), HDU(ZTable, table_; compression, tilelen)]); access)[2]
+                @test compressed_ isa HDU{ZTable}
+                @test tobytes([HDU(Int16[], missing), HDU(Bintable, compressed_)]) == original
+            end
+        end
+        #  the keywords that are not of the compression are those of HDU(ZTable, data, cards), and a table that was changed is compressed from its values
+        table_ = fits(tofile("p.fits", shared); access = :memory)[2]
+        table_.data.j[1] = 9
+        changed = fits(resaved([HDU(Int16[], missing), HDU(ZTable, table_)]))[2]
+        @test changed.data.j == Int32[9, 2] && changed.data.v == [Int16[1, 2, 3], Int16[1, 2, 3]]
+        #  and a table that was made, not read, has no bytes to compress
+        made = HDU(Bintable, (a = Int32.(1:10),))
+        @test fits(resaved([HDU(Int16[], missing), HDU(ZTable, made; tilelen = 4)]))[2].data.a == 1:10
+    end
+
+    @testset "the table of cfitsio whose THEAP leaves a gap before its heap" begin
+        file = joinpath(dir, "heapgap.fits")
+        original = read(joinpath(dir, "heapgap.expected.fits"))
+        want = expected("heapgap")
+        #  cfitsio writes the THEAP of the table that it compressed in the header, and the heap there, but PCOUNT does not count the gap, so another HDU follows the data that are in the file
+        longer = vcat(read(file), extension(HDU(Image, Int16[1, 2])))
+        for access in (:lazy, :memory, :mapped)
+            hdus = @test_logs (:warn, r"does not count the \d+ bytes of the gap") match_mode = :any fits(tofile("g.fits", longer); access)
+            @test length(hdus) == 3 && hdus[3].data == Int16[1, 2]
+            @test tobytes(hdus) == longer
+            @test sametable(hdus[2].data, want.data)
+            @test tobytes(hdus) == longer
+        end
+        hdu = @test_logs (:warn, r"gap") match_mode = :any fits(file)[2]
+        @test tobytes([HDU(Int16[], missing), HDU(Bintable, hdu)]) == original
+        #  the table that is compressed again has the THEAP as ZTHEAP, and its own heap follows its rows
+        hdu.data.I[1] = 100
+        again = @test_logs min_level = FITSFiles.Logging.Warn fits(resaved([HDU(Int16[], missing), hdu]))[2]
+        @test again.cards["ZTHEAP"] == 3400 && !haskey(again.cards, "THEAP") && again.data.I[1:2] == [100, 14] && again.data.V == want.data.V
+        @test HDU(Bintable, again).cards["THEAP"] == 3400
+        #  the standard does not have such a file, whose arrays are not all in the data that the header says
+        strict = fits(file; standard = :fitsv4)[2]
+        @test_throws inloop strict.data
+    end
+
+    @testset "ZHECKSUM and ZDATASUM of data that are compressed again (Sect. 10.3.4)" begin
+        #  the sums of each HDU of the file are those that its header says
+        verified(hdus) = @test_logs min_level = FITSFiles.Logging.Warn fits(resaved(hdus); checksum = true)
+        original = fits(resaved([HDU(Int16[], missing), HDU(Bintable, (a = Int32.(1:100),))]; checksum = true))[2]
+        hdu = fits(resaved([HDU(Int16[], missing), HDU(ZTable, original)]))[2]
+        @test hdu.cards["ZDATASUM"] == original.cards["DATASUM"] && hdu.cards["ZHECKSUM"] == original.cards["CHECKSUM"]
+        verified([HDU(Int16[], missing), HDU(Bintable, hdu)])
+        hdu.data.a[1] = 1000
+        for checksum in (false, true)
+            changed = fits(resaved([HDU(Int16[], missing), hdu]; checksum))[2]
+            @test changed.cards["ZDATASUM"] != original.cards["DATASUM"]
+            verified([HDU(Int16[], missing), HDU(Bintable, changed)])
+        end
+        #  and those of a table that was made are the sums of the table that is restored if they are asked for
+        made = HDU(ZTable, (a = Int32.(1:100),), Card{<:Any}[Card("CHECKSUM", "x"), Card("DATASUM", "1")])
+        got = fits(resaved([HDU(Int16[], missing), made]; checksum = true))[2]
+        verified([HDU(Int16[], missing), HDU(Bintable, got)])
+        #  (the sums are checked: a byte of the data that is changed is found)
+        bytes = tobytes([HDU(Int16[], missing), HDU(Bintable, got)])
+        bytes[2 * 2880 + 1] ⊻= 0x01
+        @test_logs (:warn, r"(?i)sum") match_mode = :any fits(tofile("c.fits", bytes); checksum = true)
+    end
+
+    @testset "directives of the compression that cannot be obeyed are disregarded (Sect. 10.3.3)" begin
+        data = (a = Int32.(1:40),)
+        made(key, value; kwds...) = HDU(ZTable, data, Card{<:Any}[Card(key, value)]; kwds...)
+        for (key, value) in (("FZALGOR", "NONE"), ("FZALG1", "PLIO_1"), ("FZALGOR", 3), ("FZTILELN", 0), ("FZTILELN", true), ("FZTILELN", "many"))
+            hdu = @test_logs (:warn, r"disregarded") made(key, value)
+            @test hdu.cards["ZCTYP1"] == "RICE_1" && hdu.cards["ZTILELEN"] == 40
+        end
+        #  cfitsio has GZIP for GZIP_1, and reads a number that is a string
+        @test (@test_logs min_level = FITSFiles.Logging.Warn made("FZALGOR", "GZIP")).cards["ZCTYP1"] == "GZIP_1"
+        @test (@test_logs min_level = FITSFiles.Logging.Warn made("FZTILELN", "10")).cards["ZTILELEN"] == 10
+        @test (@test_logs (:warn, r"disregarded") made("FZALGOR", "GZIP"; standard = :fitsv4)).cards["ZCTYP1"] == "RICE_1"
+        @test (@test_logs (:warn, r"disregarded") made("FZTILELN", "10"; standard = :fitsv4)).cards["ZTILELEN"] == 40
+    end
+
+    @testset "rows of a compressed table that are after its tiles (Sect. 10.3.1)" begin
+        bytes = tobytes([HDU(Int16[], missing), HDU(ZTable, (a = Int32.(1:40),); tilelen = 20)])
+        at = first(findfirst(codeunits("NAXIS2  ="), bytes[2881:end])) + 2880
+        bytes[at:at + 79] = codeunits(rpad("NAXIS2  = " * lpad(3, 20), 80))
+        #  a row of zeros after the two rows of the tiles, and before the heap, which follows the rows
+        rows = 2 * 2880 + 32
+        bytes = vcat(bytes[1:rows], zeros(UInt8, 16), bytes[rows + 1:end - 16])
+        file = tofile("r.fits", bytes)
+        hdus = @test_logs (:warn, r"NAXIS2 of the compressed table is 3") match_mode = :any fits(file)
+        @test hdus[2].data.a == 1:40
+        @test_throws ArgumentError tobytes(hdus)
+        @test tobytes(hdus; check = false) == bytes
+    end
 end

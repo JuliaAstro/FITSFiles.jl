@@ -78,7 +78,8 @@ The keywords of the structure of the original image are kept in the header (Sect
 `ZHECKSUM` and `ZDATASUM`, with the values and the comments of `SIMPLE`, `EXTEND`, `BLOCKED`, `XTENSION`, `PCOUNT`, `GCOUNT`, `CHECKSUM`, and `DATASUM`, and the comments of `BITPIX`, `NAXIS`, and `NAXISn` are those of `ZBITPIX`, `ZNAXIS`, and `ZNAXISn`. `HDU(ZImage, hdu)` compresses the image of a primary or an
 image HDU and moves its keywords, and `HDU(hdu)` of a compressed image is the HDU that was compressed (a primary array if the header has `ZSIMPLE`, and an image extension if it does not, or the type that is given as
 `HDU(Primary, hdu)` and `HDU(Image, hdu)`), whose array is the data of the compressed image and whose cards are those of the original, without the keywords of the table and of the compression, as the standard says
-to reconstruct it. The checksums are those of the original image, so they are the last cards of its header, and may not be those of the data that are changed.
+to reconstruct it. The checksums are those of the original image, so they are the last cards of its header. They are copied as they are, unless the image is compressed again after its data were changed, or
+`checksum = true` is given to `write`, when they are those of the image that is restored.
 
 ```julia
 julia> using FITSFiles: HDU, ZImage, Primary
@@ -197,6 +198,15 @@ The keywords of the HDU that is made are:
 - `tilelen`: the number of rows of a tile, which is `ZTILELEN` of the cards, or `FZTILELN` of the header, or all of the rows (up to 10 MB, as cfitsio has it). It is no more than the number of rows.
 - `standard`: `:cfitsio` or `:fitsv4` (see [CFITSIO and the FITS Standard](@ref)).
 
+A keyword `FZALGOR`, `FZALGn`, or `FZTILELN` whose value is not one of an algorithm or a number of rows is disregarded with a warning, as Sect. 10.3.3 allows.
+
+`HDU(ZTable, hdu)` compresses the table of a binary table extension, with its header. The columns of a table that was read from a file and is not changed are compressed from the bytes of the file, so
+that the table that is restored is the same, byte for byte (except for bytes of the heap that no array uses, which a compressed table does not have). A plain table that is read with `access = :memory`
+keeps its values, not its bytes, so it is compressed from them.
+
+The world coordinates of the columns and of the pixel lists of the table (`TCTYPn`, `1CTYPn`, etc.) are those of the compressed table too (`hdu.wcs`, `WCS(hdu, column, row)`), and the coordinate array of
+a `-TAB` WCS may be in a compressed table.
+
 The keywords of the structure of the compressed table (`NAXIS1`, `NAXIS2`, `PCOUNT`, `TFORMn`) are made when the HDU is written, from the tiles that are made then, and those of the HDU that is made are
 those of a table of no values. An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again. The tables that are written
 of `standard = :cfitsio` are read by cfitsio (`fits_uncompress_table`), which gives the same table.
@@ -204,11 +214,16 @@ of `standard = :cfitsio` are read by cfitsio (`fits_uncompress_table`), which gi
 The keywords of a column that describe its values (`TNULLn`, `TSCALn`, `TZEROn`, `TDISPn`, and the minimum and maximum) are those of the table that was compressed, so they are checked against the type of
 `ZFORMn`, not against the bytes of the tiles that `TFORMn` says (Sect. 10.3.1). A `TNULLn` of -99 for an `Int16` column is written and read.
 
-The checksums of the table that is compressed, `CHECKSUM` and `DATASUM` of its cards, are kept as `ZHECKSUM` and `ZDATASUM` with their values and comments (Sect. 10.3.4), as they are for an image. The table that
+The checksums of the table that is compressed, `CHECKSUM` and `DATASUM` of its cards, are kept as `ZHECKSUM` and `ZDATASUM` with their values and comments (Sect. 10.3.4), as they are for an image, and are
+made again, as for an image, when the data are changed or `checksum = true` is given to `write`. The table that
 was compressed is made again from a compressed table with `HDU(hdu)` (or `HDU(Bintable, hdu)`), which has its data and the cards of its header: `ZNAXIS1`, `ZNAXIS2`, `ZPCOUNT`, `ZTHEAP`, and `ZFORMn` are
 `NAXIS1`, `NAXIS2`, `PCOUNT`, `THEAP`, and `TFORMn` again, `ZHECKSUM` and `ZDATASUM` are `CHECKSUM` and `DATASUM` again, in their places and with their comments, and the keywords of the compression
 (`ZTABLE`, `ZTILELEN`, `ZCTYPn`) are not there. The keywords of cfitsio that steer the compression (`FZTILELN`, `FZALGOR`, `FZALGn`) are kept, since they are keywords of the header that was compressed.
-The columns of strings have the widths of `ZFORMn`, though the strings are read without their fill.
+The columns of strings have the widths of `ZFORMn`, though the strings are read without their fill. A compressed table that has not changed is restored from its bytes, so it is the table that was compressed.
+
+The rows of a table are those of its tiles. A compressed table that has more rows than its tiles is read with a warning, and writing it is an error unless `check = false`. cfitsio keeps the `THEAP` of a
+table that it compresses in the header of the compressed table, without counting the gap before the heap in `PCOUNT`; such a file is read with a warning (with `standard = :cfitsio`), and its `THEAP`
+is `ZTHEAP` when it is written again from its data.
 
 ```julia
 julia> plain = HDU(hdu);   # the HDU of a Bintable, which is written as any other
@@ -259,6 +274,9 @@ For compressed tables:
 | Complex numbers with `GZIP_2` | not shuffled (but `ComplexF32` arrays of variable length, as 8 bytes) | shuffled, each part |
 | Default algorithm of complex numbers | `GZIP_1` | `GZIP_2` |
 | `RICE_1` of 64-bit integers | is not written | is written |
+| `FZALGOR = 'GZIP'` | is `GZIP_1` | is disregarded |
+| `FZTILELN` that is a number in a string | is that number | is disregarded |
+| Gap before the heap that `THEAP` gives and `PCOUNT` does not count | is read, with a warning | is not read |
 
 The header of a compressed HDU that is written records which was followed in the keyword `STANDARD`, so the file is read without the keyword. A file that has no `STANDARD`, as those of CFITSIO and of
 other packages, is read as `:cfitsio` unless `standard = :fitsv4` is given. The keyword overrides the header. A file that is read with the wrong standard is often an error, but not always: the pixels of
