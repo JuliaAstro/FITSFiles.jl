@@ -242,6 +242,10 @@ decodable(::Type{<:AbstractHDU}, fields, standard::Standard) = true
 #  Verify what of the header of an HDU of the type depends on the standard that is followed. A type of HDU that is compressed defines its own
 verify(::Type{<:AbstractHDU}, fields, standard::Standard) = nothing
 
+#  Whether the data of an HDU of the type are compressed again when they are written from memory, which may not give the bytes that they were read from, e.g., a quantized
+#  image, or one of another program. The bytes of those that are read at once are kept
+recompressed(::Type{<:AbstractHDU}) = false
+
 #  The lazy array of the data that begin at the position of `io`: that of its file, or of a temporary file of the bytes of the data and their fill, if `io` is not a file
 lazyarray(io::IOStream, format::DataFormat, fields, keywds::NamedTuple) =
 	LazyArray(abspath(io.name[7:end-1]), stat(io).mtime, position(io), format, fields, keywds)
@@ -254,6 +258,9 @@ function lazyarray(io::IO, format::DataFormat, fields, keywds::NamedTuple)
 	end
 	LazyArray(path, stat(path).mtime, 0, format, fields, keywds)
 end
+
+#  The lazy array of the data of which the bytes are in memory
+lazyarray(bytes::Vector{UInt8}, format::DataFormat, fields, keywds::NamedTuple) = LazyArray(bytes, 0, 0, format, fields, keywds)
 
 #  The standard of an HDU of the type: that of the keyword `standard` if it is given, or that which the header records (see `recorded`), or `STANDARD`
 Standard(type::Type, cards::Cards, standard::Union{Symbol, Nothing}) = Standard(something(standard, recorded(type, cards), STANDARD))
@@ -422,7 +429,7 @@ returned as they are, and an HDU that has no data returns `missing`.
 """
 function mapdata(hdu::HDU)
 	data = getfield(hdu, :data)
-	data isa LazyArray ? mapdata(typeofhdu(hdu), data) : data
+	data isa LazyArray{String} ? mapdata(typeofhdu(hdu), data) : hdu.data
 end
 
 mapdata(type::Type{<:AbstractHDU}, ::LazyArray) = throw(ArgumentError("The data of an HDU of the type $type are not an array, so they " *
@@ -448,7 +455,9 @@ end
 
 #  The lazy array that some of the data of an HDU are read from, which the file of must not be written, which is the source of the data, or of any of
 #  the arrays of named data, e.g., the mapped fields of a binary table that has fields that are read at once
-filesource(data) = lazysource(data)
+filesource(data) = onfile(lazysource(data))
+onfile(source::Union{LazyArray{String}, Nothing}) = source
+onfile(::LazyArray{Vector{UInt8}}) = nothing
 function filesource(data::NamedTuple)
 	for value in data
 		source = lazysource(value)
@@ -502,13 +511,13 @@ Read the next header-data unit (HDU) from `io` and return it. The data of an HDU
 from a file are by default a lazy array, which is read when the data are accessed (`access = :lazy`), and the data of an HDU that
 is read from another stream are read at once. The fill of the last data block is zeros, or ASCII spaces for an ASCII table,
 and a warning says if it is not (see [`verifyfill`](@ref)). A fill that is not that of the standard is kept, and written as it is,
-only if the data are not read (`access = :lazy` or `:mapped`).
+only if the data are not read (`access = :lazy` or `:mapped`), or are compressed.
 
 # Keywords
 
 - `access::Symbol=:lazy`: how the data of an HDU that is read from a file are accessed. `:lazy` is the default: the file is scanned without reading
   the data, which are read when `hdu.data` is first accessed, as an ordinary array that can be changed, and is kept, so the changes are written (see
-  [`Base.write(io::IO, hdu::HDU)`](@ref)). `:memory` reads the data at once. `:mapped` maps
+  [`Base.write(io::IO, hdu::HDU)`](@ref)). `:memory` reads the data at once, and keeps the bytes of a compressed image or table with them. `:mapped` maps
   the data of the primary HDU, an IMAGE extension, a conforming HDU, and random groups that are not records in memory (see [`mapdata`](@ref)), so that
   `hdu.data` is a read-only array (for random groups and binary tables, of arrays) that reads only the values that are indexed from the file, and the
   data of the other types of HDU are lazy. The fields of arrays of variable length of a binary table are read at once. The file must not be modified while
@@ -550,14 +559,18 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, strict::Bool = true, uni
 	if format.leng > 0 || !known
 		#  The data begin at the position, and the next HDU begins after the blocks of the data
 		pos = position(io)
+		N = sizeof(format.type)*format.leng
 		if !known || io isa IOStream && access != :memory
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
 			data = lazyarray(io, format, fields, reading)
 			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
+		elseif recompressed(type_)
+			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed)
+			data = lazyarray(read(io, BLOCKLEN*cld(N, BLOCKLEN)), format, fields, reading)
+			data.cache[] = readlazy(type_, data)
 		else
 			data = read(io, type_, format, fields; reading...)
 		end
-		N = sizeof(format.type)*format.leng
 		verifyfill(io, type_, pos, N; kept = !isnothing(lazysource(data)))
 		seek(io, pos + BLOCKLEN*div(N, BLOCKLEN, RoundUp))
 	else
@@ -689,7 +702,8 @@ and the data are not decoded. The header
 may be changed, e.g., a card is added, but not the size and the type of the data, which is an `ArgumentError`, and the file must not have been modified
 since the HDU was read, which is an `ArgumentError` too. The data that are accessed (`hdu.data`) are read once, and are kept, so a change to the
 array, e.g., `hdu.data[1] = 99`, is written, as is the data of a header that says another size or type of the data, from memory; the data that are
-accessed and are not changed are copied from the file as they are, as the data that are not read are. A copy of the file that is read when the HDU is written
+accessed and are not changed are copied from the file as they are, as the data that are not read are. So are those of a compressed image or table that are
+read at once, from a stream that is not a file or with `access = :memory`, whose bytes are kept in memory. A copy of the file that is read when the HDU is written
 is what the changed data are compared with.
 
 # Keywords

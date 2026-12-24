@@ -674,6 +674,8 @@ end
 
 #  The level of gzip is not a keyword of the header, so the HDU keeps the compression that it is made with
 retain(::Type{ZImage}; compression = nothing, kwds...) = compression
+
+recompressed(::Type{ZImage}) = true
 level(gzip::Gzip) = gzip.level
 level(::Union{CompressionType, Nothing}) = GZIPLEVEL
 

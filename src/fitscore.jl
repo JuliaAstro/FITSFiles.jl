@@ -135,6 +135,7 @@ not lost, and the file must not have been modified since it was read, which is a
 as they are in the file, unless they were accessed and were changed, which are written from memory (see [`Base.write(io::IO, hdu::HDU)`](@ref)). The keyword `access` chooses how the data of a file are accessed: `:lazy`
 is this default, `:memory` reads all of the data at once, and `:mapped` maps the data of the primary HDU, the IMAGE extensions, the conforming
 HDUs, random groups, and the fixed-width fields of binary tables, so that `hdu.data` is a read-only array that reads only the values that are indexed (see [`mapdata`](@ref) and [`Base.read(io::IO, ::Type{HDU})`](@ref)).
+A compressed image or table is written as it was read, however it is read, unless its data are changed.
 
 # Keywords
 
@@ -225,8 +226,8 @@ function Base.write(file::AbstractString, hdus::AbstractVector{<:HDU}; kwds...)
     for (j, hdu) in enumerate(hdus)
         source = filesource(getfield(hdu, :data))
         #  (the data that were read and changed are written from memory, and not from the file)
-        !isnothing(source) && !isnothing(filesource(getfield(changeddata(hdu), :data))) && isfile(file) && isfile(source.filnam) && samefile(file, source.filnam) && throw(ArgumentError(
-            "The data of HDU $j are not read, or are not changed since they were read, and are read from $(source.filnam), which opening it for writing empties. Write to another file."))
+        !isnothing(source) && !isnothing(filesource(getfield(changeddata(hdu), :data))) && isfile(file) && isfile(source.origin) && samefile(file, source.origin) && throw(ArgumentError(
+            "The data of HDU $j are not read, or are not changed since they were read, and are read from $(source.origin), which opening it for writing empties. Write to another file."))
     end
     #  The HDUs are written to a file next to the file, which replaces it when they are written, so that a problem of an HDU, which is an error unless the
     #  check is turned off (see `problem`), does not leave the file empty or with some of the HDUs
