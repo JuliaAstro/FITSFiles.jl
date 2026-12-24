@@ -4,6 +4,7 @@
 
 ### Added
 
+- The keyword `standard` (`:cfitsio`, the default, or `:fitsv4`) of `fits`, `read`, `HDU`, and `write` chooses how compressed images and tables are read and written where CFITSIO differs from the FITS Standard 4.0. For images: the integers of the `NaN` and 0.0 pixels of quantized images, the offsets and restarts of the dither, `dither = 2` with lossless H-compress, `RICE_1` of 64-bit integers, and no `ZQUANTIZ = 'NONE'`. For tables: the order of the descriptors of variable-length arrays, arrays that are not smaller compressed, the shuffling of complex numbers, and `RICE_1` of 64-bit integers. The header of a compressed HDU records it in the keyword `STANDARD`, and a file without it is read as `:cfitsio`.
 - Compressed images are written with `compression = NoCompression{T}()` (`NOCOMPRESS`), whose tiles are the bytes of their values. It was an error. cfitsio cannot read such images.
 - `FITSFiles.register!` registers other names of units, e.g., `FITSFiles.register!("DEGREES" => "deg")`, which are then read by `parseunit`, in the comments of cards, and in CUNITn, with Unitful and DynamicQuantities. BUNIT and TUNITn are still checked against the units of the FITS Standard (#178).
 
@@ -29,6 +30,12 @@
 
 ### Fixed
 
+- A compressed table that is edited and written, or restored with `HDU(hdu)`, keeps the widths of its columns of strings (Sect. 10.3.1 of the FITS Standard). They became as narrow as their longest string, with a warning.
+- The comments of `NAXIS1`, `NAXIS2`, `PCOUNT`, and `TFORMn` of a compressed table are kept, and given back to the table that is restored (Sect. 10.3.1). They were lost. `THEAP`, `CHECKSUM`, and `DATASUM` are restored in their places, and not at the end of the header.
+- `ZTILELEN` of a compressed table is not more than its number of rows.
+- Compressed tables whose 64-bit integers are compressed by `RICE_1` are read. It was an `ArgumentError`.
+- A compressed table without `ZPCOUNT` is a warning, or an error if it has variable-length arrays (Sect. 10.3.1). It was read as 0 without one.
+- A table that CFITSIO compressed, which has fixed-size columns of complex numbers labelled `GZIP_2`, is written with `GZIP_1` after an edit, since CFITSIO cannot decompress `GZIP_2` of them.
 - A compressed image of a lossy H-compress that was read, and whose pixels are set to `missing` or `NaN`, is written with the masks of those pixels (Sect. 10.2.2 of the FITS Standard), whether or not its file had them. The pixels were lost without an error: they were read back as ordinary numbers.
 - A `ZBLANK` of a floating-point compressed image is not kept when the image is compressed again. A value that the new integers of the tiles had was read as `NaN`.
 - The comments of `BITPIX`, `NAXIS`, and `NAXISn` of a compressed image are kept as those of `ZBITPIX`, `ZNAXIS`, and `ZNAXISn`, and given back to the image that is restored (Sect. 10.1.1). They were lost.

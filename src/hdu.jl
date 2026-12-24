@@ -48,6 +48,8 @@ another type, so `HDU(Conform)` is an error.
 
 # Keywords
 
+- `standard::Symbol`: the standard that a compressed image or table follows where the files of cfitsio differ from the text of the FITS Standard 4.0: `:cfitsio` or `:fitsv4` (see
+  [`Base.write(io::IO, hdu::HDU)`](@ref)). If it is not given it is that of the keyword `STANDARD` of the cards, or `:cfitsio`. The header of the compressed HDU records it in `STANDARD`
 - `record::Bool=false`: structure the data as a list of records
 - `scale::Bool=true`: apply the scale and zero keywords to the data; floating-point data that have a scale and a zero that are not 1
   and 0 are a `FITSFiles.ScaledArray`, which has them, and is written as the stored values
@@ -86,7 +88,9 @@ struct HDU{S <: AbstractHDU}
 	wcs::NamedTuple
 	"The compression that the HDU was made with, which has what the header does not say, e.g., the level of `Gzip`, or nothing"
 	compression::Union{CompressionType, Nothing}
-	HDU{S}(cards, data, wcs = (), compression = nothing) where S <: AbstractHDU = new{S}(cards, data, makewcs(S, cards, wcs), compression)
+	"The standard that a compressed HDU follows where cfitsio differs from the text of the FITS Standard (the keyword `standard`)"
+	standard::Standard
+	HDU{S}(cards, data, wcs = (), compression = nothing, standard = Standard(STANDARD)) where S <: AbstractHDU = new{S}(cards, data, makewcs(S, cards, wcs), compression, standard)
 end
 
 const BLOCKLEN    = 2880
@@ -166,13 +170,13 @@ scalecards!(::Type, cards::Cards, data) = cards
 
 function HDU(data::D = missing, cards::C = missing; record::B = false,
 	scale::B = true, append::B = false, fixed::B = true, slash::I = 32, lpad::I = 1,
-	rpad::I = 1, upad::I = 1, truncate::B = true, variable = nothing, heapoffset = nothing, wcs = nothing) where
+	rpad::I = 1, upad::I = 1, truncate::B = true, variable = nothing, heapoffset = nothing, wcs = nothing, standard::Union{Symbol, Nothing} = nothing) where
 	{C <: Union{Missing, Card, Cards},
 	D <: Union{Missing, AbstractArray, Tuple, NamedTuple}, B <: Bool, I <: Integer}
 
 	kwds = (;
 		#  data formatting options
-		record, scale, variable, heapoffset,
+		record, scale, variable, heapoffset, standard,
 		#  card formatting options
 		append, fixed, slash, lpad, rpad, upad, truncate)
 
@@ -217,13 +221,32 @@ function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing,
 	kards  = createcards!(type, format, fields, kards; kwds...)
 	data   = createdata(type, format, fields; kwds...)
 
-	HDU{type}(kards, data, wcs, retain(type; kwds...))
+	HDU{type}(kards, data, wcs, retain(type; kwds...), Standard(type, kards, get(kwds, :standard, nothing)))
 end
 
 
 #  The cards of the keywords of an HDU that is made from data, which override the cards that are given: a type of HDU whose keywords give cards
 #  defines its own (see `HDU(Table, data; columns, formats)`)
 keywordcards!(::Type{<:AbstractHDU}, cards::Cards, data; kwds...) = cards
+
+#  The standard that the header of a compressed HDU records in the keyword STANDARD, or nothing. A type of HDU that is compressed defines its own
+recorded(::Type{<:AbstractHDU}, cards::Cards) = nothing
+
+#  The keywords that the data of an HDU of the type are read with, which have the standard for the types that are compressed, which define their own
+options(::Type{<:AbstractHDU}, standard::Standard, kwds) = (; kwds...)
+
+#  The standard of an HDU of the type: that of the keyword `standard` if it is given, or that which the header records (see `recorded`), or `STANDARD`
+Standard(type::Type, cards::Cards, standard::Union{Symbol, Nothing}) = Standard(something(standard, recorded(type, cards), STANDARD))
+
+#  The data of a compressed HDU that is written and the standard that it is written with, which is that of the keyword `standard` of `write`, or that of the HDU. The data that are not read are
+#  copied as they are, unless they are written with another standard, where they are read, to be compressed again
+function written(hdu::HDU, standard::Union{Symbol, Nothing})
+	own = getfield(hdu, :standard)
+	target = isnothing(standard) ? own : Standard(standard)
+	data = getfield(hdu, :data)
+	isnothing(lazysource(data)) || target == own || (data = hdu.data)
+	(data, target)
+end
 
 #  The compression that an HDU keeps from the keywords that it is made with, which a type of HDU whose tiles are compressed defines
 retain(::Type{<:AbstractHDU}; kwds...) = nothing
@@ -257,7 +280,7 @@ function HDU(type::Type, data::AbstractArray, cards::C = missing; wcs = nothing,
 	kards  = scalecards!(type, kards, data)
 	data   = namedata(type, data, fields, format)
 
-	HDU{type}(kards, data, wcs, retain(type; kwds...))
+	HDU{type}(kards, data, wcs, retain(type; kwds...), Standard(type, kards, get(kwds, :standard, nothing)))
 end
 
 function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) where
@@ -287,7 +310,7 @@ function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) wh
 	kards  = scalecards!(type, kards, data)
 	data   = namedata(type, data, fields, format)
 
-	HDU{type}(kards, data, wcs, retain(type; kwds...))
+	HDU{type}(kards, data, wcs, retain(type; kwds...), Standard(type, kards, get(kwds, :standard, nothing)))
 end
 
 """
@@ -449,7 +472,7 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	isnothing(data) && return hdu
 	mankeys, _ = getreservedkeys(getfield(hdu, :cards))
 	DataFormat(T, missing, mankeys) == desc.format && isequal(data, readlazy(T, desc)) && return hdu
-	HDU{T}(getfield(hdu, :cards), data, getfield(hdu, :wcs), getfield(hdu, :compression))
+	HDU{T}(getfield(hdu, :cards), data, getfield(hdu, :wcs), getfield(hdu, :compression), getfield(hdu, :standard))
 end
 
 """
@@ -478,9 +501,13 @@ only if the data are not read (`access = :lazy` or `:mapped`).
   false
 - `record::Bool=false`: structure the data as a list of records
 - `scale::Bool=true`: apply the scale and zero keywords to the data
+- `standard::Symbol`: the standard that the data of a compressed image or table are read with, `:cfitsio` or `:fitsv4` (see [`Base.write(io::IO, hdu::HDU)`](@ref)). If it is not given it is
+  that which the keyword `STANDARD` of the header records, or `:cfitsio`, as a file that has no `STANDARD`, e.g., one of cfitsio, is read
 """
 function Base.read(io::IO, ::Type{HDU}; type = nothing, strict::Bool = true, units::Union{Bool, Module} = true,
-    checksum::Bool = false, access = :lazy, kwds...)::HDU
+    checksum::Bool = false, access = :lazy, standard::Union{Symbol, Nothing} = nothing, kwds...)::HDU
+    #  (a keyword that names no standard is an error before the file is read)
+    isnothing(standard) || Standard(standard)
     access in (:memory, :lazy, :mapped) || throw(ArgumentError("The access of the data is :memory, :lazy, or :mapped, but it is $(repr(access))."))
     access == :mapped && !(io isa IOStream) && throw(ArgumentError("The data of an HDU can only be mapped from a file, and not from $(typeof(io))."))
     #  Read cards
@@ -495,26 +522,29 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, strict::Bool = true, uni
 	format = DataFormat(type_, missing, mankeys)
 	cards  = verify!(type_, cards, format, mankeys)
 	fields = FieldFormat(type_, format, reskeys, missing)
+	#  The standard is that of the keyword, or that which the header of a compressed HDU records
+	followed = Standard(type_, cards, standard)
+	reading = options(type_, followed, kwds)
 	if format.leng > 0
 		#  The data begin at the position, and the next HDU begins after the blocks of the data
 		pos = position(io)
 		if io isa IOStream && access != :memory
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
 			name, mtime = abspath(io.name[7:end-1]), stat(io).mtime
-			data = LazyArray(name, mtime, pos, format, fields, (;kwds...))
-			access == :mapped && mappable(type_, (; kwds...)) && (data = mapdata(type_, data))
+			data = LazyArray(name, mtime, pos, format, fields, reading)
+			access == :mapped && mappable(type_, reading) && (data = mapdata(type_, data))
 		else
-			data = read(io, type_, format, fields; kwds...)
+			data = read(io, type_, format, fields; reading...)
 		end
 		N = sizeof(format.type)*format.leng
 		verifyfill(io, type_, pos, N; kept = !isnothing(lazysource(data)))
 		seek(io, pos + BLOCKLEN*div(N, BLOCKLEN, RoundUp))
 	else
 		#  There are no data blocks, so the data are missing, or the empty array that the axes describe
-		data = emptydata(type_, format, fields; kwds...)
+		data = emptydata(type_, format, fields; reading...)
 	end
 	checksum && verifychecksum(io, cards, firstpos, datapos, position(io))
-	HDU{type_}(cards, data)
+	HDU{type_}(cards, data, (), nothing, followed)
 end
 
 #  Verify the data against the header before the header is written. A type of HDU whose header does not have what the data need defines its own
@@ -594,6 +624,22 @@ macro problem(message)
 	:(problem($(esc(message))))
 end
 
+#  Record the standard that a compressed HDU follows in its header, unless the header has the keyword STANDARD with another meaning, which is kept
+function record!(cards::Cards, standard::Standard)
+	k = Base.findfirst(STANDARDKEY, cards)
+	if ismissing(k)
+		push!(cards, Card(STANDARDKEY, String(Symbol(standard)), STANDARDCOMMENT))
+	elseif isstandard(cards[k])
+		cards[k] = Card(STANDARDKEY, String(Symbol(standard)), cards[k].comment)
+	else
+		unrecorded(standard, cards[k].value)
+	end
+	cards
+end
+#  (a file that has none is read as cfitsio writes it)
+unrecorded(::Cfitsio, value) = nothing
+unrecorded(::FITSv4, value) = @problem "STANDARD is $(repr(value)), so the header does not record that the HDU follows standard = :fitsv4, which is to be given when it is read."
+
 #  The cards that are written, which a type of HDU whose header has a keyword that the data in memory make wrong corrects, with a warning (see
 #  `verifydata`)
 correctcards!(::Type{<:AbstractHDU}, cards::Cards, data, format::DataFormat, fields) = cards
@@ -644,8 +690,17 @@ is what the changed data are compared with.
   (Sect. 4.4.2.7 of the standard), which replace the keywords of the header, if it has them
 - `strict::Bool=true`: a HIERARCH keyword has the characters of a keyword (`A-Z`, `0-9`, `-`, `_`), as the ESO convention says. A header whose HIERARCH keywords have
   others, e.g., `key.subkey` or `eso det gain`, which is read with a warning, is an error. If false, they are written as they are
+- `standard::Symbol`: the standard that a compressed image or table is written with, which is that of the HDU (the keyword that it was made or read with) if it is not given, and which the header
+  records in `STANDARD`. `:cfitsio` writes them as cfitsio does, and `:fitsv4` as the text of the FITS Standard 4.0 says, where they differ. Of an image: the integers of the undefined pixels and of
+  the pixels of 0.0 of a quantized image, and the random numbers of its dither (Sects. 10.1.3 and 10.2.1), `dither = 2` of a lossless `HCompress`, `RICE_1` of 64-bit integers (Table 37), and no
+  `ZQUANTIZ = 'NONE'`. Of a table: the descriptors of the variable-length arrays of a tile are the compressed ones then the original ones (Sect. 10.3.6), every array is compressed, though it is not
+  smaller, `GZIP_2` shuffles the bytes of complex numbers, which are floating-point numbers (Sect. 10.4.2), and `RICE_1`, if it is asked for, compresses 64-bit integers (Sect. 10.4.1). cfitsio does
+  not read what differs. An HDU whose data are not read is copied as it is, unless a `standard` other than its own is given, where its data are read and compressed again, which is lossy for a
+  quantized image
 """
 function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwds...)
+	#  (a keyword that names no standard is an error before anything is written)
+	isnothing(get(kwds, :standard, nothing)) || Standard(kwds[:standard])
 	hdu = changeddata(hdu)
 	check = get(kwds, :check, true)
 	mode = check ? (isnothing(lazysource(getfield(hdu, :data))) ? :eager : :raw) : nothing
@@ -657,7 +712,8 @@ function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwd
 	end
 end
 
-function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, strict::Bool = true, kwds...)
+#  (the keyword `standard` is of the compressed HDUs, whose methods take it)
+function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, strict::Bool = true, standard::Union{Symbol, Nothing} = nothing, kwds...)
 
 	#  The cards of the WCSs that the HDU was given, or that are not the cards of the header, are made when the HDU is written
 	cards = writewcs(typeofhdu(hdu), getfield(hdu, :cards), getfield(hdu, :wcs))
