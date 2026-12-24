@@ -101,7 +101,7 @@ julia> using FITSFiles: HDU, ZImage, Rice
 
 julia> image = Int16[100i + j for i in 1:20, j in 1:6];
 
-julia> hdu = HDU(ZImage, image; compression = Rice{Int32}(; blocksize = 32, npix = 1), tile = (10, 2));
+julia> hdu = HDU(ZImage, image; compression = Rice{Int16}(; blocksize = 32, npix = 1), tile = (10, 2));
 
 julia> open("image.fits", "w") do io
            write(io, HDU(Int16[], missing))
@@ -111,7 +111,8 @@ julia> open("image.fits", "w") do io
 
 The keywords of the HDU that is made are:
 
-- `compression = Rice{Int32}(; blocksize = 32, npix = 1)`: the compression type, whose parameters are those of the header (`BLOCKSIZE` and `BYTEPIX` of `Rice{T}`, `GZIP_2` for `Gzip{T}(; shuffle = true)`).
+- `compression`: the compression type, whose parameters are those of the header (`BLOCKSIZE` and `BYTEPIX` of `Rice{T}`, `GZIP_2` for `Gzip{T}(; shuffle = true)`). The default is `RICE_1` with blocks of
+  32 pixels and integers of the size of the pixels (`BYTEPIX` is 1, 2, 4, or 8, Table 37), as CFITSIO has it, or of 32 bits for a floating-point image.
   The `level` of `Gzip{T}`, from 1 (the default, as in cfitsio) to 9 (the smallest), is not a keyword of the header, so the HDU keeps the compression that it is made with (`hdu.compression`); an HDU that is
   read has none, and its data are compressed again with the level 1.
   The `npix` is set to that of each tile when it is written. A Rice integer has at least the bits of the type of the values of the image, and of the quantized integers (32 bits) of a floating-point
@@ -119,7 +120,8 @@ The keywords of the HDU that is made are:
   the second have one pixel) of integers of 32 bits or less, or of the quantized values of a floating-point image: its `scale` and `divisor` are exclusive, and are `ZVAL` of `SCALE` as cfitsio has it: both are 0 for a lossless compression; a `scale` is a floating-point multiple of the RMS noise of each tile (the least of the 2nd, 3rd, and 5th order estimates of
   its background noise that cfitsio makes, `FITSFiles.hnoise`; the pixels that are `BLANK` are not counted), so the coefficients are divided by the integer that is the scale times the noise of the tile, rounded
   (`scale = 1.5`); and a `divisor` is the integer factor itself (`divisor = 4` divides by 4 in every tile). The factor of each tile is in its bytes, and `ZVAL1` is the `scale`, or minus the `divisor`,
-  which is kept when the data of an HDU that is read are compressed again. `smooth` is `ZVAL` of `SMOOTH`.
+  which is kept when the data of an HDU that is read are compressed again. `smooth` is `ZVAL` of `SMOOTH`. A lossy compression can give pixels beyond the range of their type, e.g., below 0 for a faint
+  unsigned image, which are read as the limit of the range, as CFITSIO reads those of 8 and 16 bits.
   `PLIO` has no negative integers, so the unsigned 16-bit integers (`UInt16`, stored as `Int16` with `BZERO = 32768`) are stored 32768 higher in its tiles, which cfitsio does too (the standard does not say it),
   and are lowered when the tiles are read: the tiles are those of cfitsio, and the files of each are read by the other. An undefined pixel (`BLANK`) of such an image is kept by this package, but
   cfitsio compares `BLANK` with the raised integers, so it does not see it.
@@ -152,6 +154,9 @@ A `NaN` of a quantized image is `ZBLANK = -2147483647`, as cfitsio has it, or -2
 (`NAXIS1`, `NAXIS2`, `PCOUNT`, `TFORMn`) are made when the HDU is written, from the tiles that are made then, and those of the HDU that is made are those of a table of no values.
 An HDU that was read from a file and whose data were not read is written by copying the bytes, and one whose data were read is compressed again, which is lossy for a quantized image. It is quantized by the `FZQVALUE` of the header, or by the default level of 4 if the header has none, as those of cfitsio. The files that
 are written are read by cfitsio, which gives the same pixels as this package does.
+
+A file that has a compressed image of an algorithm that is not one of Table 36 (`ZCMPTYPE`) is read, with a warning, and so are its other HDUs. The pixels of that image cannot be read, and writing it, as it is in
+the file, is an error unless `check = false`.
 
 ## Tile-compressed tables
 
@@ -224,6 +229,14 @@ For compressed images:
 | `dither = 2` with `HCompress` | is not written | is written without loss (a scale of 0) |
 | `RICE_1` of 64-bit integers (`Rice{Int64}`) | is not written | is written |
 | `ZQUANTIZ = 'NONE'` of a file of CFITSIO | is kept when it is written again | is removed |
+| Blocks of `RICE_1` other than 16 or 32 pixels (`BLOCKSIZE`) | are written | are not written (Table 37) |
+| `divisor` of `HCompress`, a negative `SCALE` | is written | is not written (Table 39) |
+| `SMOOTH = 0` of `HCompress` | is written | is not written |
+| 32-bit pixels of a lossy `HCompress` beyond their range | wrap | are the limit of the range |
+| `ZCMPTYPE = 'RICE_ONE'` | is read as `RICE_1` | is not read |
+
+An image that was read from a file and is compressed again for `:fitsv4` has blocks of 32 pixels if its own are not of Table 37, and one that has a `divisor` is compressed without loss, which keeps its pixels. An HDU that
+is made from an image with such parameters is an error when it is written for `:fitsv4`.
 
 For compressed tables:
 
