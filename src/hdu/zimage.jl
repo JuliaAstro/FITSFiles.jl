@@ -673,7 +673,6 @@ end
 #  Whether the last tile of an axis of `n` pixels in tiles of `size` has too few pixels for cfitsio
 isshort(n::Integer, size::Integer) = 0 < n % size < HCOMPRESSLEAST
 
-istilesize(::FITSv4, shape::Tuple, tile::Tuple) = true
 istilesize(::Cfitsio, shape::Tuple, tile::Tuple) = length(shape) >= 2 && all(d -> tile[d] >= HCOMPRESSLEAST && !isshort(shape[d], tile[d]), 1:2)
 
 checktilesize(::FITSv4, shape::Tuple, tile::Tuple) = nothing
