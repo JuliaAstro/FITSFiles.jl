@@ -600,7 +600,7 @@ function originaltable(data, cards::Cards; wcs = nothing, kwds...)
         #  (the gap that THEAP leaves before the heap is less by the bytes that the rows have more)
         haskey(kards, "THEAP") && (kards["PCOUNT"] = max(kards["PCOUNT"] - extra * kards["NAXIS2"], 0))
     end
-    HDU{Bintable}(Card{<:Any}[card for card in givenorder(kards, cards)], getfield(table, :data), wcs)
+    HDU{Bintable}(Card{<:Any}[card for card in givenorder(kards, cards)], getfield(table, :data), wcs, nothing, getfield(table, :standard))
 end
 
 #  The bytes of the integers of the type `T`, whose big-endian bytes are `bytes`, compressed by Rice with the arrays of `space`. The integers are put in
@@ -746,7 +746,7 @@ function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, standard::Un
     if isnothing(lazysource(data)) && !ismissing(data)
         cards = writewcs(ZTable, restate(hdu), getfield(hdu, :wcs))
         mankeys, reskeys = getreservedkeys(cards)
-        cards = verify!(ZTable, cards, mankeys, reskeys)
+        cards = follow(verify!, target, ZTable, cards, mankeys, reskeys)
         format = DataFormat(ZTable, missing, mankeys)
         cards = verify!(ZTable, cards, format, mankeys)
         fields = FieldFormat(ZTable, format, reskeys, data)
@@ -784,7 +784,7 @@ function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, standard::Un
         write(io, bytes)
         return
     end
-    invoke(writehdu, Tuple{IO, HDU{<:AbstractHDU}}, io, hdu; checksum, kwds...)
+    invoke(writehdu, Tuple{IO, HDU{<:AbstractHDU}}, io, hdu; checksum, standard, kwds...)
 end
 
 ####    The HDU of the table that was compressed
@@ -802,8 +802,8 @@ function HDU(::Type{Bintable}, hdu::HDU{ZTable}; kwds...)
     cards = originalcards(writewcs(ZTable, restate(hdu), getfield(hdu, :wcs)))
     source = lazysource(getfield(hdu, :data))
     #  (the bytes of a table that has not changed are restored as they are, and not from the values)
-    !isnothing(source) && isempty(kwds) && haskey(cards, "PCOUNT") && changeddata(hdu) === hdu && return restore(source, cards)
-    originaltable(hdu.data, cards; kwds...)
+    !isnothing(source) && isempty(kwds) && haskey(cards, "PCOUNT") && changeddata(hdu) === hdu && return restore(source, cards, getfield(hdu, :standard))
+    originaltable(hdu.data, cards; standard = inherited(getfield(hdu, :standard)), kwds...)
 end
 HDU(hdu::HDU{ZTable}; kwds...) = HDU(Bintable, hdu; kwds...)
 
@@ -818,14 +818,14 @@ function databytes(source::LazyArray)
 end
 
 #  The Bintable HDU of the cards of the table that was compressed, whose data are the bytes of the table, which are decompressed from those of the compressed table
-function restore(source::LazyArray, cards::Cards)
+function restore(source::LazyArray, cards::Cards, standard::Standard)
     table = decompress(source.fields, databytes(source), source.format, Standard(source.keywds.standard))
     mankeys, reskeys = getreservedkeys(cards)
     format = DataFormat(Bintable, missing, mankeys)
     fields = FieldFormat(Bintable, format, reskeys, missing)
     keywds = Base.structdiff(source.keywds, NamedTuple{(:standard,)})
     data = format.leng > 0 ? lazyarray(table, format, fields, keywds) : emptydata(Bintable, format, fields; keywds...)
-    HDU{Bintable}(cards, data)
+    HDU{Bintable}(cards, data, (), nothing, standard)
 end
 
 """
@@ -840,6 +840,7 @@ function HDU(::Type{ZTable}, hdu::HDU{Bintable}; kwds...)
     ismissing(data) && throw(ArgumentError("The HDU has no data, but a compressed table has a table."))
     cards = writewcs(Bintable, getfield(hdu, :cards), getfield(hdu, :wcs))
     source = lazysource(getfield(hdu, :data))
+    kwds = (; standard = inherited(getfield(hdu, :standard)), kwds...)
     asis = !isnothing(source) && source.format.leng > 0 && all(in((:compression, :tilelen, :standard)), keys(kwds)) && changeddata(hdu) === hdu
     asis ? repack(source, cards; kwds...) : HDU(ZTable, data, cards; kwds...)
 end

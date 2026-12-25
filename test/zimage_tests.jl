@@ -1458,4 +1458,93 @@
         made = HDU(ZImage, Float32[sin(i / 3) + j for i in 1:20, j in 1:10], Card{<:Any}[Card("CHECKSUM", "x"), Card("DATASUM", "1")])
         verified(HDU(fits(tofile([HDU(Int16[], missing), made]; checksum = true))[2]))
     end
+
+    @testset "a keyword standard that is not that which STANDARD records is a warning" begin
+        HDU, ZImage, ZTable = FITSFiles.HDU, FITSFiles.ZImage, FITSFiles.ZTable
+        Warn = FITSFiles.Logging.Warn
+        bytes(hdus) = (io = IOBuffer(); write(io, hdus); take!(io))
+        pixels = Float32[sinpi(i / 17) + j / 7 for i in 1:64, j in 1:16]
+        table = (; x = Float32[sinpi(i / 17) for i in 1:100])
+        for (type, data) in ((ZImage, pixels), (ZTable, table)), (made, other) in ((:cfitsio, :fitsv4), (:fitsv4, :cfitsio)), access in (:lazy, :memory)
+            input = bytes([HDU(Int16[], missing), HDU(type, data; standard = made)])
+            reread(; kwds...) = fits(IOBuffer(input); access, kwds...)
+            message = Regex("STANDARD records that the HDU follows standard = :$made, but standard = :$other is given")
+            hdus = @test_logs (:warn, message) match_mode = :any reread(standard = other)
+            #  the keyword is followed, and an HDU that is not changed is written as it was read
+            @test hdus[2].standard == FITSFiles.Standard(other)
+            @test @test_logs(min_level = Warn, bytes(hdus)) == input
+            #  the standard of the header, given or not, is no warning
+            @test_logs min_level = Warn reread()
+            @test_logs min_level = Warn reread(standard = made)
+        end
+        #  neither is a keyword for a header that records none, e.g., that of an image that is not compressed
+        plain = bytes([HDU(Int16[1, 2])])
+        for standard in (:cfitsio, :fitsv4)
+            @test_logs min_level = Warn fits(IOBuffer(plain); standard)
+        end
+    end
+
+    @testset "Rice block sizes of Table 37 with standard = :fitsv4" begin
+        HDU, ZImage, Rice = FITSFiles.HDU, FITSFiles.ZImage, FITSFiles.Rice
+        pixels = Int16[i + j for i in 1:64, j in 1:4]
+        for blocksize in (8, 16, 32, 64)
+            io = IOBuffer()
+            write(io, [HDU(Int16[], missing), HDU(ZImage, pixels; compression = Rice{Int16}(; blocksize, npix = 1))])
+            #  (a file that has no STANDARD, as those of others)
+            input = take!(io)
+            k = first(findfirst(Vector{UInt8}("STANDARD="), input))
+            input[k:k + 7] = codeunits("HIDDEN  ")
+            @test @test_logs(min_level = FITSFiles.Logging.Warn, fits(IOBuffer(input))[2].data) == pixels
+            if blocksize in (16, 32)
+                @test @test_logs(min_level = FITSFiles.Logging.Warn, fits(IOBuffer(input); standard = :fitsv4)[2].data) == pixels
+            else
+                hdus = @test_logs (:warn, Regex("block size of the Rice compression is $blocksize ")) match_mode = :any fits(IOBuffer(input); standard = :fitsv4)
+                @test hdus[2].data == pixels
+            end
+        end
+    end
+
+    @testset "standard = :lenient reads whatever can be read, with no warnings" begin
+        HDU, Image, ZImage, ZTable, Card = FITSFiles.HDU, FITSFiles.Image, FITSFiles.ZImage, FITSFiles.ZTable, FITSFiles.Card
+        Warn = FITSFiles.Logging.Warn
+        silently(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+        bytes(hdus) = (io = IOBuffer(); silently(() -> write(io, hdus; check = false)); take!(io))
+        pixels = Float32[sinpi(i / 17) + j / 7 for i in 1:64, j in 1:16]
+        table = (; x = Float32[sinpi(i / 17) for i in 1:100])
+        bad = Card{<:Any}[Card("BUNIT", "BOGUS")]
+        hdus = silently(() -> [HDU(Float32[1, 2], bad), HDU(Image, Float32[1, 2], bad), HDU(ZImage, pixels, bad; standard = :fitsv4), HDU(ZTable, table)])
+        input = bytes(hdus)
+        #  a number with a lower-case exponent, which is an invalid card unless strict is false, and a unit of AIPS
+        cards = Card{<:Any}[Card("EXPTIME", 1.5), Card("BUNIT", "JY")]
+        lower = bytes([HDU(Float32[1], cards)])
+        k = findfirst(codeunits("  1.5 "), lower)
+        lower[k] = codeunits("1.5e3 ")
+        path = joinpath(mktempdir(), "lenient.fits")
+        write(path, input)
+        for source in (() -> IOBuffer(input), () -> path), access in (:lazy, :memory)
+            @test_logs (:warn, r"BUNIT") match_mode = :any fits(source(); access)
+            read_ = @test_logs min_level = Warn fits(source(); access, standard = :lenient)
+            #  each HDU has the standard of its header, and its data, which are read quietly when they are accessed
+            @test [hdu.standard for hdu in read_[3:4]] == [FITSFiles.FITSv4(), FITSFiles.Cfitsio()]
+            @test @test_logs(min_level = Warn, isapprox(read_[3].data, pixels; atol = 0.1)) && @test_logs(min_level = Warn, size(read_[4].data.x) == (100,))
+            #  what is not changed is written as it was read
+            @test bytes(read_) == input
+        end
+        @test_logs min_level = Warn read(IOBuffer(input), HDU; standard = :lenient)
+        @test_logs min_level = Warn fits(IOBuffer(lower); standard = :lenient)
+        @test silently(() -> fits(IOBuffer(lower); standard = :lenient))[1].cards["EXPTIME"] == 1500
+        #  (unless strict is given, with which the card is not a number)
+        @test silently(() -> fits(IOBuffer(lower); standard = :lenient, strict = true))[1].cards["EXPTIME"] isa AbstractString
+        #  data that are cut short cannot be read
+        @test_throws ArgumentError fits(IOBuffer(input[1:2881]); standard = :lenient, access = :memory)
+        #  the warnings of the checksums, which are asked for, are logged
+        summed = IOBuffer()
+        silently(() -> write(summed, [HDU(Int16[1, 2])]; checksum = true))
+        wrong = take!(summed)
+        wrong[2881] = 0x01
+        @test_logs (:warn, r"DATASUM|CHECKSUM") match_mode = :any fits(IOBuffer(wrong); standard = :lenient, checksum = true)
+        #  it is a keyword of reading
+        @test_throws "keyword of `fits` and `read`" HDU(ZImage, pixels; standard = :lenient)
+        @test_throws "keyword of `fits` and `read`" write(IOBuffer(), hdus[1]; standard = :lenient)
+    end
 end

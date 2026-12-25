@@ -49,7 +49,7 @@ another type, so `HDU(Conform)` is an error.
 # Keywords
 
 - `standard::Symbol`: the standard that a compressed image or table follows where the files of cfitsio differ from the text of the FITS Standard 4.0: `:cfitsio` or `:fitsv4` (see
-  [`Base.write(io::IO, hdu::HDU)`](@ref)). If it is not given it is that of the keyword `STANDARD` of the cards, or `:cfitsio`. The header of the compressed HDU records it in `STANDARD`
+  [`Base.write(io::IO, hdu::HDU)`](@ref)). If it is not given it is that of the keyword `STANDARD` of the cards, or `:cfitsio`. The header of the compressed HDU records it in `STANDARD`. With `:cfitsio`, BUNIT and TUNITn may also be units as AIPS writes them, e.g., `JY` and `DEGREES`
 - `record::Bool=false`: structure the data as a list of records
 - `scale::Bool=true`: apply the scale and zero keywords to the data; floating-point data that have a scale and a zero that are not 1
   and 0 are a `FITSFiles.ScaledArray`, which has them, and is written as the stored values
@@ -90,7 +90,7 @@ struct HDU{S <: AbstractHDU}
 	compression::Union{CompressionType, Nothing}
 	"The standard that a compressed HDU follows where cfitsio differs from the text of the FITS Standard (the keyword `standard`)"
 	standard::Standard
-	HDU{S}(cards, data, wcs = (), compression = nothing, standard = Standard(STANDARD)) where S <: AbstractHDU = new{S}(cards, data, makewcs(S, cards, wcs), compression, standard)
+	HDU{S}(cards, data, wcs = (), compression = nothing, standard = Standard(STANDARD)) where S <: AbstractHDU = new{S}(cards, data, follow(makewcs, standard, S, cards, wcs), compression, standard)
 end
 
 const BLOCKLEN    = 2880
@@ -214,7 +214,7 @@ function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing,
 	mankeys, reskeys = getreservedkeys(kards)
 	verifyhierarch(kards)
 
-	kards  = verify!(type, kards, mankeys, reskeys)
+	kards  = follow(verify!, Standard(type, kards, get(kwds, :standard, nothing)), type, kards, mankeys, reskeys)
 	format = DataFormat(type, missing, mankeys)
 	kards  = verify!(type, kards, format, mankeys)
 	fields = FieldFormat(type, format, reskeys, missing)
@@ -315,7 +315,7 @@ function HDU(type::Type, data::AbstractArray, cards::C = missing; wcs = nothing,
 
 	verifymade(type, kards)
 	format = DataFormat(type, data, mankeys, reskeys)
-	verifycards!(type, kards, mankeys, reskeys, format)
+	follow(verifycards!, Standard(type, kards, get(kwds, :standard, nothing)), type, kards, mankeys, reskeys, format)
 	kards  = verify!(type, kards, format, mankeys)
 	fields = FieldFormat(type, format, reskeys, data)
 	kards  = createcards!(type, format, fields, kards; kwds...)
@@ -345,7 +345,7 @@ function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) wh
 
 	verifymade(type, kards)
 	format = DataFormat(type, data, mankeys, reskeys)
-	verifycards!(type, kards, mankeys, reskeys, format)
+	follow(verifycards!, Standard(type, kards, get(kwds, :standard, nothing)), type, kards, mankeys, reskeys, format)
 	kards  = verify!(type, kards, format, mankeys)
 	fields = FieldFormat(type, format, reskeys, data; kwds...)
 	kards  = createcards!(type, format, fields, kards; kwds...)
@@ -481,15 +481,23 @@ function filesource(data::NamedTuple)
 	nothing
 end
 
-#  The data of an HDU that are not read, read from the file
+#  The data of an HDU that are not read, read from the file. Those of an HDU that was read with `standard = :lenient` are read as quietly (see `remembered`)
 function readlazy(type::Type{<:AbstractHDU}, desc::LazyArray)
+	haskey(desc.keywds, :quiet) || return readdata(type, desc, desc.keywds)
+	silence(() -> readdata(type, desc, Base.structdiff(desc.keywds, NamedTuple{(:quiet,)})))
+end
+
+function readdata(type::Type{<:AbstractHDU}, desc::LazyArray, keywds::NamedTuple)
 	io = openlazy(desc)
 	try
-		read(io, type, desc.format, desc.fields; desc.keywds...)
+		read(io, type, desc.format, desc.fields; keywds...)
 	finally
 		close(io)
 	end
 end
+
+#  The keywords that the data that are not read are read with, which say whether they are read quietly
+remembered(keywds::NamedTuple) = silenced() ? (; keywds..., quiet = true) : keywds
 
 #  The data of an HDU that are read from a file are read when they are first accessed, and are kept, so that the array that is accessed again is the one
 #  that was read, and the changes that were made to it are not lost
@@ -545,29 +553,37 @@ only if the data are not read (`access = :lazy` or `:mapped`), or are compressed
   false
 - `record::Bool=false`: structure the data as a list of records
 - `scale::Bool=true`: apply the scale and zero keywords to the data
-- `standard::Symbol`: the standard that the data of a compressed image or table are read with, `:cfitsio` or `:fitsv4` (see [`Base.write(io::IO, hdu::HDU)`](@ref)). If it is not given it is
-  that which the keyword `STANDARD` of the header records, or `:cfitsio`, as a file that has no `STANDARD`, e.g., one of cfitsio, is read
+- `standard::Symbol`: the standard that the data of a compressed image or table are read with, `:cfitsio` or `:fitsv4` (see [`Base.write(io::IO, hdu::HDU)`](@ref)), or `:lenient`, which
+  reads whatever can be read, with no warnings (see [`fits`](@ref)). If it is not given it is
+  that which the keyword `STANDARD` of the header records, or `:cfitsio`, as a file that has no `STANDARD`, e.g., one of cfitsio, is read. If it is given and is not that which `STANDARD`
+  records, it is followed, with a warning, since the data can be read as other values than those that were written. With `:fitsv4`, a BUNIT or TUNITn that is a unit
+  as AIPS writes it, e.g., `JY`, is a warning
 """
-function Base.read(io::IO, ::Type{HDU}; type = nothing, strict::Bool = true, units::Union{Bool, Module} = true,
-    checksum::Bool = false, access = :lazy, standard::Union{Symbol, Nothing} = nothing, kwds...)::HDU
+function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, Nothing} = nothing, strict::Bool = standard !== :lenient,
+    units::Union{Bool, Module} = true, checksum::Bool = false, access = :lazy, kwds...)::HDU
+    standard === :lenient && return silence(() -> read(io, HDU; type, strict, units, checksum, access, kwds...))
     #  (a keyword that names no standard is an error before the file is read)
     isnothing(standard) || Standard(standard)
     access in (:memory, :lazy, :mapped) || throw(ArgumentError("The access of the data is :memory, :lazy, or :mapped, but it is $(repr(access))."))
     access == :mapped && !(io isa IOStream) && throw(ArgumentError("The data of an HDU can only be mapped from a file, and not from $(typeof(io))."))
     #  Read cards
     firstpos = checksum ? position(io) : 0
-    cards, mankeys, reskeys = read(io, Card; strict, units)
+    #  (the units that are known to the comments of the cards are those of the standard of the keyword, since that of the header is not known yet)
+    cards, mankeys, reskeys = follow(Standard(something(standard, STANDARD))) do
+        read(io, Card; strict, units)
+    end
     verifyhierarch(cards)
     datapos = checksum ? position(io) : 0
 
 	#  Read data
 	type_  = type === nothing ? typeofhdu(mankeys) : type
-	cards  = verify!(type_, cards, mankeys, reskeys)
+	cards  = follow(verify!, Standard(type_, cards, standard), type_, cards, mankeys, reskeys)
 	format = DataFormat(type_, missing, mankeys)
 	cards  = verify!(type_, cards, format, mankeys)
 	fields = FieldFormat(type_, format, reskeys, missing)
 	#  The standard is that of the keyword, or that which the header of a compressed HDU records
 	followed = Standard(type_, cards, standard)
+	verifyrecord(type_, cards, followed)
 	format.leng > 0 && ((format, fields) = measure(type_, io, cards, format, fields, followed))
 	verify(type_, fields, followed)
 	reading = options(type_, followed, kwds)
@@ -578,11 +594,11 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, strict::Bool = true, uni
 		N = sizeof(format.type)*format.leng
 		if !known || io isa IOStream && access != :memory
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
-			data = lazyarray(io, format, fields, reading)
+			data = lazyarray(io, format, fields, remembered(reading))
 			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
 		elseif recompressed(type_)
 			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed)
-			data = lazyarray(read(io, BLOCKLEN*cld(N, BLOCKLEN)), format, fields, reading)
+			data = lazyarray(read(io, BLOCKLEN*cld(N, BLOCKLEN)), format, fields, remembered(reading))
 			data.cache[] = readlazy(type_, data)
 		else
 			data = read(io, type_, format, fields; reading...)
@@ -593,7 +609,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, strict::Bool = true, uni
 		#  There are no data blocks, so the data are missing, or the empty array that the axes describe
 		data = emptydata(type_, format, fields; reading...)
 	end
-	checksum && verifychecksum(io, cards, firstpos, datapos, position(io))
+	checksum && heed(() -> verifychecksum(io, cards, firstpos, datapos, position(io)))
 	HDU{type_}(cards, data, (), nothing, followed)
 end
 
@@ -674,6 +690,13 @@ macro problem(message)
 	:(problem($(esc(message))))
 end
 
+#  The keyword `standard` that is given to `read` is followed though the header records another, with a warning, since the data can then be read as other values
+function verifyrecord(type::Type, cards::Cards, followed::Standard)
+	name = recorded(type, cards)
+	isnothing(name) || name == Symbol(followed) || @warn "STANDARD records that the HDU follows standard = :$name, but standard = :$(Symbol(followed)) is given, which is " *
+		"followed, so the data can be read as other values than those that were written."
+end
+
 #  Record the standard that a compressed HDU follows in its header, unless the header has the keyword STANDARD with another meaning, which is kept
 function record!(cards::Cards, standard::Standard)
 	k = Base.findfirst(STANDARDKEY, cards)
@@ -747,7 +770,8 @@ is what the changed data are compared with.
   `ZQUANTIZ = 'NONE'`. Of a table: the descriptors of the variable-length arrays of a tile are the compressed ones then the original ones (Sect. 10.3.6), every array is compressed, though it is not
   smaller, `GZIP_2` shuffles the bytes of complex numbers, which are floating-point numbers (Sect. 10.4.2), and `RICE_1`, if it is asked for, compresses 64-bit integers (Sect. 10.4.1). cfitsio does
   not read what differs. An HDU whose data are not read is copied as it is, unless a `standard` other than its own is given, where its data are read and compressed again, which is lossy for a
-  quantized image
+  quantized image. Of any HDU: `:cfitsio` also takes the units that AIPS writes in BUNIT and TUNITn, e.g., `JY`, `UNCALIB`, and `DEGREES`, which UVFITS and FITS-IDI files have, and which are
+  not units strings of the FITS Standard (Sect. 4.3), so `:fitsv4` does not write them
 """
 function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwds...)
 	#  (a keyword that names no standard is an error before anything is written)
@@ -763,7 +787,7 @@ function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwd
 	end
 end
 
-#  (the keyword `standard` is of the compressed HDUs, whose methods take it)
+#  (the keyword `standard` is of the compressed HDUs, whose methods take it, and of the units of BUNIT and TUNITn)
 function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, strict::Bool = true, standard::Union{Symbol, Nothing} = nothing, kwds...)
 
 	#  The cards of the WCSs that the HDU was given, or that are not the cards of the header, are made when the HDU is written
@@ -772,7 +796,8 @@ function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, stric
 	strict && verifyhierarch(cards)
 
 	type   = typeofhdu(hdu)
-	cards  = verify!(type, cards, mankeys, reskeys)
+	followed = isnothing(standard) ? getfield(hdu, :standard) : Standard(standard)
+	cards  = follow(verify!, followed, type, cards, mankeys, reskeys)
 	format = DataFormat(type, missing, mankeys)
 	cards  = verify!(type, cards, format, mankeys)
 	fields = FieldFormat(type, format, reskeys, missing)

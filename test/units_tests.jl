@@ -432,7 +432,8 @@
 
     #  other names of units are read after they are registered, but are not units of the Standard
     @testset "registered names" begin
-        unit_ = FITSFiles.parseunit
+        #  (those of the Standard, which does not know the names of AIPS)
+        unit_(text) = FITSFiles.follow(() -> FITSFiles.parseunit(text), FITSFiles.FITSv4())
         try
             @test unit_("DEGREES") === nothing
             @test FITSFiles.register!("DEGREES" => "deg", "SEC" => "s", "M" => "m", "RAD" => "rad", "METER" => "m") === nothing
@@ -454,9 +455,9 @@
             #  a scale factor is not the unit of a card
             @test isnothing(units(parse(Card, image("MILLIBARS"))))
 
-            #  BUNIT and TUNITn are those of the Standard
+            #  a registered name is not a unit of the Standard in BUNIT and TUNITn
             cards = Card{<:Any}[Card("BUNIT", "DEGREES")]
-            hdu = @test_logs (:warn, r"BUNIT must be a units string") HDU(Primary, Float32[1], cards)
+            hdu = @test_logs (:warn, r"BUNIT must be a units string") HDU(Primary, Float32[1], cards; standard = :fitsv4)
             @test_throws ArgumentError write(IOBuffer(), hdu)
             @test_logs (:warn, r"BUNIT must be a units string") match_mode = :any write(IOBuffer(), hdu; check = false)
 
@@ -472,4 +473,151 @@
         end
         @test unit_("DEGREES") === nothing
     end
+end
+
+@testset "Units of AIPS in BUNIT and TUNITn (standard = :cfitsio)" begin
+    quietly(f) = @test_logs min_level = FITSFiles.Logging.Warn f()
+    bytes(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
+    reread(data; kwds...) = fits(IOBuffer(data); access = :memory, kwds...)
+    primary = HDU(Primary)
+
+    ####    Test each of the units in a binary table    ####
+
+    for unit in sort!(collect(keys(FITSFiles.AIPSUNITS)))
+        cards = Card{<:Any}[Card("TUNIT1", unit)]
+        data = quietly(() -> bytes([primary, HDU(Bintable, (; x = Float32[1, 2]), cards)]))
+        @test quietly(() -> reread(data))[2].cards["TUNIT1"] == unit
+        @test_logs (:warn, r"TUNIT1 must be a units string") match_mode = :any reread(data; standard = :fitsv4)
+        @testthrows ArgumentError "TUNIT1 must be a units string" bytes(reread(data); standard = :fitsv4)
+    end
+
+    ####    Test the types of HDU that have BUNIT or TUNITn    ####
+
+    bunit = Card{<:Any}[Card("BUNIT", "JY")]
+    tunit = Card{<:Any}[Card("TUNIT1", "DEGREES")]
+    random = (; DATE = Float32[0.5, 1.0], data = zeros(Float32, 2, 1))
+    for (key, make) in (("BUNIT", kwds -> HDU(Primary, Float32[1, 2], bunit; kwds...)),
+                        ("BUNIT", kwds -> HDU(Random, random, bunit; kwds...)),
+                        ("BUNIT", kwds -> HDU(Image, Float32[1, 2], bunit; kwds...)),
+                        ("BUNIT", kwds -> HDU(ZImage, Int16[1 2; 3 4], bunit; kwds...)),
+                        ("TUNIT1", kwds -> HDU(Table, (; x = [1, 2]), tunit; kwds...)),
+                        ("TUNIT1", kwds -> HDU(Bintable, (; x = Float32[1, 2]), tunit; kwds...)),
+                        ("TUNIT1", kwds -> HDU(ZTable, (; x = Float32[1, 2]), tunit; kwds...)))
+        hdu = quietly(() -> make((;)))
+        hdus = hdu isa HDU{<:Union{Primary, Random}} ? [hdu] : [primary, hdu]
+        data = quietly(() -> bytes(hdus))
+        #  an HDU that is read is written as it was read, from its bytes and from its data in memory
+        for access in (:memory, :lazy)
+            path = joinpath(mktempdir(), "aips.fits")
+            write(path, data)
+            again = quietly(() -> fits(path; access))
+            @test quietly(() -> bytes(again)) == data
+        end
+        #  the Standard does not have the unit
+        @testthrows ArgumentError "$key must be a units string" bytes(hdus; standard = :fitsv4)
+        @test_logs (:warn, Regex("$key must be a units string")) match_mode = :any reread(data; standard = :fitsv4)
+        @test_logs (:warn, Regex("$key must be a units string")) match_mode = :any bytes(hdus; standard = :fitsv4, check = false)
+    end
+
+    #  an HDU that is made for the Standard is written for it
+    hdu = @test_logs (:warn, r"BUNIT must be a units string") HDU(Primary, Float32[1], bunit; standard = :fitsv4)
+    @testthrows ArgumentError "BUNIT must be a units string" bytes([hdu])
+    @test quietly(() -> bytes([hdu]; standard = :cfitsio)) isa Vector{UInt8}
+
+    #  BUNIT of a compressed image is verified as that of an image is, when it is made, read, and written
+    for (value, message) in (("BOGUS", "BUNIT must be a units string"), (5, "BUNIT must be a character string"))
+        cards = Card{<:Any}[Card("BUNIT", value)]
+        hdu = @test_logs (:warn, Regex(message)) HDU(ZImage, Int16[1 2; 3 4], cards)
+        @testthrows ArgumentError message bytes([primary, hdu])
+        data = @test_logs (:warn, Regex(message)) match_mode = :any bytes([primary, hdu]; check = false)
+        read_ = @test_logs (:warn, Regex(message)) match_mode = :any reread(data)
+        @testthrows ArgumentError message bytes(read_)
+        @test @test_logs((:warn, Regex(message)), match_mode = :any, bytes(read_; check = false)) == data
+    end
+
+    #  random groups that are made from their data take the keyword too
+    @test quietly(() -> HDU(Random, random, bunit; standard = :cfitsio)).standard isa FITSFiles.Cfitsio
+    hdu = @test_logs (:warn, r"BUNIT must be a units string") HDU(Random, random, bunit; standard = :fitsv4)
+    @test hdu.standard isa FITSFiles.FITSv4
+    @testthrows ArgumentError "BUNIT must be a units string" bytes([hdu])
+
+    #  an HDU that is made from cards only
+    cards = Card{<:Any}[Card("SIMPLE", true), Card("BITPIX", 8), Card("NAXIS", 0), Card("BUNIT", "UNCALIB")]
+    quietly(() -> HDU(Primary, missing, cards))
+    @test_logs (:warn, r"BUNIT must be a units string") HDU(Primary, missing, cards; standard = :fitsv4)
+
+    #  other strings that are not units, and other spellings of the names, are not units for either standard
+    for unit in ("jy", "Degrees", "JY/BEAM", "BOGUS")
+        hdu = @test_logs (:warn, r"BUNIT must be a units string") HDU(Primary, Float32[1], Card{<:Any}[Card("BUNIT", unit)])
+        @testthrows ArgumentError "BUNIT must be a units string" bytes([hdu])
+    end
+
+    ####    Test the units that are registered for cfitsio    ####
+
+    strictly(f) = FITSFiles.follow(f, FITSFiles.FITSv4())
+    for (text, unit) in (("JY", u"Jy"), ("SECONDS", u"s"), ("DAYS", u"d"), ("SEC/SEC", Unitful.NoUnits), ("HZ", u"Hz"), ("HZ/SEC", u"Hz/s"),
+                         ("DEGREES", u"°"), ("DEG/DAY", u"°/d"), ("M/SEC", u"m/s"), ("METERS", u"m"), ("METERS/SEC", u"m/s"), ("CM", u"cm"),
+                         ("ARCSEC", u"arcsecond"), ("Kelvin/Jy", u"K/Jy"), ("RAD/METER**2", u"rad/m^2"), ("MILLIBARS", 100.0u"Pa"),
+                         ("UNCALIB", nothing), ("TURNS", nothing), ("CENTIGRADE", nothing))
+        @test FITSFiles.parseunit(text) == unit
+        @test strictly(() -> FITSFiles.parseunit(text)) === nothing
+    end
+    #  (every unit of AIPS that is one of the Standard is read)
+    @test all(pair -> isnothing(pair.second) || !isnothing(FITSFiles.parseunit(pair.first)), FITSFiles.AIPSUNITS)
+    @test strictly(() -> FITSFiles.parseunit("km/s")) == u"km/s"
+    @test FITSFiles.parseunit(DQ, "DEGREES") == DQ.us"deg"
+    @test strictly(() -> FITSFiles.parseunit(DQ, "DEGREES")) === nothing
+    #  (they are whole units strings)
+    @test all(isnothing, FITSFiles.parseunit.(("Degrees", "DEGREES/JY", "JY/beam", "SEC", "DEG")))
+
+    #  a card has the unit, and is written as it is read or made
+    image = rpad("RATE    =                  3.5 / [DEGREES] slew", 80)
+    for card in (parse(Card, image), parse(Card, image, nothing), Card("RATE", 3.5, "[DEGREES] slew"),
+                 FITSFiles.setvalue!(Card("RATE", 1.0, "[DEGREES] slew"), 3.5), read(IOBuffer(rpad(image * rpad("END", 80), 2880)), Card)[1][1])
+        @test card.units == u"°" && card.comment == "slew" && card.value == 3.5
+        @test occursin("/ [DEGREES] slew", string(card))
+    end
+    @test Card("HIERARCH", "ESO A", 3.5, "[DEGREES] slew").units == u"°"
+
+    #  a name that is registered by register! comes before that of AIPS
+    try
+        FITSFiles.register!("JY" => "mJy")
+        @test FITSFiles.parseunit("JY") == u"mJy"
+        @test strictly(() -> FITSFiles.parseunit("JY")) == u"mJy"
+    finally
+        empty!(FITSFiles.UNIT_ALIASES)
+    end
+
+    ####    Test the standard of the cards that are read with a file and of the HDUs that are made of others    ####
+
+    header = Card{<:Any}[Card("RATE", 3.5, "[DEGREES] slew")]
+    data = bytes([HDU(Primary, Float32[1], header)])
+    @test reread(data)[1].cards[end].units == u"°"
+    @test isnothing(reread(data; standard = :fitsv4)[1].cards[end].units)
+    @test bytes(reread(data; standard = :fitsv4); standard = :fitsv4) == data
+
+    #  the image of a compressed image and the table of a compressed table of the Standard are of the Standard, and so are their compressed HDUs
+    image = quietly(() -> HDU(ZImage, Int32[1 2; 3 4]; standard = :fitsv4))
+    table = quietly(() -> HDU(ZTable, (; x = Float32[1, 2]); standard = :fitsv4))
+    for (compressed, plain, back) in ((image, HDU(Image, image), ZImage), (table, HDU(Bintable, table), ZTable))
+        @test plain.standard isa FITSFiles.FITSv4
+        @test HDU(back, plain).standard isa FITSFiles.FITSv4
+        hdus = reread(bytes([primary, compressed]))
+        @test HDU(back === ZImage ? Image : Bintable, hdus[2]).standard isa FITSFiles.FITSv4
+    end
+    for (compressed, kind) in ((HDU(ZImage, Int32[1 2; 3 4]), Image), (HDU(ZTable, (; x = Float32[1, 2])), Bintable))
+        @test HDU(kind, compressed).standard isa FITSFiles.Cfitsio
+    end
+    #  the units of CUNITn are those of the standard of the HDU
+    frequency = Card{<:Any}[Card("CTYPE1", "FREQ"), Card("CUNIT1", "HZ"), Card("CRVAL1", 1.4e9), Card("CDELT1", 1.0e6), Card("CRPIX1", 1.0)]
+    for (kwds, known) in (((;), true), ((; standard = :fitsv4), false))
+        hdu = quietly(() -> HDU(Primary, Float32[1, 2], frequency; kwds...))
+        @test hdu.wcs.default.cunit[1] == "HZ"
+        @test FITSFiles.follow(() -> !isnothing(FITSFiles.parseunit(hdu.wcs.default.cunit[1])), hdu.standard) == known
+    end
+    #  so a spectral axis in a unit of AIPS has its unit with cfitsio, and a warning with the Standard
+    spectral = Card{<:Any}[Card("CTYPE1", "WAVE-F2W"), Card("RESTFRQ", 1.4e9), Card("CUNIT1", "METERS"), Card("CRVAL1", 1.0), Card("CDELT1", 0.1), Card("CRPIX1", 1.0)]
+    quietly(() -> HDU(Primary, Float32[1, 2], spectral))
+    @test_logs (:warn, r"CUNIT1 is \"METERS\", which is not a unit") match_mode = :any HDU(Primary, Float32[1, 2], spectral; standard = :fitsv4)
+    @test FITSFiles.governing() isa FITSFiles.Cfitsio
 end

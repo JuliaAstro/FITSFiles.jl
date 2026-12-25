@@ -162,16 +162,16 @@ A card is written with the units string that it was read or made with, so that a
 as it was read, e.g., `[a]` is not written as `[yr]`, nor `[photon]` as `[ph]`. Units that are
 changed, or are those of a `Quantity`, are written with their names.
 
-Other names of units, e.g., those that AIPS writes, are read after they are registered with
+Other names of units, e.g., those of other programs, are read after they are registered with
 [`FITSFiles.register!`](@ref), which gives each name its units string of the Standard:
 
 ```julia
-julia> FITSFiles.register!("DEGREES" => "deg", "SEC" => "s")
+julia> FITSFiles.register!("Degrees" => "deg", "SEC" => "s")
 
-julia> FITSFiles.parseunit("DEGREES/SEC")
+julia> FITSFiles.parseunit("Degrees/SEC")
 ° s⁻¹
 
-julia> card = Card("RATE", 3.5f0, "[DEGREES/SEC] slew"); card.units, card.comment
+julia> card = Card("RATE", 3.5f0, "[Degrees/SEC] slew"); card.units, card.comment
 (° s⁻¹, "slew")
 ```
 
@@ -284,6 +284,36 @@ true
   names. `a`, the Julia year, is `yr`.
 - The registration uses `DynamicQuantities.update_all_values`, which is not public, so a
   future release of DynamicQuantities may change it.
+
+### Units of AIPS
+
+UVFITS and FITS-IDI files have units in BUNIT and TUNITn that are written as AIPS writes them, which are
+not units strings of the Standard. With `standard = :cfitsio`, the default, these are read without a warning
+and written without an error, and need not be registered:
+
+`JY`, `UNCALIB`, `SECONDS`, `DAYS`, `SEC/SEC`, `HZ`, `HZ/SEC`, `DEGREES`, `DEG/DAY`, `M/SEC`, `METERS`,
+`METERS/SEC`, `CM`, `ARCSEC`, `TURNS`, `CENTIGRADE`, `MILLIBARS`, `Kelvin/Jy`, and `RAD/METER**2`.
+
+The names are case-sensitive, and are the whole of the value. With `standard = :fitsv4` they are a warning
+when read and an error when written.
+
+They are registered for `standard = :cfitsio`, so they are units too in the comments of cards, in CUNITn, and
+for `parseunit`:
+
+```jldoctest
+julia> FITSFiles.parseunit("DEGREES")
+°
+
+julia> card = Card("RATE", 3.5f0, "[M/SEC] drift"); card.units, card.comment
+(m s⁻¹, "drift")
+```
+
+`UNCALIB`, `TURNS`, and `CENTIGRADE` are no unit of the Standard, and `MILLIBARS` is a scale factor of
+`Pa`, so they remain in the comment of a card. A card is written with the name that it was read or made with.
+
+`Card` and `parseunit` have no keyword `standard`: it is that of the HDU. A file that is read with
+`standard = :fitsv4` has these names in the comments of its cards, and a card that is made on its own has
+their units. A name that is registered with [`FITSFiles.register!`](@ref) comes before one of AIPS.
 
 ## Fixed and free format
 
