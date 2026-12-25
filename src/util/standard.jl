@@ -44,6 +44,9 @@ governing() = get(task_local_storage(), FOLLOWED, Standard(STANDARD))
 const HEEDED = :fitsfiles_heeded
 silence(f) = task_local_storage(() -> Logging.with_logger(f, Logging.NullLogger()), HEEDED, Logging.current_logger())
 silenced() = haskey(task_local_storage(), HEEDED)
+#  Whether what cfitsio has and the standard does not is read: with :cfitsio, and, whatever the header records, with :lenient
+accepting(::Cfitsio) = true
+accepting(::FITSv4) = silenced()
 heed(f) = Logging.with_logger(f, get(Logging.current_logger, task_local_storage(), HEEDED))
 
 #  The standard of the HDU that is made of the data of another, e.g., a restored image, which is that of the other, unless it is the default, where the cards say

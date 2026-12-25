@@ -504,6 +504,35 @@ end
         @test sametable(fits(path; standard = :fitsv4)[2].data, table())
     end
 
+    @testset "a column that the standard that is followed has not as it is" begin
+        #  RICE_1 of 64-bit integers, which cfitsio does not have
+        compressto((k = Int64[typemin(Int64), 7, typemax(Int64)],); compression = "RICE_1", standard = :fitsv4)
+        @test_logs fits(path; standard = :fitsv4)
+        @test_logs (:warn, r"ZCTYP1 is 'RICE_1', but the column 1 has the type Int64") match_mode = :any fits(path; standard = :cfitsio)
+        #  RICE_1 of floating-point numbers, which neither has
+        compressto((x = Float32[1, 2, 3],); compression = "GZIP_2")
+        bytes = read(path)
+        k = findfirst(Vector{UInt8}("'GZIP_2'  "), bytes)
+        bytes[k] = Vector{UInt8}("'RICE_1'  ")
+        for standard in (:cfitsio, :fitsv4)
+            @test_logs (:warn, r"ZCTYP1 is 'RICE_1'") match_mode = :any fits(IOBuffer(bytes); standard)
+        end
+        @test_logs fits(IOBuffer(bytes); standard = :lenient)
+        #  the columns of the integers of Rice have no warning, whatever their TZEROn
+        data = (a = Int8[1, -2, 3], b = UInt16[1, 2, 60000], c = UInt32[1, 2, 3], v = [Int32[1, 2], Int32[], Int32[3]])
+        for standard in (:cfitsio, :fitsv4)
+            compressto(data; compression = "RICE_1", standard)
+            @test_logs fits(path)
+        end
+        #  cfitsio writes no ZCTYPn for a column of no bytes, which is mandatory (Sect. 10.3.1)
+        compressto((a = Int32[1, 2, 3], z = zeros(Int32, 3, 0)))
+        bytes = read(path)
+        k = findfirst(Vector{UInt8}("ZCTYP2  ="), bytes)
+        bytes[first(k):first(k) + 79] = Vector{UInt8}(rpad("COMMENT", 80))
+        @test_logs fits(IOBuffer(bytes); standard = :cfitsio)
+        @test_logs (:warn, r"ZCTYP2 is missing") match_mode = :any fits(IOBuffer(bytes); standard = :fitsv4)
+    end
+
     @testset "the keyword standard is that of the compressed HDUs only" begin
         plain = [HDU(Int16[1 2; 3 4]), HDU(FITSFiles.Bintable, (a = Int32[1, 2], v = [Int32[1], Int32[2, 3]]); variable = (; v = 'P'))]
         write(path, plain; standard = :fitsv4)

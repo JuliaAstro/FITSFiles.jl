@@ -240,7 +240,7 @@ options(::Type{<:AbstractHDU}, standard::Standard, kwds) = (; kwds...)
 decodable(::Type{<:AbstractHDU}, fields, standard::Standard) = true
 
 #  Verify what of the header of an HDU of the type depends on the standard that is followed. A type of HDU that is compressed defines its own
-verify(::Type{<:AbstractHDU}, fields, standard::Standard) = nothing
+verify(::Type{<:AbstractHDU}, cards, fields, standard::Standard) = nothing
 
 #  Whether the data of an HDU of the type are compressed again when they are written from memory, which may not give the bytes that they were read from, e.g., a quantized
 #  image, or one of another program. The bytes of those that are read at once are kept
@@ -585,7 +585,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 	followed = Standard(type_, cards, standard)
 	verifyrecord(type_, cards, followed)
 	format.leng > 0 && ((format, fields) = measure(type_, io, cards, format, fields, followed))
-	verify(type_, fields, followed)
+	verify(type_, cards, fields, followed)
 	reading = options(type_, followed, kwds)
 	known = decodable(type_, fields, followed)
 	if format.leng > 0 || !known

@@ -32,8 +32,7 @@ fillrule(::Type{ZImage}) = (0x00, "zeros", "Sect. 7.3.3")
 const ZIMAGEALGORITHMS = ["RICE_1", "GZIP_1", "GZIP_2", "PLIO_1", "HCOMPRESS_1", "NOCOMPRESS"]
 #  The names of ZCMPTYPE that cfitsio reads and the standard does not have, and the names that they are
 const ZALIASES = Dict("RICE_ONE" => "RICE_1")
-canonical(::Cfitsio, algorithm::AbstractString) = get(ZALIASES, algorithm, algorithm)
-canonical(::FITSv4, algorithm::AbstractString) = algorithm
+canonical(standard::Standard, algorithm::AbstractString) = accepting(standard) ? get(ZALIASES, algorithm, algorithm) : algorithm
 #  The block sizes of Rice of Table 37
 const RICEBLOCKSIZES = (16, 32)
 #  The greatest index of ZNAMEi and ZVALi (Sect. 10.1.2)
@@ -164,8 +163,12 @@ function undefine!(cards::Cards, miss::Union{Integer, Nothing})
     cards
 end
 
-#  An integer image whose undefined pixels cfitsio takes from ZBLANK is read as cfitsio reads it, which is said
-function verify(::Type{ZImage}, fields::ZImageField, standard::Cfitsio)
+#  What of the header of a compressed image is that of one standard only is said when it is read with the other. An integer image whose undefined pixels cfitsio takes from ZBLANK is read as
+#  cfitsio reads it, which is said too, and the Rice of 64-bit integers, which cfitsio does not have, is read as the standard has it
+function verify(::Type{ZImage}, cards::Cards, fields::ZImageField, standard::Cfitsio)
+    bytepix = get(fields.parameters, "BYTEPIX", nothing)
+    canonical(standard, fields.algorithm) == "RICE_1" && bytepix isa Integer && bytepix > ricelimit(standard) &&
+        @warn "BYTEPIX is $bytepix, but cfitsio has no Rice of 64-bit integers. It is read as the standard has it (Table 37)."
     type, zblank = fields.image.type, fields.blank
     type <: Integer || return nothing
     isnothing(zblank) || typemin(type) <= zblank <= typemax(type) ||
@@ -175,29 +178,54 @@ function verify(::Type{ZImage}, fields::ZImageField, standard::Cfitsio)
         "Use standard = :fitsv4 to read those of BLANK."
 end
 
-#  The block sizes of Rice are those of Table 37, and cfitsio has others, which are decompressed all the same, which is said
-function verify(::Type{ZImage}, fields::ZImageField, ::FITSv4)
-    fields.algorithm == "RICE_1" || return nothing
-    blocksize = get(fields.parameters, "BLOCKSIZE", nothing)
-    isnothing(blocksize) || blocksize in RICEBLOCKSIZES ||
-        @warn "The block size of the Rice compression is $blocksize pixels, but it is $(join(RICEBLOCKSIZES, " or ")) (Table 37 of the standard). It is read as it is."
+#  What cfitsio has and the standard does not is not read as cfitsio reads it (the block sizes of Rice are read all the same, since the tiles have no other meaning)
+function verify(::Type{ZImage}, cards::Cards, fields::ZImageField, ::FITSv4)
+    algorithm, parameters = fields.algorithm, fields.parameters
+    haskey(ZALIASES, algorithm) &&
+        @warn "ZCMPTYPE is $(repr(algorithm)), the name that cfitsio has for $(ZALIASES[algorithm]), which is not a value of Table 36 of the standard. The image cannot be decompressed with standard = :fitsv4."
+    fields.quantization == ZUNQUANTIZED &&
+        @warn "ZQUANTIZ is 'NONE', which cfitsio writes for values that are not quantized, but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1). It is disregarded."
+    strings = quoted(cards)
+    isempty(strings) || @warn "The values of $(join(strings, ", ")) are character strings, but the parameters are numbers (Tables 37 and 39). They are read as the numbers that they have, as cfitsio reads them."
+    if algorithm == "RICE_1"
+        blocksize = get(parameters, "BLOCKSIZE", nothing)
+        isnothing(blocksize) || blocksize in RICEBLOCKSIZES ||
+            @warn "The block size of the Rice compression is $blocksize pixels, but it is $(join(RICEBLOCKSIZES, " or ")) (Table 37 of the standard). It is read as it is."
+    elseif algorithm == "HCOMPRESS_1"
+        scale, smooth = get(parameters, "SCALE", 0), get(parameters, "SMOOTH", 0)
+        scale isa Real && scale < 0 &&
+            @warn "SCALE is $scale, but it is 0.0 or larger (Table 39 of the standard), and cfitsio writes a divisor as a negative SCALE. The values are those of the tiles."
+        smooth isa Real && !iszero(smooth) &&
+            @warn "SMOOTH is $smooth, a parameter of cfitsio that Table 39 of the standard does not have. The image is not smoothed."
+    end
+    hascolumn(fields, "UNCOMPRESSED_DATA") && @warn "The column UNCOMPRESSED_DATA of cfitsio is not one of the columns of Sect. 10.1.3 of the standard. It is not read."
+    #  (a header that records :fitsv4 was written without the shift)
+    shifted(fields) && recorded(ZImage, cards) !== :fitsv4 &&
+        @warn "cfitsio adds $PLIOSHIFT to the integers of the unsigned 16-bit images that it compresses by PLIO_1, which the standard does not. They are read without the shift with standard = :fitsv4."
+    nothing
 end
+
+#  The keywords of the parameters whose values are numbers that are written as character strings, which cfitsio reads as the numbers
+quoted(cards::Cards) = String[card.key for card in cards if occursin(r"^ZVAL\d+$", card.key) && card.value isa AbstractString && numeric(card.value) isa Number]
+
+#  ZQUANTIZ = 'NONE' is the quantization of the values that are not quantized for cfitsio
+unquantized(standard::Standard, quantization::AbstractString) = accepting(standard) && quantization == ZUNQUANTIZED
 
 #  The image of an algorithm, a quantization, or masks that are not known cannot be decompressed (see `decodable`). An image of no axes has no data, but its table may have rows, whose
 #  bytes are kept in the same way
-decodable(::Type{ZImage}, fields::ZImageField, standard::Standard) = !isempty(fields.shape) && canonical(standard, fields.algorithm) in ZIMAGEALGORITHMS && isnothing(unknown(fields))
+decodable(::Type{ZImage}, fields::ZImageField, standard::Standard) = !isempty(fields.shape) && canonical(standard, fields.algorithm) in ZIMAGEALGORITHMS && isnothing(unknown(fields, standard))
 
 #  What the image needs to be decompressed and is not known, or nothing: the quantization of an image that has the scales of quantized values, and the algorithm of the masks of an image
 #  that has masks
-function unknown(fields::ZImageField)
-    if fields.image.type <: AbstractFloat && hascolumn(fields, "ZSCALE") && !(fields.quantization in ZIMAGEQUANTIZATIONS || fields.quantization == ZUNQUANTIZED)
+function unknown(fields::ZImageField, standard::Standard)
+    if fields.image.type <: AbstractFloat && hascolumn(fields, "ZSCALE") && !(fields.quantization in ZIMAGEQUANTIZATIONS || unquantized(standard, fields.quantization))
         "ZQUANTIZ is $(repr(fields.quantization)), but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1)."
     elseif !isnothing(fields.maskcompression) && !(fields.maskcompression in ZMASKALGORITHMS) && hascolumn(fields, "NULL_PIXEL_MASK")
         "ZMASKCMP is $(repr(fields.maskcompression)), but it is one of $(join(ZMASKALGORITHMS, ", ", " or ")) (Sect. 10.2.2)."
     end
 end
-function check(fields::ZImageField)
-    message = unknown(fields)
+function check(fields::ZImageField, standard::Standard)
+    message = unknown(fields, standard)
     isnothing(message) || throw(ArgumentError("The image cannot be decompressed: $message"))
 end
 
@@ -235,9 +263,8 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     quantization = haskey(reskeys, "ZQUANTIZ") ? word(reskeys, "ZQUANTIZ") : "NO_DITHER"
     message = "ZQUANTIZ is $(repr(quantization)), but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1)."
     #  (the header of an image whose quantization is not known is read, and its bytes are copied, but the values that are quantized with it cannot be decompressed)
-    if quantization == ZUNQUANTIZED
-        @warn "$message It is read as cfitsio writes it, for values that are not quantized."
-    elseif !(quantization in ZIMAGEQUANTIZATIONS)
+    #  (NONE is that of cfitsio, which `verify` says for :fitsv4)
+    if !(quantization in ZIMAGEQUANTIZATIONS || quantization == ZUNQUANTIZED)
         @problem "$message It is read as it is, but an image that is quantized with it cannot be decompressed."
     end
     #  The values of the image are described as those of an image
@@ -307,7 +334,7 @@ function tilecompression(fields::ZImageField, npix::Integer, type::Type, standar
         PLIO(; npix)
     elseif algorithm == "HCOMPRESS_1"
         zval = number(fields, "SCALE", 0)
-        HCompress(; scale = max(zval, 0), divisor = trunc(Int, min(max(-zval, 0) + 0.5, typemax(Int32))), smooth = number(fields, "SMOOTH", 0) != 0)
+        HCompress(; scale = max(zval, 0), divisor = trunc(Int, min(max(-zval, 0) + 0.5, typemax(Int32))), smooth = smoothed(standard, fields))
     elseif algorithm == "NOCOMPRESS"
         NoCompression{type}()
     else
@@ -316,9 +343,22 @@ function tilecompression(fields::ZImageField, npix::Integer, type::Type, standar
     end
 end
 
+#  SMOOTH, the smoothing of the values of a lossy H-compress, is a parameter of cfitsio, which Table 39 of the standard does not have
+smoothed(::Cfitsio, fields::ZImageField) = number(fields, "SMOOTH", 0) != 0
+smoothed(::FITSv4, fields::ZImageField) = false
+
 #  The shift of the integers of a PLIO tile: PLIO has no negative integers, so cfitsio adds 32768 to the stored integers of the unsigned 16-bit images (BZERO = 32768) before it compresses them, and the
-#  reader subtracts it (the standard does not say it). It is 0 for other images and algorithms
-pliooffset(fields::ZImageField) = fields.algorithm == "PLIO_1" && fields.image.type == Int16 && fields.image.zero == 32768 ? 32768 : 0
+#  reader subtracts it. The standard does not have it, so its images of that type have no stored integers that are negative. It is 0 for other images and algorithms
+const PLIOSHIFT = 32768
+shifted(fields::ZImageField) = fields.algorithm == "PLIO_1" && fields.image.type == Int16 && fields.image.zero == PLIOSHIFT
+pliooffset(::Cfitsio, fields::ZImageField) = shifted(fields) ? PLIOSHIFT : 0
+pliooffset(::FITSv4, fields::ZImageField) = 0
+
+#  Whether the standard can compress the stored integers of an image by the algorithm
+checkshift(::Cfitsio, fields::ZImageField, image::AbstractArray) = nothing
+checkshift(::FITSv4, fields::ZImageField, image::AbstractArray) = shifted(fields) && any(<(0), image) &&
+    throw(ArgumentError("PLIO_1 compresses the integers from 0 (Sect. 10.4.3), but the unsigned 16-bit image has values below $PLIOSHIFT, whose stored integers are negative. " *
+        "Use another compression, or standard = :cfitsio, which shifts them."))
 
 #  The column of the table of a name, whose case is not significant (Sect. 10.1.3), or nothing
 function tilecolumn(table::NamedTuple, name::AbstractString)
@@ -381,12 +421,17 @@ cast(::Type{T}, value) where T <: Integer = value % T
 cast(::Type{T}, value) where T = T(value)
 #  The same for a value that is limited to the range of the type
 saturate(::Type{T}, value) where T <: Integer = clamp(value, T)
+#  The same for a value that must be in the range
+narrow(::Type{T}, value) where T <: Integer = typemin(T) <= value <= typemax(T) ? value % T :
+    throw(ArgumentError("A tile has the integer $value, which is not a value of the type $T of the image. cfitsio shifts the integers of PLIO_1 of unsigned 16-bit images: use standard = :cfitsio."))
 
 #  How the values of a tile are put in pixels of the type `T`. A lossy H-compress gives values that are beyond the range of the type of the image, which are limited to it, as cfitsio
 #  limits those of 8 and 16 bits. It wraps those of 32 bits, which the standard does not say, and are limited for `:fitsv4`, whose values are decompressed as 64-bit integers for it
 conversion(::CompressionType, ::Standard, ::Type) = cast
 conversion(::HCompress, ::Standard, ::Type{<:Union{UInt8, Int16}}) = saturate
 conversion(::HCompress, ::FITSv4, ::Type{Int32}) = saturate
+#  (a PLIO_1 tile of a 16-bit image has integers beyond its range only if they were shifted, as cfitsio shifts them, which `:fitsv4` does not read)
+conversion(::PLIO, ::FITSv4, ::Type{Int16}) = narrow
 valuetype(compression::CompressionType, ::Standard) = eltype(compression)
 valuetype(::HCompress, ::FITSv4) = Int64
 
@@ -410,8 +455,9 @@ struct TileColumns{C, G, U, S, Z, B, M}
     blank::B
     masks::M
 end
-TileColumns(table::NamedTuple) = TileColumns((tilecolumn(table, name) for name in ("COMPRESSED_DATA", "GZIP_COMPRESSED_DATA", "UNCOMPRESSED_DATA",
-    "ZSCALE", "ZZERO", "ZBLANK", "NULL_PIXEL_MASK"))...)
+#  (UNCOMPRESSED_DATA is a column of cfitsio)
+TileColumns(table::NamedTuple, standard::Standard) = TileColumns(tilecolumn(table, "COMPRESSED_DATA"), tilecolumn(table, "GZIP_COMPRESSED_DATA"),
+    accepting(standard) ? tilecolumn(table, "UNCOMPRESSED_DATA") : nothing, (tilecolumn(table, name) for name in ("ZSCALE", "ZZERO", "ZBLANK", "NULL_PIXEL_MASK"))...)
 
 #  What the tiles of an image are read with, which is the same for all of them: the columns, the compression, and the quantization
 struct TileReader{K <: TileColumns, C <: CompressionType, S <: Standard}
@@ -439,6 +485,12 @@ Base.close(space::TileSpace) = close(space.workspace)
 checktile(n::Integer, row::Integer, pixels::AbstractArray) = n == length(pixels) ||
     throw(ArgumentError("The tile $row of the compressed image has $n values, but its size is $(join(size(pixels), "×")) (Sect. 10.1)."))
 
+#  The columns of a tile that has no values, and the column that is not read
+emptycolumns(::Cfitsio) = "COMPRESSED_DATA, GZIP_COMPRESSED_DATA, and UNCOMPRESSED_DATA are empty"
+emptycolumns(::FITSv4) = "COMPRESSED_DATA and GZIP_COMPRESSED_DATA are empty"
+unread(::Cfitsio) = ""
+unread(::FITSv4) = " The column UNCOMPRESSED_DATA of cfitsio is read with standard = :cfitsio."
+
 #  The values of the tile of the row `row` of the table, in `pixels`, which is the part of the image of the tile: the compressed bytes of the row, decompressed by the algorithm, or the pixels that the
 #  table has for the tiles that are not compressed by it, the pixels that are compressed by gzip (GZIP_COMPRESSED_DATA) and the pixels as they are (UNCOMPRESSED_DATA)
 function readtile!(pixels::AbstractArray{T}, reader::TileReader, space::TileSpace, row::Integer) where T
@@ -459,7 +511,7 @@ function readtile!(pixels::AbstractArray{T}, reader::TileReader, space::TileSpac
     elseif !isnothing(uncompressed) && !isempty(uncompressed[row])
         tilearray(uncompressed, Real, row, "UNCOMPRESSED_DATA")
     else
-        throw(ArgumentError("The tile $row of the compressed image has no values: its row of COMPRESSED_DATA, GZIP_COMPRESSED_DATA, and UNCOMPRESSED_DATA are empty (Sect. 10.1.3)."))
+        throw(ArgumentError("The tile $row of the compressed image has no values: its row of $(emptycolumns(reader.standard)) (Sect. 10.1.3).$(unread(reader.standard))"))
     end
     checktile(length(values), row, pixels)
     store!(pixels, values)
@@ -541,22 +593,22 @@ end
 
 #  The tiles of the table, which are numbered as the rows, in the order of the axes of the image, the first fastest, are put in the array of the image
 function decompress(fields::ZImageField, table::NamedTuple, standard::Standard)
-    check(fields)
+    check(fields, standard)
     shape, tile = fields.shape, fields.tile
     N = length(shape)
     type = fields.image.type
     image = Array{type, N}(undef, shape...)
     ntiles = prod(ntuple(d -> cld(shape[d], tile[d]), N))
-    columns = TileColumns(table)
+    columns = TileColumns(table, standard)
     isnothing(columns.compressed) && throw(ArgumentError("The table of the compressed image has no column COMPRESSED_DATA (Sect. 10.1.3)."))
     length(columns.compressed) >= ntiles || throw(ArgumentError("The compressed image has $ntiles tiles, but its table has $(length(columns.compressed)) rows (Sect. 10.1)."))
-    scaled = type <: AbstractFloat && fields.quantization != ZUNQUANTIZED
+    scaled = type <: AbstractFloat && !unquantized(standard, fields.quantization)
     #  (the values that are quantized have both, without which the integers would be read as floating-point numbers)
     scaled && isnothing(columns.zscale) != isnothing(columns.zzero) && throw(ArgumentError("The table of the compressed image has one of the columns ZSCALE and ZZERO, but the values that are quantized have both (Sects. 10.1.3 and 10.2)."))
     quantized = scaled && !isnothing(columns.zscale)
     #  (the number of pixels of the compression is that of a whole tile, and the tiles at the edges of the image are smaller)
     compression = tilecompression(fields, max(prod(tile), 1), quantized ? Int32 : type, standard)
-    reader = TileReader(columns, compression, quantized, pliooffset(fields), fields.quantization != "NO_DITHER", fields.quantization == "SUBTRACTIVE_DITHER_2",
+    reader = TileReader(columns, compression, quantized, pliooffset(standard, fields), fields.quantization != "NO_DITHER", fields.quantization == "SUBTRACTIVE_DITHER_2",
         fields.dither, fields.blank, standard)
     decompress!(image, fields, reader, tile)
 end
@@ -603,7 +655,7 @@ end
 #  The keywords of the table are made when it is written (the structure of the table is that of the tiles that are made then), so the cards of an HDU that is made from an image have those of
 #  the table of its tiles with no values, which are its structure
 function createcards!(::Type{ZImage}, format::DataFormat, fields::ZImageField, cards::Cards; standard::Union{Symbol, Nothing} = nothing, kwds...)
-    verify(ZImage, fields, Standard(ZImage, cards, standard))
+    verify(ZImage, cards, fields, Standard(ZImage, cards, standard))
     offsetcards!(cards, fields.image)
 end
 scalecards!(::Type{ZImage}, cards::Cards, data::ScaledArray) = scalecards!(Image, cards, data)
@@ -633,21 +685,22 @@ lossy(hcompress::HCompress) = hcompress.scale > 0 || hcompress.divisor > 0
 compressionkeys(hcompress::HCompress) = ("HCOMPRESS_1", Pair{String, Any}["SCALE" => hcompress.divisor > 0 ? -Float64(hcompress.divisor) : parse(Float64, string(hcompress.scale)), "SMOOTH" => Int(hcompress.smooth)])
 compressionkeys(::NoCompression) = ("NOCOMPRESS", Pair{String, Any}[])
 
-#  The same for a standard. SMOOTH is not a keyword of Table 39, so `:fitsv4` has it only if the image is smoothed
+#  The same for a standard. SMOOTH is not a keyword of Table 39, so `:fitsv4` does not have it
 compressionkeys(compression::CompressionType, ::Standard) = compressionkeys(compression)
 function compressionkeys(hcompress::HCompress, ::FITSv4)
     algorithm, parameters = compressionkeys(hcompress)
-    (algorithm, hcompress.smooth ? parameters : filter(parameter -> parameter.first != "SMOOTH", parameters))
+    (algorithm, filter(parameter -> parameter.first != "SMOOTH", parameters))
 end
 
-#  The parameters that the standard does not have: Table 37 has blocks of 16 or 32 pixels for Rice, and Table 39 a SCALE of 0.0 or larger for H-compress, which has no divisor. cfitsio
-#  reads blocks of any size, and writes a divisor as a negative SCALE
+#  The parameters that the standard does not have: Table 37 has blocks of 16 or 32 pixels for Rice, and Table 39 a SCALE of 0.0 or larger for H-compress, which has no divisor and no
+#  smoothing. cfitsio reads blocks of any size, writes a divisor as a negative SCALE, and has SMOOTH
 checkparameters(::Standard, ::Union{CompressionType, Nothing}) = nothing
 function checkparameters(::FITSv4, rice::Rice)
     rice.blocksize in RICEBLOCKSIZES || throw(ArgumentError("The block size of the Rice compression is $(join(RICEBLOCKSIZES, " or ")) pixels (Table 37), but it is $(rice.blocksize). Use standard = :cfitsio, which has any size."))
 end
 function checkparameters(::FITSv4, hcompress::HCompress)
     hcompress.divisor == 0 || throw(ArgumentError("The SCALE of the H-compress compression is 0.0 or larger (Table 39), so it has no divisor, but it is $(hcompress.divisor). Use a scale, or standard = :cfitsio."))
+    hcompress.smooth && throw(ArgumentError("Table 39 has no SMOOTH for the H-compress compression, which cfitsio has. Use smooth = false, or standard = :cfitsio."))
 end
 
 #  The compression of an image if none is given: RICE_1, whose integers are of the size of the pixels (BYTEPIX is the number of bytes of an original pixel, Table 37), or of the 32 bits of the
@@ -1078,7 +1131,8 @@ end
 #  if the values that are quantized have NaN, which is nothing if it has none. The undefined pixels of a lossy compression (H-compress with a scale) are in the column NULL_PIXEL_MASK, if the
 #  algorithm of `maskalgorithm` compresses them (the column is not in the table if no tile has an undefined pixel)
 function compress(fields::ZImageField, image::AbstractArray, cards::Cards, standard::Standard; compression::Union{CompressionType, Nothing} = nothing)
-    check(fields)
+    check(fields, standard)
+    checkshift(standard, fields, image)
     shape, tile = fields.shape, fields.tile
     gziplevel = level(compression)
     N = length(shape)
@@ -1091,7 +1145,7 @@ function compress(fields::ZImageField, image::AbstractArray, cards::Cards, stand
     dither = quantized ? findfirst(==(fields.quantization), ZIMAGEQUANTIZATIONS) - 1 : 0
     blank = quantized && any(isnan, image) ? nullvalue(standard) : nothing
     rows = prod(ntuple(d -> cld(shape[d], tile[d]), N))
-    offset = pliooffset(fields)
+    offset = pliooffset(standard, fields)
     #  (the columns are of their types when they have no rows too)
     compressed = emptycells(fields.algorithm == "PLIO_1" ? Int16 : UInt8, rows)
     #  (the columns of the tiles that are not quantized, and of the masks, have no rows if the image cannot have them)
@@ -1150,7 +1204,7 @@ function revised(standard::Standard, rice::Rice{T}, fields::ZImageField) where T
     sizeof(T) <= ricelimit(standard) && return Rice{T}(; blocksize, rice.npix)
     type <: AbstractFloat || sizeof(type) <= ricelimit(standard) ? Rice{integertype(ricelimit(standard))}(; blocksize, rice.npix) : Gzip{type}(; shuffle = true)
 end
-revised(::FITSv4, hcompress::HCompress, fields::ZImageField) = hcompress.divisor > 0 ? HCompress() : hcompress
+revised(::FITSv4, hcompress::HCompress, fields::ZImageField) = hcompress.divisor > 0 ? HCompress() : HCompress(; hcompress.scale)
 revised(standard::Cfitsio, hcompress::HCompress, fields::ZImageField) =
     istilesize(standard, fields.shape, fields.tile) ? hcompress : defaultcompression(standard, fields.image.type)
 
@@ -1160,7 +1214,10 @@ isblocksize(::FITSv4, blocksize::Integer) = blocksize in RICEBLOCKSIZES
 #  Whether the header has a parameter that the standard does not have, though the compression is the same: GZIP and PLIO have none (Sects. 10.4.2 and 10.4.3)
 surplus(::Standard, ::CompressionType, fields::ZImageField) = false
 surplus(::FITSv4, ::Union{Gzip, PLIO}, fields::ZImageField) = !isempty(fields.parameters)
-surplus(::FITSv4, hcompress::HCompress, fields::ZImageField) = !hcompress.smooth && haskey(fields.parameters, "SMOOTH")
+surplus(::FITSv4, hcompress::HCompress, fields::ZImageField) = haskey(fields.parameters, "SMOOTH") || number(fields, "SCALE", 0) < 0
+#  Whether the header has the numbers of its parameters as character strings, which the standard does not
+restated(::Standard, cards::Cards) = false
+restated(::FITSv4, cards::Cards) = !isempty(quoted(cards))
 
 #  The cards and the descriptor of an image that is compressed again, whose keywords of the compression are those of the header if the compression is (see `revised`)
 function rewritten(cards::Cards, fields::ZImageField, standard::Standard)
@@ -1169,7 +1226,7 @@ function rewritten(cards::Cards, fields::ZImageField, standard::Standard)
     changed = revised(standard, compression, fields)
     algorithm, parameters = compressionkeys(changed, standard)
     #  (a name that the standard of the write has, as cfitsio has RICE_ONE, is kept)
-    changed == compression && algorithm == canonical(standard, fields.algorithm) && !surplus(standard, changed, fields) && return (cards, fields)
+    changed == compression && algorithm == canonical(standard, fields.algorithm) && !surplus(standard, changed, fields) && !restated(standard, cards) && return (cards, fields)
     kards = Card{<:Any}[card for card in cards if !occursin(r"^Z(NAME|VAL)\d+$", card.key)]
     k = Base.findfirst("ZCMPTYPE", kards)
     kards[k] = Card("ZCMPTYPE", algorithm, kards[k].comment)

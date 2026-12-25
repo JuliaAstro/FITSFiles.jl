@@ -170,6 +170,25 @@ function heapsize(reskeys::AbstractDict, original::AbstractDict, ncols::Integer)
 end
 isvariable(form) = form isa AbstractString && occursin(r"^\s*\d*[PQ]", form)
 
+#  RICE_1 is for the integers that the standard that is followed compresses by it (see `isrice`), whose bytes are read all the same
+function verify(::Type{ZTable}, cards::Cards, fields::ZTableField, standard::Standard)
+    for (j, (field, algorithm)) in enumerate(zip(fields.fields, fields.algorithms))
+        algorithm == "RICE_1" && !(isnothing(field.pntr) && isempty(field.slice)) && !isrice(field.type, standard) &&
+            @warn "ZCTYP$j is 'RICE_1', but the column $j has the type $(field.type), and $(ricetypes(standard)). It is read as it is."
+    end
+    unnamed(standard, cards, fields)
+end
+ricetypes(::Cfitsio) = "cfitsio compresses by RICE_1 the integers of 1, 2, and 4 bytes"
+ricetypes(::FITSv4) = "RICE_1 is for integers (Sect. 10.4.1)"
+
+#  cfitsio writes no ZCTYPn for a field of no bytes, but the keyword is mandatory (Sect. 10.3.1)
+unnamed(::Cfitsio, cards::Cards, fields::ZTableField) = nothing
+function unnamed(::FITSv4, cards::Cards, fields::ZTableField)
+    for j in 1:length(fields.fields)
+        haskey(cards, "ZCTYP$j") || @warn "ZCTYP$j is missing, but it is a mandatory keyword of a compressed table (Sect. 10.3.1), which cfitsio does not write for a column of no bytes."
+    end
+end
+
 #  The bytes of an element of the field of an algorithm, which is the size of the bytes that are shuffled by GZIP_2, and of the integers of RICE_1
 shufflesize(field::BinaryField, standard::Standard) = field.type <: Union{Bool, AbstractString, BitVector} ? 1 : numbersize(field.type, standard)
 #  The bytes of a number. A complex number is two floating-point numbers, which are shuffled each (Sect. 10.4.2), but cfitsio does not shuffle it
@@ -234,7 +253,7 @@ end
 #  The bytes of the elements of `size` bytes of a column that were compressed by the algorithm, which `compressed` has, in `out`
 function decompressbytes!(out::Contiguous{UInt8}, algorithm::AbstractString, compressed::Contiguous{UInt8}, size::Integer, space::ColumnSpace)
     if algorithm == "RICE_1"
-        #  (cfitsio does not write RICE_1 of 64-bit integers, which the standard allows, so they are read with either standard)
+        #  (cfitsio does not write RICE_1 of 64-bit integers, which the standard allows: they are read with either standard, and `verify` says so for cfitsio)
         size in (1, 2, 4, 8) || throw(ArgumentError("RICE_1 compresses the 1, 2, 4, or 8-byte integers (Sect. 10.4.1), but the elements of the column have $size bytes."))
         ricebytes!(out, integertype(size), compressed)
     elseif algorithm == "GZIP_1" || algorithm == "GZIP_2" && size == 1
