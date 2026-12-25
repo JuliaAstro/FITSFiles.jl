@@ -639,6 +639,9 @@ end
 #  quantized values
 defaultcompression(::Type{T}) where T <: Integer = Rice{signed(T)}(; npix = 1)
 defaultcompression(::Type) = Rice{Int32}(; npix = 1)
+#  cfitsio has no Rice of 64-bit integers, so they are compressed by GZIP_2 for it
+defaultcompression(::Standard, ::Type{T}) where T = defaultcompression(T)
+defaultcompression(::Cfitsio, ::Type{Int64}) = Gzip{Int64}(; shuffle = true)
 
 #  The columns of the table of the tiles of an image of `shape` that has `rows` tiles, with no values, which have the structure of the table of the keywords of an HDU that is made
 function tilecolumns(compressed, rows::Integer, quantized::Bool)
@@ -658,19 +661,37 @@ function hcompresstile(shape::Tuple)
     (max(shape[1], 1), height, ntuple(_ -> 1, length(shape) - 2)...)
 end
 
-#  The tile of H-compress is the two dimensions of the first two axes of the image, whose size is 4 or more, as cfitsio has it (it refuses a smaller tile, and cannot read the tile of one pixel that is
-#  the last of a row or a column, so the last tile of an axis has 4 pixels or more, or the size of the tiles is a little more, as cfitsio makes it, which the message of the error says)
-function checkhcompresstile(shape::Tuple, tile::Tuple)
+#  The tile of H-compress is the two dimensions of the first two axes of the image (Sect. 10.4.4), whose sizes the standard does not limit. cfitsio has tiles of HCOMPRESSLEAST pixels or more
+#  on each (it refuses a smaller tile, and cannot read the tile of one pixel that is the last of a row or a column), so the last tile of an axis has as many or more, or the size of the tiles
+#  is a little more, as cfitsio makes it, which the message of the error says
+const HCOMPRESSLEAST = 4
+function checkhcompresstile(standard::Standard, shape::Tuple, tile::Tuple)
     length(shape) >= 2 || throw(ArgumentError("The H-compress compression is of images of two dimensions, but the image has the size $shape."))
-    all(>=(4), tile[1:2]) || throw(ArgumentError("The H-compress compression is of tiles of two dimensions of 4 pixels or more, as cfitsio has it, but the tile has the size $(tile[1:2]) for the image of size $shape."))
+    checktilesize(standard, shape, tile)
+end
+
+#  Whether the last tile of an axis of `n` pixels in tiles of `size` has too few pixels for cfitsio
+isshort(n::Integer, size::Integer) = 0 < n % size < HCOMPRESSLEAST
+
+istilesize(::FITSv4, shape::Tuple, tile::Tuple) = true
+istilesize(::Cfitsio, shape::Tuple, tile::Tuple) = length(shape) >= 2 && all(d -> tile[d] >= HCOMPRESSLEAST && !isshort(shape[d], tile[d]), 1:2)
+
+checktilesize(::FITSv4, shape::Tuple, tile::Tuple) = nothing
+function checktilesize(::Cfitsio, shape::Tuple, tile::Tuple)
+    hint = "Use standard = :fitsv4, which has any size."
+    all(>=(HCOMPRESSLEAST), tile[1:2]) || throw(ArgumentError("The H-compress compression is of tiles of two dimensions of $HCOMPRESSLEAST pixels or more, as cfitsio has it, but the tile has the size $(tile[1:2]) for the image of size $shape. $hint"))
     for d in 1:2
+        isshort(shape[d], tile[d]) || continue
         remainder = shape[d] % tile[d]
-        remainder in 1:3 || continue
         grown = tile[d] + cld(remainder, shape[d] ÷ tile[d])
-        advice = shape[d] % grown in 1:3 ? "use another size" : "use the size $grown, as cfitsio does"
-        throw(ArgumentError("The last tile of the axis $d of the H-compress image has $remainder pixels, but a tile has 4 pixels or more at least (as cfitsio has it): the image has $(shape[d]) pixels and the tile $(tile[d]); $advice."))
+        advice = isshort(shape[d], grown) ? "use another size" : "use the size $grown, as cfitsio does"
+        throw(ArgumentError("The last tile of the axis $d of the H-compress image has $remainder pixels, but a tile has $HCOMPRESSLEAST pixels or more at least (as cfitsio has it): the image has $(shape[d]) pixels and the tile $(tile[d]); $advice. $hint"))
     end
 end
+
+#  The tiles of an HDU that is made with H-compress are those that the standard of the write has
+checktiles(::Standard, ::Union{CompressionType, Nothing}, shape::Tuple, tile::Tuple) = nothing
+checktiles(standard::Standard, ::HCompress, shape::Tuple, tile::Tuple) = checkhcompresstile(standard, shape, tile)
 
 #  The level of gzip is not a keyword of the header, so the HDU keeps the compression that it is made with
 retain(::Type{ZImage}; compression = nothing, kwds...) = compression
@@ -700,7 +721,7 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     N = length(shape)
     N >= 1 || throw(ArgumentError("The image of a compressed image has at least one axis, but the array has none (Sect. 10.1.1)."))
     haskey(TYPE2BITS, type) || throw(ArgumentError("The array has the type $(eltype(stored)), whose stored values are of the type $type, which is not one of the types of an image (Table 8)."))
-    compression = isnothing(compression) ? defaultcompression(type) : compression
+    compression = isnothing(compression) ? defaultcompression(followed, type) : compression
     checkparameters(followed, compression)
     #  The size of the tiles is the first axis whole, and one of the others if it is not given (Sect. 10.1.1), but the tiles of H-compress are of rows, as cfitsio makes them
     tile = isnothing(tile) ? (compression isa HCompress ? hcompresstile(shape) : (max(shape[1], 1), ntuple(_ -> 1, N - 1)...)) : tile
@@ -727,7 +748,7 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     elseif compression isa HCompress
         #  the tiles are the images of two dimensions (Sect. 10.4.4): the first two axes of the tiles are the axes of the image, and the others have one pixel
         all(==(1), tile[3:end]) || throw(ArgumentError("The H-compress compression is of images of two dimensions, but the tile has the size $tile, whose axes after the second have more than one pixel."))
-        checkhcompresstile(shape, tile)
+        checkhcompresstile(followed, shape, tile)
         !floating || quantized || throw(ArgumentError("The H-compress compression is of integers, but the floating-point values are not quantized."))
         sizeof(type) <= 4 || quantized || throw(ArgumentError("The H-compress compression is of integers of 32 bits or less, but the image has the type $type."))
         quantized && dither == 2 && !keepszeros(followed, compression) && throw(ArgumentError("The H-compress compression does not keep the pixels of 0.0 of the second dither if it is lossy, and cfitsio does not allow it at all: use dither = 1, or 0, or standard = :fitsv4 and a scale of 0."))
@@ -1107,27 +1128,31 @@ omitted(::FITSv4, card) = card.key == "ZQUANTIZ" && uppercase(strip(card.value))
 
 #  The compression that an image that was read is compressed again by is that of its header, or, where the standard of the write does not have it, another: cfitsio has no Rice of
 #  64-bit integers, so the integers of 4 bytes or fewer, and the quantized values, have BYTEPIX = 4, and those of 8 bytes are compressed by GZIP_2. Table 37 has blocks of 16 or 32 pixels,
-#  and Table 39 no divisor of H-compress, whose pixels are kept by compressing them without loss
-revised(::Standard, compression::CompressionType, type::Type) = compression
-function revised(standard::Standard, rice::Rice{T}, type::Type) where T
+#  and Table 39 no divisor of H-compress, whose pixels are kept by compressing them without loss. cfitsio has no small tiles of H-compress, which are compressed by Rice
+revised(::Standard, compression::CompressionType, fields::ZImageField) = compression
+function revised(standard::Standard, rice::Rice{T}, fields::ZImageField) where T
+    type = fields.image.type
     blocksize = isblocksize(standard, rice.blocksize) ? rice.blocksize : last(RICEBLOCKSIZES)
     sizeof(T) <= ricelimit(standard) && return Rice{T}(; blocksize, rice.npix)
     type <: AbstractFloat || sizeof(type) <= ricelimit(standard) ? Rice{integertype(ricelimit(standard))}(; blocksize, rice.npix) : Gzip{type}(; shuffle = true)
 end
-revised(::FITSv4, hcompress::HCompress, type::Type) = hcompress.divisor > 0 ? HCompress() : hcompress
+revised(::FITSv4, hcompress::HCompress, fields::ZImageField) = hcompress.divisor > 0 ? HCompress() : hcompress
+revised(standard::Cfitsio, hcompress::HCompress, fields::ZImageField) =
+    istilesize(standard, fields.shape, fields.tile) ? hcompress : defaultcompression(standard, fields.image.type)
 
 isblocksize(::Cfitsio, blocksize::Integer) = true
 isblocksize(::FITSv4, blocksize::Integer) = blocksize in RICEBLOCKSIZES
 
-#  Whether the header has a parameter that the standard does not have, though the compression is the same
+#  Whether the header has a parameter that the standard does not have, though the compression is the same: GZIP and PLIO have none (Sects. 10.4.2 and 10.4.3)
 surplus(::Standard, ::CompressionType, fields::ZImageField) = false
+surplus(::FITSv4, ::Union{Gzip, PLIO}, fields::ZImageField) = !isempty(fields.parameters)
 surplus(::FITSv4, hcompress::HCompress, fields::ZImageField) = !hcompress.smooth && haskey(fields.parameters, "SMOOTH")
 
 #  The cards and the descriptor of an image that is compressed again, whose keywords of the compression are those of the header if the compression is (see `revised`)
 function rewritten(cards::Cards, fields::ZImageField, standard::Standard)
     type = fields.image.type
     compression = tilecompression(fields, 1, type)
-    changed = revised(standard, compression, type)
+    changed = revised(standard, compression, fields)
     algorithm, parameters = compressionkeys(changed, standard)
     #  (a name that the standard of the write has, as cfitsio has RICE_ONE, is kept)
     changed == compression && algorithm == canonical(standard, fields.algorithm) && !surplus(standard, changed, fields) && return (cards, fields)
@@ -1155,6 +1180,7 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
         size(values) == fields.shape || throw(ArgumentError("The array has the size $(size(values)), but the image of the header has the size $(fields.shape) (ZNAXISn). Make an HDU of the array to change it."))
         #  (the parameters of an HDU that is made from an image are those that were asked for, which are not changed, as those of a file that was read are)
         checkparameters(target, getfield(hdu, :compression))
+        checktiles(target, getfield(hdu, :compression), fields.shape, fields.tile)
         cards, fields = rewritten(cards, fields, target)
         table, blank, maskcompression = compress(fields, values, cards, target; compression = getfield(hdu, :compression))
         kards = tablecards(cards, fields, blank, haskey(table, :NULL_PIXEL_MASK) ? maskcompression : nothing, target)

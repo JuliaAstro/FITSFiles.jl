@@ -113,7 +113,8 @@ julia> open("image.fits", "w") do io
 The keywords of the HDU that is made are:
 
 - `compression`: the compression type, whose parameters are those of the header (`BLOCKSIZE` and `BYTEPIX` of `Rice{T}`, `GZIP_2` for `Gzip{T}(; shuffle = true)`). The default is `RICE_1` with blocks of
-  32 pixels and integers of the size of the pixels (`BYTEPIX` is 1, 2, 4, or 8, Table 37), as CFITSIO has it, or of 32 bits for a floating-point image.
+  32 pixels and integers of the size of the pixels (`BYTEPIX` is 1, 2, 4, or 8, Table 37), as CFITSIO has it, or of 32 bits for a floating-point image. CFITSIO has no Rice of 64-bit
+  integers, so their default is `GZIP_2` with `standard = :cfitsio`.
   The `level` of `Gzip{T}`, from 1 (the default, as in cfitsio) to 9 (the smallest), is not a keyword of the header, so the HDU keeps the compression that it is made with (`hdu.compression`); an HDU that is
   read has none, and its data are compressed again with the level 1.
   The `npix` is set to that of each tile when it is written. A Rice integer has at least the bits of the type of the values of the image, and of the quantized integers (32 bits) of a floating-point
@@ -127,8 +128,8 @@ The keywords of the HDU that is made are:
   and are lowered when the tiles are read: the tiles are those of cfitsio, and the files of each are read by the other. An undefined pixel (`BLANK`) of such an image is kept by this package, but
   cfitsio compares `BLANK` with the raised integers, so it does not see it.
 - `tile`: the size of the tiles, the first axis whole and one of the others if it is `nothing`; a shorter tuple has 1 for the other axes.
-  The tiles of `HCompress` are of two dimensions of 4 pixels or more, and so is the last tile of each axis, as cfitsio has it (it refuses a smaller tile, and cannot read a tile of one pixel); the error
-  of a tile that is too small says the size that cfitsio would use. The default tile of `HCompress` is cfitsio's: the whole first axis, and all of the rows if there are 30 or fewer, or 16 (14 to 30 if the
+  The tiles of `HCompress` are of two dimensions of 4 pixels or more with `standard = :cfitsio`, and so is the last tile of each axis, as cfitsio has it (it refuses a smaller tile, and cannot read a tile of one pixel); the error
+  of a tile that is too small says the size that cfitsio would use. With `standard = :fitsv4` they have any size, since the standard does not limit it. The default tile of `HCompress` is cfitsio's: the whole first axis, and all of the rows if there are 30 or fewer, or 16 (14 to 30 if the
   last tile would have fewer than 4 rows), which is the same for 4 to 140 rows.
 - `quantize = 4`: the floating-point values are quantized with a scale of the noise of the tile divided by this number, which is `FZQVALUE` of the header. The noise is the least of the 2nd, 3rd,
   and 5th order estimates of the background noise of the tile that cfitsio makes for the floating-point values (`FITSFiles.floatnoise`; the rows of the tile are those of its first axis, and a `NaN`
@@ -249,8 +250,10 @@ For compressed images:
 | `RICE_1` of 64-bit integers (`Rice{Int64}`) | is not written | is written |
 | `ZQUANTIZ = 'NONE'` of a file of CFITSIO | is kept when it is written again | is removed |
 | Blocks of `RICE_1` other than 16 or 32 pixels (`BLOCKSIZE`) | are written | are not written (Table 37) |
+| Tiles of `HCompress` of fewer than 4 pixels on an axis | are not written | are written (Sect. 10.4.4) |
 | `divisor` of `HCompress`, a negative `SCALE` | is written | is not written (Table 39) |
 | `SMOOTH = 0` of `HCompress` | is written | is not written |
+| `ZNAMEi` and `ZVALi` of `GZIP_1`, `GZIP_2`, and `PLIO_1` in a file | are kept when it is written again | are removed (Sects. 10.4.2 and 10.4.3) |
 | 32-bit pixels of a lossy `HCompress` beyond their range | wrap | are the limit of the range |
 | `ZCMPTYPE = 'RICE_ONE'` | is read as `RICE_1` | is not read |
 | `ZBLANK` of an integer image | has the undefined pixels, with a warning if they are not those of `BLANK` | is not used: they are those of `BLANK` |
@@ -263,7 +266,8 @@ none. With a column `ZBLANK`, the pixels that have that value are `missing` as w
 when it is written with the other `standard`, and they differ, or when they were of a column, which is not written. It then has `BLANK` only.
 
 An image that was read from a file and is compressed again for `:fitsv4` has blocks of 32 pixels if its own are not of Table 37, and one that has a `divisor` is compressed without loss, which keeps its pixels. An HDU that
-is made from an image with such parameters is an error when it is written for `:fitsv4`.
+is made from an image with such parameters is an error when it is written for `:fitsv4`. In the same way, an image that was read and has tiles of `HCompress` that CFITSIO does not have is compressed by
+`RICE_1` when it is written for `:cfitsio`, which keeps its pixels, and an HDU that is made with such tiles is an error.
 
 For compressed tables:
 

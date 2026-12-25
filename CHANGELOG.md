@@ -7,6 +7,7 @@
 - The keyword `standard` (`:cfitsio`, the default, or `:fitsv4`) of `fits`, `read`, `HDU`, and `write` chooses how compressed images and tables are read and written where CFITSIO differs from the FITS Standard 4.0. For images: the integers of the `NaN` and 0.0 pixels of quantized images, the offsets and restarts of the dither, `dither = 2` with lossless H-compress, `RICE_1` of 64-bit integers, and no `ZQUANTIZ = 'NONE'`. For tables: the order of the descriptors of variable-length arrays, arrays that are not smaller compressed, the shuffling of complex numbers, and `RICE_1` of 64-bit integers. The header of a compressed HDU records it in the keyword `STANDARD`, and a file without it is read as `:cfitsio`.
 - Compressed images are written with `compression = NoCompression{T}()` (`NOCOMPRESS`), whose tiles are the bytes of their values. It was an error. cfitsio cannot read such images.
 - `FITSFiles.register!` registers other names of units, e.g., `FITSFiles.register!("DEGREES" => "deg")`, which are then read by `parseunit`, in the comments of cards, and in CUNITn, with Unitful and DynamicQuantities. BUNIT and TUNITn are still checked against the units of the FITS Standard (#178).
+- With `standard = :fitsv4`, the tiles of H-compress have any size (Sect. 10.4.4 of the FITS Standard). Tiles of fewer than 4 pixels on an axis were an error with either standard, as CFITSIO has it.
 - `HDU(ZTable, hdu)` compresses the table of a binary table extension. An unchanged table that was read from a file is compressed from its bytes.
 - The world coordinates of the columns and pixel lists of compressed tables are read and written, and a `-TAB` coordinate array may be in a compressed table (Sect. 10.3.1).
 
@@ -17,6 +18,8 @@
 - A binary table whose cards give an integer `TFORMn` with `TSCALn` or `TZEROn` keeps it for floating-point values, which are written as integers of that type.
 
 - The default compression of an image is `RICE_1` with integers of the size of its pixels (`BYTEPIX` of Table 37), as in CFITSIO, and not of 32 bits, so the compressed images of 8 and 16-bit integers are a little smaller. An image of 64-bit integers is compressed by default with `standard = :fitsv4`.
+- The default compression of an image of 64-bit integers is `GZIP_2` with `standard = :cfitsio`, which has no Rice of them. Such an image could not be made without a `compression`.
+- With `standard = :fitsv4`, a compressed image that is written again has no `ZNAMEi` and `ZVALi` if its algorithm is `GZIP_1`, `GZIP_2`, or `PLIO_1` (Sects. 10.4.2 and 10.4.3).
 - With `standard = :fitsv4`, the blocks of Rice are of 16 or 32 pixels, and H-compress has no `divisor` (Tables 37 and 39 of the FITS Standard), and `SMOOTH` is written only if the image is smoothed.
 - The seed of the dither of a quantized image (`ZDITHER0`) is made from the values of the image if `seed` is not given, and is not 1, so that different images have different dithers (Sect. 10.2.1 of the FITS Standard). The bytes of a dithered image that is made differ from those written before.
 - A dithered image without `ZDITHER0`, or with one that is not from 1 to 10000, is a warning when it is read, and an error when it is written, unless `check = false`.

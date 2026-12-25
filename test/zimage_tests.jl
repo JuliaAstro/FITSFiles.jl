@@ -1024,10 +1024,19 @@
                 @test hdu.cards["ZCMPTYPE"] == "RICE_1" && hdu.cards["ZVAL1"] == 32 && hdu.cards["ZVAL2"] == bytepix && hdu.data == image
             end
             @test roundtrip(noise(Float32, 20, 10)).cards["ZVAL2"] == 4
+            #  cfitsio has no Rice of 64-bit integers, so their default is GZIP_2 for it
             large = Int64[i * j * 10^12 for i in 1:20, j in 1:5]
-            @testthrows ArgumentError "standard = :fitsv4" FITSFiles.HDU(Z, large)
-            hdu = roundtrip(large; standard = :fitsv4)
-            @test hdu.cards["ZVAL2"] == 8 && hdu.data == large
+            for image in (large, UInt64.(large) .+ 0x8000000000000000)
+                hdu = roundtrip(image)
+                @test hdu.cards["ZCMPTYPE"] == "GZIP_2" && !haskey(hdu.cards, "ZNAME1") && hdu.data == image
+                hdu = roundtrip(image; standard = :fitsv4)
+                @test hdu.cards["ZCMPTYPE"] == "RICE_1" && hdu.cards["ZVAL2"] == 8 && hdu.data == image
+            end
+            @test FITSFiles.HDU(Z, FITSFiles.HDU(FITSFiles.Image, large)).cards["ZCMPTYPE"] == "GZIP_2"
+            #  and an HDU that is made for the standard is written for cfitsio with GZIP_2
+            roundtrip(large; standard = :fitsv4)
+            again = rewrite(:cfitsio)
+            @test again.cards["ZCMPTYPE"] == "GZIP_2" && again.data == large
         end
 
         @testset "the blocks of Rice are of 16 or 32 pixels for the standard (Table 37)" begin
@@ -1062,6 +1071,62 @@
             roundtrip(image; compression = FITSFiles.HCompress())
             again = rewrite(:fitsv4)
             @test znames(again) == ["SCALE"] && again.data == image
+        end
+
+        @testset "the tiles of H-compress of the standard have any size (Sect. 10.4.4)" begin
+            compression = FITSFiles.HCompress()
+            #  (tiles that cfitsio does not have: of fewer than 4 pixels, of a row of pixels, and last tiles of fewer than 4 pixels)
+            for (shape, tile) in (((1, 1), (1, 1)), ((3, 3), (3, 3)), ((64, 1), (64, 1)), ((10, 9), (10, 4)), ((20, 10), (3, 10)), ((13, 13), (4, 4)))
+                image = Int16[7i - 3j for i in 1:shape[1], j in 1:shape[2]]
+                @testthrows ArgumentError "standard = :fitsv4" FITSFiles.HDU(Z, image; compression, tile)
+                hdu = roundtrip(image; compression, tile, standard = :fitsv4)
+                @test hdu.data == image && hdu.cards["ZCMPTYPE"] == "HCOMPRESS_1" && (hdu.cards["ZTILE1"], hdu.cards["ZTILE2"]) == tile
+            end
+            #  an image of one axis does not have two dimensions with either standard
+            for standard in (:cfitsio, :fitsv4)
+                @testthrows ArgumentError "two dimensions" FITSFiles.HDU(Z, Int16[1, 2, 3, 4, 5]; compression, standard)
+            end
+            #  a lossy compression of small tiles, with undefined pixels, and of quantized values
+            lossy = FITSFiles.HCompress(; scale = 2, smooth = true)
+            holes = Union{Missing, Int16}[smooth(Int16, 10, 9)[i, j] for i in 1:10, j in 1:9]
+            holes[2, 3] = holes[10, 9] = missing
+            got = roundtrip(holes, Card{<:Any}[Card("BLANK", -32768)]; compression = lossy, tile = (3, 4), standard = :fitsv4).data
+            @test isequal(ismissing.(got), ismissing.(holes)) && maximum(abs(Int(a) - Int(b)) for (a, b) in zip(got, holes) if !ismissing(a)) <= 30
+            #  a file that is read is compressed by Rice for cfitsio, which keeps its pixels, and has no masks
+            again = rewrite(:cfitsio)
+            @test again.cards["ZCMPTYPE"] == "RICE_1" && again.cards["ZVAL2"] == 2 && again.cards["STANDARD"] == "cfitsio" && !haskey(again.cards, "ZMASKCMP")
+            @test isequal(again.data, got)
+            values = noise(Float32, 10, 9); values[4, 4] = NaN
+            got = roundtrip(values; compression, tile = (3, 4), standard = :fitsv4).data
+            @test isnan(got[4, 4]) && hdu_maxdiff(got, values) < 2
+            again = rewrite(:cfitsio)
+            @test again.cards["ZCMPTYPE"] == "RICE_1" && again.cards["ZVAL2"] == 4 && isnan(again.data[4, 4]) && hdu_maxdiff(again.data, values) < 3
+            #  tiles that cfitsio has are compressed by H-compress as before
+            image = smooth(Int16, 10, 9)
+            roundtrip(image; compression, tile = (10, 9), standard = :fitsv4)
+            again = rewrite(:cfitsio)
+            @test again.cards["ZCMPTYPE"] == "HCOMPRESS_1" && again.data == image
+            #  an HDU that is made with small tiles is an error when it is written for cfitsio
+            made = FITSFiles.HDU(Z, image; compression, tile = (10, 4), standard = :fitsv4)
+            @testthrows ArgumentError "standard = :fitsv4" write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), made]; standard = :cfitsio)
+        end
+
+        @testset "GZIP and PLIO have no parameters for the standard (Sects. 10.4.2 and 10.4.3)" begin
+            image = smooth(Int16, 20, 10)
+            stray = ["ZNAME1" => "NOISEBIT", "ZVAL1" => 4]
+            for (compression, name) in ((Gzip{Int16}(), "GZIP_1"), (Gzip{Int16}(; shuffle = true), "GZIP_2"), (PLIO(; npix = 1), "PLIO_1"))
+                hdu = roundtrip(image; compression)
+                cards = getfield(hdu, :cards)
+                k = findfirst(card -> card.key == "ZCMPTYPE", cards)
+                splice!(cards, k + 1:k, [Card(key, value) for (key, value) in stray])
+                hdu.data[1] = 7
+                changed = copy(hdu.data)
+                write(path, [FITSFiles.HDU(Int16[], missing), hdu])
+                #  cfitsio's files keep them
+                @test algorithmkeys(fits(path)[2]) == stray
+                again = rewrite(:fitsv4)
+                @test isempty(algorithmkeys(again)) && again.cards["ZCMPTYPE"] == name && again.data == changed
+            end
         end
 
         #  the bytes of a file of a compressed image, whose ZCMPTYPE is another, and an image after it
