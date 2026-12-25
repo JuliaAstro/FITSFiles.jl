@@ -142,8 +142,10 @@ A compressed image or table is written as it was read, however it is read, unles
 - `checksum::Bool=false`: verify the DATASUM and CHECKSUM keywords of each HDU, with a warning if a sum is not the sum
   of the data or of the HDU (Sect. 4.4.2.7 of the standard)
 - `record::Bool=false`: structure the data as a list of records
-- `standard::Symbol`: the standard that the compressed images and tables are read with, `:cfitsio` or `:fitsv4`; if it is not given it is that which the keyword `STANDARD` of each header
-  records, or `:cfitsio` (see [`Base.write(io::IO, hdu::HDU)`](@ref))
+- `standard::Symbol`: the standard that the compressed images and tables are read with, `:cfitsio`, `:fitsv4`, or `:lenient`. `:lenient` reads whatever can be read, and logs no warnings,
+  also when the data are read later: `strict` is false, and each HDU is read with the standard of its header, as if `standard` were not given. A file that cannot be read, e.g., whose data
+  are cut short, is still an error, and `checksum = true` still warns. It is not a keyword of `HDU` or `write`. If `standard` is not given it is that which the keyword `STANDARD` of each header
+  records, or `:cfitsio` (see [`Base.write(io::IO, hdu::HDU)`](@ref)). One that is not that which `STANDARD` records is followed, with a warning. With `:fitsv4`, a BUNIT or TUNITn that is a unit as AIPS writes it, e.g., `JY`, is a warning
 - `scale::Bool=true`: apply the scale and zero keywords to the data; the data of a BSCALE of 1 and a BZERO of 0 are the stored
   values, e.g., the integers of an integer image, and the scaled values of 32- and 64-bit integers are `Float64`; an image of the offsets of Table 11 of the
   standard (BSCALE of 1 and BZERO of 2^15, 2^31, or 2^63 for 16-, 32-, or 64-bit integers, or -128 for bytes) is
@@ -156,6 +158,8 @@ A compressed image or table is written as it was read, however it is read, unles
   false
 """
 function fits(io::IO; kwds...)
+	#  A lenient read logs no warnings, neither those of the HDUs nor those of the file
+	get(kwds, :standard, nothing) === :lenient && return silence(() -> fits(io; strict = false, kwds..., standard = nothing))
 	#  A file that is compressed as a whole is uncompressed, and read from memory
 	kind = io isa Union{IOStream, IOBuffer} ? wholecompression(io) : nothing
 	if !isnothing(kind)

@@ -283,8 +283,11 @@ For compressed tables:
 | Gap before the heap that `THEAP` gives and `PCOUNT` does not count | is read, with a warning | is not read |
 
 The header of a compressed HDU that is written records which was followed in the keyword `STANDARD`, so the file is read without the keyword. A file that has no `STANDARD`, as those of CFITSIO and of
-other packages, is read as `:cfitsio` unless `standard = :fitsv4` is given. The keyword overrides the header. A file that is read with the wrong standard is often an error, but not always: the pixels of
-a dithered image and the values of complex columns are then wrong without one.
+other packages, is read as `:cfitsio` unless `standard = :fitsv4` is given. The keyword overrides the header, with a warning if the header records the other. A file that is read with the wrong standard
+is often an error, but not always: the pixels of a dithered image and the values of complex columns are then wrong without one, and, if the file has no `STANDARD`, without a warning.
+
+`standard = :lenient`, of `fits` and `read`, reads whatever can be read, and logs no warnings, also when the data are read later. It is not a third way to decompress: an HDU is read as its
+`STANDARD` says, or as `:cfitsio` writes it, and a file of `:fitsv4` that has no `STANDARD` is read with `standard = :fitsv4`.
 
 ```julia
 julia> write("standard.fits", [HDU(Int16[], missing), HDU(ZTable, (flux = [1.0 + 2.0im],); standard = :fitsv4)])

@@ -228,19 +228,21 @@ const UNIT_FUNCTIONS = ("log", "ln", "exp", "sqrt")
 	FITSFiles.register!(name => units, ...)
 	FITSFiles.register!(dict)
 
-Register `name` as another name of the units string `units` of the FITS Standard (Sect. 4.3), e.g., the names that AIPS writes:
+Register `name` as another name of the units string `units` of the FITS Standard (Sect. 4.3), e.g., the names of another program:
 
 ```julia
-FITSFiles.register!("DEGREES" => "deg", "SEC" => "s", "MILLIBARS" => "10**2 Pa")
+FITSFiles.register!("Degrees" => "deg", "SEC" => "s", "MBAR" => "10**2 Pa")
 ```
 
-A name of letters is the name of a unit anywhere in a units string, e.g., `DEGREES/SEC` is then `deg/s`. A name that has other
+A name of letters is the name of a unit anywhere in a units string, e.g., `Degrees/SEC` is then `deg/s`. A name that has other
 characters, e.g., `arc seconds`, is a whole units string. Names are case-sensitive, and are those of every backend (see
 [`parseunit`](@ref)), also of one that is loaded later. A package registers its names in its `__init__`.
 
 A registered name is read by `parseunit`, in the comment of a card, which is written with the name that it was read or made
 with, and in CUNITn of the world coordinates. It is not a unit of the Standard, so a BUNIT or TUNITn that has it is still a
-warning when read and an error when written, unless `check = false`.
+warning when read and an error when written, unless `check = false`. The units that AIPS writes need not be registered: they
+are registered for `standard = :cfitsio`, which takes them in BUNIT and TUNITn too (see [`Base.write(io::IO, hdu::HDU)`](@ref)).
+A name that is registered by `register!` comes before one of AIPS.
 
 It is an `ArgumentError`, and none of the names is registered, if a name is a units string of the Standard or a function of one,
 e.g., `S` (siemens) or `log`, if its units are not a units string of the Standard, or if it is registered as other units.
@@ -291,6 +293,9 @@ space, `.`, or `*`, and divided by `/`, which may begin the string. A unit is ra
 an integer following the unit, by a decimal number or a ratio in parentheses following the unit,
 or by `**` or `^` followed by an integer, a decimal number, or a ratio in parentheses.
 A scale factor, `10**k`, `10^k`, or `10+k`, is followed by a unit and returns a quantity.
+
+The units that AIPS writes, e.g., `JY`, `DEGREES`, and `HZ/SEC`, are registered for `standard = :cfitsio`, the default, so a whole string that is one of them is its unit, but not while an
+HDU of `standard = :fitsv4` is read or made. `MILLIBARS` is a quantity, `10**2 Pa`, and `UNCALIB`, `TURNS`, and `CENTIGRADE` are no unit of the Standard, so they are `nothing`.
 """
 parseunit(str::AbstractString) = parseunit(Val(:Unitful), str)
 
@@ -306,8 +311,12 @@ function parseunit(backend::Val, str::AbstractString)
 	unit = standardunit(backend, str)
 	isnothing(unit) || return unit
 	text = String(strip(str))
+	#  (the names that are registered by `register!` come before those of the standard that is followed)
 	expanded = expand(text)
-	expanded == text ? nothing : standardunit(backend, expanded)
+	unit = expanded == text ? nothing : standardunit(backend, expanded)
+	isnothing(unit) || return unit
+	aips = get(aipsunits(governing()), text, nothing)
+	isnothing(aips) ? nothing : standardunit(backend, aips)
 end
 
 #  The unit of a units string of the Standard, without the registered names, or nothing. The units of the strings are cached.

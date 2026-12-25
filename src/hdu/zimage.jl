@@ -89,7 +89,14 @@ function verify!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::A
     verifyaxes(mankeys, reskeys)
     verifyseed(mankeys, reskeys)
     verifyorigin(mankeys, reskeys)
+    verifyarraykeys(ZImage, mankeys, reskeys)
     cards
+end
+
+#  BUNIT is that of the image, so it is verified as that of an image that is not compressed is
+function verifyarraykeys(::Type{ZImage}, mankeys::AbstractDict, reskeys::AbstractDict)
+    verifystring(reskeys, r"^BUNIT$")
+    verifyunit(reskeys, r"^BUNIT$")
 end
 
 #  The keywords of the structure of the original image are those of a primary array, or those of an IMAGE extension, so a header does not have both (Sect. 10.1.2)
@@ -106,7 +113,7 @@ function verifyaxes(mankeys::AbstractDict, reskeys::AbstractDict)
         value isa Integer && value == 0 && @problem "ZNAXIS$d is 0, but the sizes of the axes of a compressed image are positive (Sect. 10.1.1). It is read as it is."
     end
 end
-verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); verifyseed(mankeys, reskeys); verifyorigin(mankeys, reskeys); cards)
+verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); verifyseed(mankeys, reskeys); verifyorigin(mankeys, reskeys); verifyarraykeys(ZImage, mankeys, reskeys); cards)
 
 #  The values of a floating-point image that are dithered have the seed of the dither, ZDITHER0, without which they are not those that were quantized (Sect. 10.2.1)
 function verifyseed(mankeys::AbstractDict, reskeys::AbstractDict)
@@ -166,6 +173,14 @@ function verify(::Type{ZImage}, fields::ZImageField, standard::Cfitsio)
     hascolumn(fields, "ZBLANK") || sentinel(standard, fields) != fields.image.miss || return nothing
     @warn "The integer image has ZBLANK, but the undefined pixels of integers are those of BLANK (Sect. 10.1.3). The pixels of ZBLANK are read as undefined, as cfitsio reads them. " *
         "Use standard = :fitsv4 to read those of BLANK."
+end
+
+#  The block sizes of Rice are those of Table 37, and cfitsio has others, which are decompressed all the same, which is said
+function verify(::Type{ZImage}, fields::ZImageField, ::FITSv4)
+    fields.algorithm == "RICE_1" || return nothing
+    blocksize = get(fields.parameters, "BLOCKSIZE", nothing)
+    isnothing(blocksize) || blocksize in RICEBLOCKSIZES ||
+        @warn "The block size of the Rice compression is $blocksize pixels, but it is $(join(RICEBLOCKSIZES, " or ")) (Table 37 of the standard). It is read as it is."
 end
 
 #  The image of an algorithm, a quantization, or masks that are not known cannot be decompressed (see `decodable`). An image of no axes has no data, but its table may have rows, whose
@@ -1170,7 +1185,7 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
     if isnothing(lazysource(image)) && !ismissing(image)
         cards = writewcs(ZImage, getfield(hdu, :cards), getfield(hdu, :wcs))
         mankeys, reskeys = getreservedkeys(cards)
-        cards = verify!(ZImage, cards, mankeys, reskeys)
+        cards = follow(verify!, target, ZImage, cards, mankeys, reskeys)
         format = DataFormat(ZImage, missing, mankeys)
         cards = verify!(ZImage, cards, format, mankeys)
         #  (the undefined values of the data are those of the standard of the HDU, whatever that of the write is)
@@ -1194,7 +1209,7 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
         end
         return writehdu(io, made; checksum, kwds...)
     end
-    invoke(writehdu, Tuple{IO, HDU{<:AbstractHDU}}, io, hdu; checksum, kwds...)
+    invoke(writehdu, Tuple{IO, HDU{<:AbstractHDU}}, io, hdu; checksum, standard, kwds...)
 end
 
 ####    The HDU of the image that is compressed, and the HDU that it is restored as
@@ -1209,7 +1224,7 @@ comments (Sect. 10.1.1 of the standard). The keywords are those of `HDU(ZImage, 
 function HDU(::Type{ZImage}, hdu::HDU{<:Union{Primary, Image}}; kwds...)
     data = hdu.data
     ismissing(data) && throw(ArgumentError("The HDU has no data, but a compressed image has an image."))
-    HDU(ZImage, data, getfield(hdu, :cards); kwds...)
+    HDU(ZImage, data, getfield(hdu, :cards); standard = inherited(getfield(hdu, :standard)), kwds...)
 end
 
 #  The keywords of the structure of the original image, which the Z keywords have, of the primary array or of the IMAGE extension, and of both
@@ -1259,6 +1274,6 @@ function HDU(type::Type{<:Union{Primary, Image}}, hdu::HDU{ZImage}; kwds...)
     data = hdu.data
     #  (an image of no pixels has no data, and an array of its size is the data of the HDU that is made, but an image of no axes has none)
     ismissing(data) && !isempty(size(hdu)) && (data = zeros(BITS2TYPE[cards["ZBITPIX"]], size(hdu)...))
-    HDU(type, data, append!(kards, sums); kwds...)
+    HDU(type, data, append!(kards, sums); standard = inherited(getfield(hdu, :standard)), kwds...)
 end
 HDU(hdu::HDU{ZImage}; kwds...) = HDU(haskey(getfield(hdu, :cards), "ZSIMPLE") ? Primary : Image, hdu; kwds...)

@@ -1169,7 +1169,7 @@ function DataFormat(::Type{Random}, data::U, mankeys::Dict{S, V}) where
 end
 
 function FieldFormat(::Type{Random}, format::DataFormat, reskeys::Dict{S, V},
-    data::U; record::Bool = false) where {U<:Union{Tuple, NamedTuple},
+    data::U; record::Bool = false, kwds...) where {U<:Union{Tuple, NamedTuple},
     S<:AbstractString, V<:ValueType}
 
     names = data isa NamedTuple ? [valuenames(groupnames(data)[1:end-1], Tuple(data)[1:end-1]); groupnames(data)[end]] :

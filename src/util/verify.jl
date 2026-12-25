@@ -195,12 +195,14 @@ end
 	verifyunit(keys, pattern)
 
 Warn if the value of a keyword of the dictionary `keys` that matches `pattern` is a character string that is
-not a units string (Sect. 4.3 of the standard). An empty string is not checked. The value is read and written
-as it is.
+not a units string (Sect. 4.3 of the standard). An empty string is not checked, nor, with `standard = :cfitsio`,
+a unit as AIPS writes it (see `AIPSUNITS`). The value is read and written as it is.
 """
 function verifyunit(keys::AbstractDict, pattern::Regex)
+	units = aipsunits(governing())
 	for (key, value) in keys
 		occursin(pattern, key) && value isa AbstractString && !isempty(strip(value)) || continue
+		haskey(units, strip(value)) && continue
 		#  exp(x) is a units string (Table 6), although it has no unit
 		argument = match(r"^exp *\((.*)\)$", strip(value))
 		isnothing(standardunit(Val(:Unitful), isnothing(argument) ? value : argument[1])) &&

@@ -155,7 +155,7 @@ function inheritwcs!(hdus::AbstractVector)
     for j in 2:length(hdus)
         isempty(inheritedwcscards(hdus, j)) && continue
         hdu = hdus[j]
-        hdus[j] = withwcs(hdu, makewcs(typeofhdu(hdu), wcscardsof(hdus, j)))
+        hdus[j] = withwcs(hdu, follow(makewcs, getfield(hdu, :standard), typeofhdu(hdu), wcscardsof(hdus, j)))
     end
     hdus
 end
