@@ -394,6 +394,16 @@ function verify!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys:
     verifykeys(Bintable, cards, mankeys, reskeys)
 end
 
+#  The keywords that scale an array, and that of its undefined values, are not used for a table (Sect. 4.4.2.5), but the header of a compressed
+#  image has those of the image
+function verifyunused(::Type{Bintable}, cards::Cards)
+    get(cards, "ZIMAGE", false) === true && return nothing
+    for key in ("BSCALE", "BZERO", "BLANK")
+        haskey(cards, key) && @problem "$key must not be used in a BINTABLE extension header (Sect. 4.4.2.5), since it describes " *
+            "an array, and the header describes a table. It is read as it is, and is not used."
+    end
+end
+
 #  The keywords that are in order and in fixed format, and the keywords of the fields (Sects. 4.4.1.2, 7.3.1, and 7.3.2)
 function verifykeys(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     #  PCOUNT and GCOUNT have the values 0 and 1 if they are missing, so the data can be read without them
@@ -492,6 +502,8 @@ function FieldFormat(::Type{Bintable}, mankeys::DataFormat, reskeys::Dict{S, V},
         unit_ = stringkey(reskeys, "TUNIT$j", "")
         disp  = stringkey(reskeys, "TDISP$j", "")
         dims  = parsedims(get(reskeys, "TDIM$j", nothing), j)
+        #  (without TDIMn, cfitsio takes rAw for strings of w characters)
+        isnothing(dims) && isnothing(pntr) && type <: AbstractString && accepting(governing()) && (dims = substrings(supp, leng))
         zero_ = offsetzero(type, scalekey(reskeys, "TZERO$j", type, 0.0f0))
         scale = scalekey(reskeys, "TSCAL$j", type, 1.0f0)
         null  = nullkey(reskeys, "TNULL$j", type)
@@ -505,6 +517,12 @@ function FieldFormat(::Type{Bintable}, mankeys::DataFormat, reskeys::Dict{S, V},
         k += byts
     end
     fields
+end
+
+#  The dimensions of the strings of a field whose TFORMn is rAw, which are r÷w strings of w characters, or nothing
+function substrings(supp::AbstractString, leng::Integer)
+    width = tryparse(Int, supp)
+    isnothing(width) || !(0 < width < leng) ? nothing : (width, div(leng, width))
 end
 
 #  The name of a field, which is the default if the name is empty, and which no other field has, since the columns of the data are named by
@@ -836,8 +854,8 @@ end
 #  field, whatever follows the data type: the largest number of elements of an array, which is not more than the arrays have, or the characters
 #  of the legacy form rAw (Sect. 7.3.2)
 function formcode(form)
-    m = form isa AbstractString ? match(r"^\s*(\d*)([PQ]?)([A-Z])", form) : nothing
-    isnothing(m) ? nothing : (isempty(m[1]) ? 1 : Base.parse(Int, m[1]), m[2], m[3])
+    m = form isa AbstractString ? match(r"^\s*(\d*)\s*([PQpq]?)([A-Za-z])", form) : nothing
+    isnothing(m) ? nothing : (isempty(m[1]) ? 1 : Base.parse(Int, m[1]), uppercase(m[2]), uppercase(m[3]))
 end
 
 #  The cards of the fields of an HDU that is made from data: the data are the fields, so a TFORMn or a TFIELDS that the cards give that is not the
@@ -1142,6 +1160,7 @@ function Base.read(io::IO, field::BinaryField, format::DataFormat,
         column = leng == 1 ? reshape(column, :) : column
     elseif type <: BitVector
         bytes = fieldbytes(io, begpos, L, M, length(field.slice), N)
+        verifybits(field, bytes, leng)
         column = BitVector[decode(BitVector, view(bytes, :, j), leng) for j = 1:N]
     elseif type <: AbstractString
         #  The strings of an array of strings, whose first dimension is the number of characters of each, are the characters of the field in
@@ -1480,6 +1499,7 @@ function readarrays(cells::F, io::IO, field::BinaryField, ::Type{T}, ::Type{P}, 
     descriptors = vec(fieldbytes(io, begpos, L, M, width, N))
     heap = begpos + format.heap
     heaplen = format.param - max(format.heap - L*N, 0)
+    verifylongest(field, P, descriptors, width, N)
     #  the position of the stream, which is moved only to an array that is not right after the one before, and is not known at first
     at = Ref(-1)
     map(1:N) do j
@@ -1507,7 +1527,9 @@ function readarray(io::IO, field::BinaryField, ::Type{T}, heap::Integer, K::Int,
     elseif T <: AbstractString
         decode(String, read(io, K))
     elseif T <: BitVector
-        decode(BitVector, read(io, nbytes), K)
+        bytes = read(io, nbytes)
+        verifybits(field, bytes, K)
+        decode(BitVector, bytes, K)
     else
         values = Vector{T}(undef, K)
         read!(io, values)
@@ -1515,6 +1537,26 @@ function readarray(io::IO, field::BinaryField, ::Type{T}, heap::Integer, K::Int,
         map!(ntoh, values, values)
         nullcomplex(setmissing(values, field.null))
     end
+end
+
+#  The largest number of elements of the arrays of a field is not more than the emax of its TFORMn (Sect. 7.3.5)
+function verifylongest(field::BinaryField, ::Type{P}, descriptors::Vector{UInt8}, width::Integer, N::Integer) where P <: Integer
+    emax = tryparse(Int, field.supp)
+    isnothing(emax) && return
+    longest = maximum(j -> Int(rawelement(P, descriptors, (j - 1)*width + 1, 1)), 1:N; init = 0)
+    longest > emax && @warn "The longest array of field $(field.name) has $longest elements, more than the largest number of elements, $emax, " *
+        "that its TFORM says (Sect. 7.3.5). The arrays are read as they are."
+    nothing
+end
+
+#  The bits after the end of a bit array, to the end of its last byte, are zeros (Sect. 7.3.3.1). The bytes are those of one array, or of the arrays of
+#  the rows, whose last axis is the row
+function verifybits(field::BinaryField, bytes::AbstractVecOrMat{UInt8}, count::Integer)
+    used, nbytes = count % 8, sizeofbitvector(count)
+    (used == 0 || nbytes == 0) && return
+    any(!iszero(bytes[nbytes, j] & (0xff >> used)) for j in axes(bytes, 2)) &&
+        @warn "The bits after the $count bits of field $(field.name) are not all 0 (Sect. 7.3.3.1). They are not read."
+    nothing
 end
 
 #  Is the array of the descriptor (`K`, `beg`) of row `j`, which has `nbytes` bytes, in the heap? A warning says that it is not (Sect. 7.3.5)

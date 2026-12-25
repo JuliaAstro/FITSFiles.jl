@@ -158,6 +158,8 @@
         @test value("F6.2", "  12.3") === 12.3
         @test value("E8.1", " 123E2  ") === 1230.0
         @test value("F6.0", "   123") === 123.0
+        #  cfitsio does not count the spaces in a number
+        @test value("I5", "1 2  ") === 12 && value("E8.1", "1 .5    ") === 1.5
         #  a value that is not a number of the standard is an error that names the value, the field, the row, and the format, whatever Julia reads
         for (form, text) in ["I5" => "0x1F ", "I5" => "1.5  ", "I5" => "1 2  ", "I5" => "1e2  ", "I5" => "+    ", "I5" => "-    ",
             "I5" => "1_0  ", "I5" => "NaN  ", "E8.1" => "NaN     ", "E8.1" => "Inf     ", "E8.1" => "1 .5    ",
@@ -165,7 +167,7 @@
             "E8.1" => "0x1F    ", "E8.1" => "1,5     ", "E8.1" => "1.5E3.2 ", "E8.1" => "1.5+3-2 "]
             kind = startswith(form, "I") ? "an integer" : "a real number"
             @test_throws ArgumentError("The value $(repr(text)) of field column1 in row 1 is not $kind of the format $form (Sect. 7.2.5).") value(
-                form, text)
+                form, text; standard = :fitsv4)
         end
         #  the row is the row of the value
         @testthrows ArgumentError r"in row 2 is not an integer" reread(tablebytes(fieldcards(["I4"], [1]), ["   1", "  x1"]))
@@ -594,7 +596,7 @@
         for form in ["i4", "Z4", "I", "A", "F6", "E8", "D8", "A4.2", "I4.1", "F4.1x", " I4", "I0", "A0", "F4.0.1", "E8.1.2", "I4.", "L1", "B8",
             "X1", "G8.3", "I-4", "F6.-2", "4I", "F.2", "AI4", "", "I99999999999999999999"]
             @testthrows ArgumentError r"TFORM1 must be a format of Table 15, Aw, Iw, Fw.d, Ew.d, or Dw.d, in upper case, with a width of at least 1 \(Sect. 7.2.1\)" reread(
-                tablebytes(header(form), ["   1"]))
+                tablebytes(header(form), ["   1"]); standard = :fitsv4)
         end
         @test_throws ArgumentError("TFORM1 must be a character string, but its value is 5.") reread(tablebytes(
             [kw("TFIELDS", 1), kw("TFORM1", 5), kw("TBCOL1", 1)], ["   1"]))

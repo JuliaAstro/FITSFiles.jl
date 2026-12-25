@@ -1263,7 +1263,8 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
             write(buffer, made; check = false)
             resum!(getfield(made, :cards), take!(buffer), target)
         end
-        return writehdu(io, made; checksum, kwds...)
+        #  (the header of the compressed image is verified with the standard that it is written with)
+        return writehdu(io, made; checksum, standard = Symbol(target), kwds...)
     end
     invoke(writehdu, Tuple{IO, HDU{<:AbstractHDU}}, io, hdu; checksum, standard, kwds...)
 end

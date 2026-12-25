@@ -519,10 +519,14 @@ function pack(header::Cards, cards::Cards, followed::Standard; compression = not
     index = Dict{String, Card}(card.key => card for card in header)
     #  the card of the keyword `zkey` that keeps the keyword `key` of the table, which has the value
     keep(key, zkey, value) = haskey(index, key) && index[key].value == value ? rename(index[key], zkey) : Card(zkey, value, haskey(index, key) ? index[key].comment : "")
+    #  (the keywords of the compression that are given are those that are made below, so that each is written once)
+    note(key) = haskey(index, key) ? index[key].comment : ""
     kards = Card{<:Any}[]
     for card in header
         key = card.key
-        if key == "NAXIS1"
+        if key in ("ZTABLE", "ZTILELEN", "ZNAXIS1", "ZNAXIS2", "ZPCOUNT") || occursin(r"^(ZFORM|ZCTYP)\d+$", key)
+            continue
+        elseif key == "NAXIS1"
             push!(kards, Card(key, 16 * length(fields), card.comment))
         elseif key == "NAXIS2"
             push!(kards, Card(key, cld(nrows, len), card.comment))
@@ -537,9 +541,9 @@ function pack(header::Cards, cards::Cards, followed::Standard; compression = not
             push!(kards, card)
         end
     end
-    push!(kards, Card("ZTABLE", true), Card("ZTILELEN", Int(len)), keep("NAXIS1", "ZNAXIS1", width), keep("NAXIS2", "ZNAXIS2", nrows), keep("PCOUNT", "ZPCOUNT", format.param))
+    push!(kards, Card("ZTABLE", true, note("ZTABLE")), Card("ZTILELEN", Int(len), note("ZTILELEN")), keep("NAXIS1", "ZNAXIS1", width), keep("NAXIS2", "ZNAXIS2", nrows), keep("PCOUNT", "ZPCOUNT", format.param))
     for j in 1:length(fields) push!(kards, keep("TFORM$j", "ZFORM$j", reskeys["TFORM$j"])) end
-    for j in 1:length(fields) push!(kards, Card("ZCTYP$j", algorithms[j])) end
+    for j in 1:length(fields) push!(kards, Card("ZCTYP$j", algorithms[j], note("ZCTYP$j"))) end
     record!(kards, followed)
 end
 
@@ -791,6 +795,8 @@ function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, standard::Un
         for j in 1:length(ufields.fields) cards["ZFORM$j"] = ureskeys["TFORM$j"] end
         haskey(umankeys, "THEAP") ? (cards["ZTHEAP"] = umankeys["THEAP"]) : haskey(cards, "ZTHEAP") && popat!(cards, "ZTHEAP")
         kards, bytes = compresstable(ufields, record!(cards, target), table, target)
+        get(kwds, :strict, true) && verifyhierarch(kards, target)
+        verifyrecords(kards, target)
         length(bytes) % BLOCKLEN == 0 || (bytes = vcat(bytes, zeros(UInt8, BLOCKLEN - length(bytes) % BLOCKLEN)))
         if outdated(kards, getfield(hdu, :data), checksum)
             buffer = IOBuffer()

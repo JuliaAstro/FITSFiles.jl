@@ -1,10 +1,15 @@
 ###  Parse functions
 
 """
-    Base.parse(::Type{Card}, image::AbstractString; strict = true, units = true)
+    Base.parse(::Type{Card}, image::AbstractString; strict = true, units = true, lenient = false)
 
-Parse 80 character card image from string buffer. A number with a lower case exponent letter
-(d or e) is not allowed by the standard, so it is an invalid card, unless `strict` is false.
+Parse 80 character card image from string buffer. A card in a form that the standard does not
+have is an invalid card, or commentary text, unless `strict` is false, when what CFITSIO reads is
+read: a lower case keyword, a number with a lower case exponent letter (d or e), a tab, a string
+without a closing quote, and a value indicator without a space, e.g., `X       =1`. With
+`lenient`, what else can be understood is read too: a lower case logical (t or f) and other control
+characters. With `keep`, as the cards of a header are read, such a card is written as the image
+that it was read from, unless it is changed, and otherwise in the form of the standard.
 The units of a number, i.e., a unit string in square brackets at the beginning of the comment,
 are the units of the value, unless `units` is false or the keyword is mandatory.
 
@@ -18,7 +23,55 @@ the sign of an integer zero is lost; and a number that is longer than before tak
 the comment, but may move the comment, and the end of the comment of a full card is lost.
 """
 function Base.parse(::Type{Card}, image::AbstractString; strict::Bool = true,
-	units::Union{Bool, Module} = true)
+	units::Union{Bool, Module} = true, lenient::Bool = false, keep::Bool = false)
+
+	card = parsecard(image; strict = true, units)
+	strict && !lenient && return card
+	tolerable(card, image) || return parsecard(image; strict = false, units)
+	tolerate(card, image; units, lenient, keep)
+end
+
+#  Whether the card that was parsed from the image as the standard says may be a card that other readers read: an invalid card, a CONTINUE card without a string, or a
+#  record that is commentary text although it has an equals sign after its keyword
+function tolerable(card::Card, image::AbstractString)
+	(length(image) == CARDLENGTH && isascii(image)) || return false
+	type = typename(card)
+	type == Invalid && return true
+	type == Comment || return false
+	card.key == CONTINUE_KEY || image[KEYLENGTH+1] == '=' && !(uppercase(card.key) in COMMENTARY)
+end
+
+#  The card of the image that is repaired to the form of the standard, which keeps the image, or `card`, if it cannot be read either
+function tolerate(card::Card, image::AbstractString; units, lenient::Bool, keep::Bool)
+	other = parsecard(repair(image; lenient); strict = false, units)
+	type = typename(other)
+	type == Invalid && return card
+	#  A CONTINUE card without a string, and a record with an equals sign that has no value, are commentary text as before
+	type == Comment && typename(card) != Invalid && return card
+	type == End && return card
+	keep && (other.format.image = String(image))
+	other
+end
+
+#  The image in the form that the standard has of a card that other readers read: a tab is a space, the keyword is in upper case, a space follows the equals sign,
+#  and a string without a closing quote ends at the end of the card. With `lenient`, other control characters are spaces, and a logical may be in lower case
+function repair(image::AbstractString; lenient::Bool = false)
+	text = replace(image, (lenient ? CONTROL_CHARS : '\t') => ' ')
+	#  (the card that is repaired has the length of a card, whose trailing spaces are not text)
+	fitted(text) = rpad(rstrip(text), CARDLENGTH)
+	key, rest = text[1:KEYLENGTH], text[(KEYLENGTH+1):end]
+	key = uppercase(key)
+	rstrip(key) in COMMENTARY && return key * rest
+	startswith(rest, "=") && !startswith(rest, EQUAL_TOKEN) && (rest = EQUAL_TOKEN * rest[2:end])
+	(startswith(rest, EQUAL_TOKEN) || key == CONTINUE_KEY) || return fitted(key * rest)
+	indicator, field = rest[1:2], rest[3:end]
+	occursin(OPEN_STRING_RE, field) && !occursin(CLOSED_STRING_RE, field) && (field = rstrip(field) * "'")
+	lenient && (field = replace(field, LOWER_LOGICAL_RE => uppercase))
+	fitted(key * indicator * field)
+end
+
+#  The card of an image as the standard says it is, but, with `strict = false`, numbers may have a lower case exponent letter
+function parsecard(image::AbstractString; strict::Bool, units::Union{Bool, Module} = true)
 	#  Parse Card image for keys, values, and comments. Construct Card.
 	#
 	#  Card is a parametric type containing Comment, Continue, End, Hierarch, History, and
@@ -81,14 +134,14 @@ end
 continued(card::Card) = basetype(typename(card)) in (Value, Continue) && card.format.ampr > 0
 
 """
-    Base.parse(::Type{Card}, image::AbstractString, previous; strict = true, units = true)
+    Base.parse(::Type{Card}, image::AbstractString, previous; strict = true, units = true, lenient = false, keep = false)
 
 Parse 80 character card image that follows the card `previous`, or `nothing`. A CONTINUE
 card that does not continue a string is commentary text.
 """
 function Base.parse(::Type{Card}, image::AbstractString, previous; strict::Bool = true,
-	units::Union{Bool, Module} = true)
-	card = parse(Card, image; strict, units)
+	units::Union{Bool, Module} = true, lenient::Bool = false, keep::Bool = false)
+	card = parse(Card, image; strict, units, lenient, keep)
 	if typename(card) == Continue && !(!isnothing(previous) && continued(previous))
 		card = Card(Comment, "CONTINUE", rstrip(image[(KEYLENGTH+1):end]), "",
 			CardFormat(true, 1, length(image) - KEYLENGTH))

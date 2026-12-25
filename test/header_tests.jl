@@ -74,8 +74,9 @@
     images = ["SIMPLE  =                    T", "BITPIX  =                    8", "NAXIS   =                    0",
               "HIERARCH ESO DET CHIP1 ID = 'ccd44' / ESO style", "HIERARCH key.subkey = 'value' / dotted key",
               "HIERARCH eso det gain = 2.5 / lowercase key", "HIERARCH ESO DET (X) = 1 / parentheses", "HIERARCH  key.sub2 = 3 / two spaces"]
-    #  they are read with a warning, since they do not follow the convention.
-    hdu = @test_logs (:warn, r"\"key.subkey\", \"eso det gain\", \"ESO DET \(X\)\", and 1 more have other characters") fits(header(images...))[1]
+    #  they are read with a warning with standard = :fitsv4, since they do not follow the convention, and cfitsio takes them.
+    hdu = @test_logs (:warn, r"\"key.subkey\", \"eso det gain\", \"ESO DET \(X\)\", and 1 more have other characters") fits(header(images...); standard = :fitsv4)[1]
+    @test_logs fits(header(images...))
     @test hdu.cards["ESO DET CHIP1 ID"] == "ccd44"
     @test hdu.cards["key.subkey"] == "value" && hdu.cards["KEY.SUBKEY"] == "value"
     @test hdu.cards["ESO DET GAIN"] == 2.5f0 && hdu.cards["ESO DET (X)"] == 1 && hdu.cards["KEY.SUB2"] == 3
@@ -100,11 +101,11 @@
 
     #  a card that is made with such a keyword is written only with strict = false, and one with the characters of a keyword is written.
     card = @test_logs Card("HIERARCH", "key.subkey", 1, "")
-    made = @test_logs (:warn, r"\"key.subkey\" has other characters") HDU(Int16[1 2; 3 4], Card{<:Any}[card])
+    made = @test_logs (:warn, r"\"key.subkey\" has other characters") HDU(Int16[1 2; 3 4], Card{<:Any}[card]; standard = :fitsv4)
     @testthrows ArgumentError "The HIERARCH keyword \"key.subkey\" has other characters" write(io, made)
     @test_logs write(io, made; strict = false)
     @test take!(io)[1:2880] == Vector{UInt8}(rpad(join(repr.(made.cards)) * rpad("END", 80), 2880))
-    @test_logs write(io, @test_logs(HDU(Int16[1 2; 3 4], Card{<:Any}[Card("HIERARCH", "eso det gain", 1, "")])))
+    @test_logs write(io, @test_logs(HDU(Int16[1 2; 3 4], Card{<:Any}[Card("HIERARCH", "eso det gain", 1, "")]; standard = :fitsv4)))
     take!(io)
 
     #  an HDU of every type that is made with such a keyword is warned about once, and is written only with strict = false, with no other warning.
@@ -114,12 +115,12 @@
             (Primary, (image,), (;)), (Image, (image,), (;)), (Primary, (missing,), (;)),
             (Bintable, ((a = Int32[1, 2],),), (;)), (Table, ((a = [1, 2],),), (;)), (Random, ((UU = Float32[1, 2], data = Float32[1 2; 3 4]),), (;)),
             (ZImage, (image,), (compression = FITSFiles.Rice{Int16}(; npix = 1),)), (ZTable, ((a = Int32[1, 2],),), (;)))
-        hdu_ = @test_logs (:warn, r"\"key.subkey\" has other characters") HDU(type, args..., cards(); kwds...)
-        list = type in (Primary, Random) ? [hdu_] : [HDU(Primary), hdu_]
+        hdu_ = @test_logs (:warn, r"\"key.subkey\" has other characters") HDU(type, args..., cards(); standard = :fitsv4, kwds...)
+        list = type in (Primary, Random) ? [hdu_] : [HDU(Primary; standard = :fitsv4), hdu_]
         @testthrows ArgumentError "only if strict = false" write(io, list)
         take!(io)
         @test_logs write(io, list; strict = false)
-        back = @test_logs (:warn, r"\"key.subkey\" has other characters") fits(IOBuffer(take!(io)))
+        back = @test_logs (:warn, r"\"key.subkey\" has other characters") fits(IOBuffer(take!(io)); standard = :fitsv4)
         @test back[end].cards["key.subkey"] == 1
         #  (a compressed table whose data are read and changed is compressed again when it is written)
         if type === ZTable
@@ -132,7 +133,7 @@
     #  the value of a lenient keyword can be changed, and the keyword is kept, without a warning, since no card is made.
     @test_logs (hdu.cards["KEY.SUBKEY"] = "other")
     write(io, hdu; strict = false)
-    changed = @test_logs (:warn, r"have other characters") fits(IOBuffer(take!(io)))[1]
+    changed = @test_logs (:warn, r"have other characters") fits(IOBuffer(take!(io)); standard = :fitsv4)[1]
     @test changed.cards["key.subkey"] == "other"
     @test repr(changed.cards[5]) == rpad("HIERARCH key.subkey = 'other' / dotted key", 80)
 
