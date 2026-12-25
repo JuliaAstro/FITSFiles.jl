@@ -122,11 +122,11 @@ The keywords of the HDU that is made are:
   the second have one pixel) of integers of 32 bits or less, or of the quantized values of a floating-point image: its `scale` and `divisor` are exclusive, and are `ZVAL` of `SCALE` as cfitsio has it: both are 0 for a lossless compression; a `scale` is a floating-point multiple of the RMS noise of each tile (the least of the 2nd, 3rd, and 5th order estimates of
   its background noise that cfitsio makes, `FITSFiles.hnoise`; the pixels that are `BLANK` are not counted), so the coefficients are divided by the integer that is the scale times the noise of the tile, rounded
   (`scale = 1.5`); and a `divisor` is the integer factor itself (`divisor = 4` divides by 4 in every tile). The factor of each tile is in its bytes, and `ZVAL1` is the `scale`, or minus the `divisor`,
-  which is kept when the data of an HDU that is read are compressed again. `smooth` is `ZVAL` of `SMOOTH`. A lossy compression can give pixels beyond the range of their type, e.g., below 0 for a faint
+  which is kept when the data of an HDU that is read are compressed again. `smooth` is `ZVAL` of `SMOOTH`, which CFITSIO has and Table 39 of the standard does not, so it is only for `standard = :cfitsio`. A lossy compression can give pixels beyond the range of their type, e.g., below 0 for a faint
   unsigned image, which are read as the limit of the range, as CFITSIO reads those of 8 and 16 bits.
-  `PLIO` has no negative integers, so the unsigned 16-bit integers (`UInt16`, stored as `Int16` with `BZERO = 32768`) are stored 32768 higher in its tiles, which cfitsio does too (the standard does not say it),
+  `PLIO` has no negative integers, so with `standard = :cfitsio` the unsigned 16-bit integers (`UInt16`, stored as `Int16` with `BZERO = 32768`) are stored 32768 higher in its tiles, as cfitsio does,
   and are lowered when the tiles are read: the tiles are those of cfitsio, and the files of each are read by the other. An undefined pixel (`BLANK`) of such an image is kept by this package, but
-  cfitsio compares `BLANK` with the raised integers, so it does not see it.
+  cfitsio compares `BLANK` with the raised integers, so it does not see it. The standard has no such shift, so with `standard = :fitsv4` only the unsigned integers of 32768 and more are compressed by `PLIO`.
 - `tile`: the size of the tiles, the first axis whole and one of the others if it is `nothing`; a shorter tuple has 1 for the other axes.
   The tiles of `HCompress` are of two dimensions of 4 pixels or more with `standard = :cfitsio`, and so is the last tile of each axis, as cfitsio has it (it refuses a smaller tile, and cannot read a tile of one pixel); the error
   of a tile that is too small says the size that cfitsio would use. With `standard = :fitsv4` they have any size, since the standard does not limit it. The default tile of `HCompress` is cfitsio's: the whole first axis, and all of the rows if there are 30 or fewer, or 16 (14 to 30 if the
@@ -137,7 +137,7 @@ The keywords of the HDU that is made are:
   pixels, as cfitsio does it. A negative `quantize` is an absolute scale: the scale of every tile is its absolute value (`quantize = -0.01` is a step of 0.01 whatever the noise, and then only the range
   of the tile is used), which is `FZQVALUE` as well. If it is `nothing`, or 0 (as in `fits_set_quantize_level` of cfitsio), the values are not quantized, which is only for `Gzip`, and they are compressed without loss. A tile that cannot be quantized (a single pixel, an infinite value,
   a noise of 0, or a range of more than 2^32 of the scale) is compressed without loss by gzip, as cfitsio does, in the column `GZIP_COMPRESSED_DATA`, with a `ZSCALE` and a `ZZERO` of 0.
-  The `ZQUANTIZ = 'NONE'` that cfitsio writes for floating-point values that are not quantized is not a value of the standard (Sect. 10.2.1), and is read with a warning.
+  The `ZQUANTIZ = 'NONE'` that cfitsio writes for floating-point values that are not quantized is not a value of the standard (Sect. 10.2.1), and is read with a warning with `standard = :fitsv4`.
   The integers, the scales, and the zeros of the tiles are exactly those of cfitsio, for 2700 more images of 5 absolute scales, and for 1440 images of `Float32` and `Float64` of 10 tile shapes, 8 kinds of values (with `NaN`, zeros, and a wide range),
   3 quantization levels, and 3 dithers, but for one thing: cfitsio fuses a multiplication and an addition in the 5th order noise and in the zero of the undefined pixels (on the processors of Apple and
   of ARM that were tested, as the compilers do), and so does Julia here (`fma`), where the cfitsio of a processor that does not may differ in the last bits of `ZSCALE` and `ZZERO`. The same holds for `HCompress`, whose
@@ -238,6 +238,7 @@ julia> open("plain.fits", "w") do io
 ## CFITSIO and the FITS Standard
 
 The compressed images and tables that CFITSIO writes differ from the text of the FITS Standard 4.0, and the keyword `standard` says which of the two is followed, `:cfitsio` (the default) or `:fitsv4`.
+Each reads and writes its own behaviour only, and what of a header is that of the other is a warning when it is read.
 For compressed images:
 
 | | `:cfitsio` | `:fitsv4` |
@@ -248,14 +249,18 @@ For compressed images:
 | Random numbers of a tile are started again at | 10000 | 500 |
 | `dither = 2` with `HCompress` | is not written | is written without loss (a scale of 0) |
 | `RICE_1` of 64-bit integers (`Rice{Int64}`) | is not written | is written |
-| `ZQUANTIZ = 'NONE'` of a file of CFITSIO | is kept when it is written again | is removed |
+| `ZQUANTIZ = 'NONE'` of a file of CFITSIO | is read, and kept when it is written again | is a warning, and removed. With `ZSCALE`, the image is not read |
 | Blocks of `RICE_1` other than 16 or 32 pixels (`BLOCKSIZE`) | are written | are not written (Table 37) |
 | Tiles of `HCompress` of fewer than 4 pixels on an axis | are not written | are written (Sect. 10.4.4) |
-| `divisor` of `HCompress`, a negative `SCALE` | is written | is not written (Table 39) |
-| `SMOOTH = 0` of `HCompress` | is written | is not written |
+| `divisor` of `HCompress`, a negative `SCALE` | is written | is a warning when read, and is not written (Table 39) |
+| `SMOOTH` of `HCompress` | is written, and the image is smoothed | is not written. `SMOOTH` that is not 0 is a warning, and the image is not smoothed |
+| `ZVALi` that is a number in a string | is that number | is that number, with a warning |
+| Column `UNCOMPRESSED_DATA` | has the tiles that are not compressed | is a warning, and is not read |
+| Unsigned 16-bit images with `PLIO_1` | are shifted by 32768 | are not shifted: the values below 32768 are not written, and a file that CFITSIO shifted is a warning, and an error where its integers are not 16-bit |
+| `BYTEPIX = 8` of `RICE_1` | is read, with a warning | is read |
 | `ZNAMEi` and `ZVALi` of `GZIP_1`, `GZIP_2`, and `PLIO_1` in a file | are kept when it is written again | are removed (Sects. 10.4.2 and 10.4.3) |
 | 32-bit pixels of a lossy `HCompress` beyond their range | wrap | are the limit of the range |
-| `ZCMPTYPE = 'RICE_ONE'` | is read as `RICE_1` | is not read |
+| `ZCMPTYPE = 'RICE_ONE'` | is read as `RICE_1` | is a warning, and is not read |
 | `ZBLANK` of an integer image | has the undefined pixels, with a warning if they are not those of `BLANK` | is not used: they are those of `BLANK` |
 | `EXTNAME = 'COMPRESSED_IMAGE'`, which CFITSIO gives an image that has no name | is not restored by `HDU(hdu)` | is restored |
 
@@ -278,6 +283,8 @@ For compressed tables:
 | Complex numbers with `GZIP_2` | not shuffled (but `ComplexF32` arrays of variable length, as 8 bytes) | shuffled, each part |
 | Default algorithm of complex numbers | `GZIP_1` | `GZIP_2` |
 | `RICE_1` of 64-bit integers | is not written | is written |
+| `RICE_1` of a column of 64-bit integers that is read | is read, with a warning | is read |
+| Column of no bytes without `ZCTYPn` | is read | is read, with a warning |
 | `FZALGOR = 'GZIP'` | is `GZIP_1` | is disregarded |
 | `FZTILELN` that is a number in a string | is that number | is disregarded |
 | Gap before the heap that `THEAP` gives and `PCOUNT` does not count | is read, with a warning | is not read |
@@ -287,7 +294,8 @@ other packages, is read as `:cfitsio` unless `standard = :fitsv4` is given. The 
 is often an error, but not always: the pixels of a dithered image and the values of complex columns are then wrong without one, and, if the file has no `STANDARD`, without a warning.
 
 `standard = :lenient`, of `fits` and `read`, reads whatever can be read, and logs no warnings, also when the data are read later. It is not a third way to decompress: an HDU is read as its
-`STANDARD` says, or as `:cfitsio` writes it, and a file of `:fitsv4` that has no `STANDARD` is read with `standard = :fitsv4`.
+`STANDARD` says, or as `:cfitsio` writes it, and a file of `:fitsv4` that has no `STANDARD` is read with `standard = :fitsv4`. What CFITSIO has and can only be read one way, the name `RICE_ONE`, the
+column `UNCOMPRESSED_DATA`, and `ZQUANTIZ = 'NONE'`, is read by `:lenient` even if the header records `fitsv4`.
 
 ```julia
 julia> write("standard.fits", [HDU(Int16[], missing), HDU(ZTable, (flux = [1.0 + 2.0im],); standard = :fitsv4)])
@@ -302,10 +310,9 @@ The keyword is that of `fits`, `read`, `HDU`, and `write`. An HDU keeps the stan
 is lossy for a quantized image. The image or table that is restored from a compressed HDU has no `STANDARD`. A keyword `STANDARD` of the header that has another meaning is kept, and then the standard
 is not recorded.
 
-CFITSIO reads the files of `:cfitsio`, and those of `:fitsv4` that do not differ. It cannot read 64-bit compressed images. `RICE_1` of 64-bit integers is read with either standard. CFITSIO writes
+CFITSIO reads the files of `:cfitsio`, and those of `:fitsv4` that do not differ. It cannot read 64-bit compressed images. CFITSIO writes
 `GZIP_2` for the complex numbers of the columns of a fixed size, and cannot decompress it, so a table that has such a column is written again with `GZIP_1`. An image with `RICE_1` of 64-bit integers
-that is written for `:cfitsio` has `BYTEPIX = 4`, or `GZIP_2` for 64-bit images. The unsigned 16-bit images that are compressed by `PLIO_1` are shifted as CFITSIO has them with either standard, which
-the text does not say.
+that is written for `:cfitsio` has `BYTEPIX = 4`, or `GZIP_2` for 64-bit images.
 
 ## Threads
 

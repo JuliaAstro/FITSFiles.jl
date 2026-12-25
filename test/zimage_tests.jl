@@ -58,9 +58,10 @@
     end
 
     @testset "floating point, not quantized" begin
-        #  cfitsio says ZQUANTIZ = 'NONE', which is not a value of the standard (Sect. 10.2.1), so it is read with a warning
+        #  cfitsio says ZQUANTIZ = 'NONE', which is not a value of the standard (Sect. 10.2.1), so it is read with a warning for :fitsv4 only
         for name in ("gzip1_float32_lossless", "gzip2_float64_lossless")
-            hdu = @test_logs (:warn, r"ZQUANTIZ is \"NONE\"") match_mode = :any compressed(name)
+            @test_logs (:warn, r"ZQUANTIZ is 'NONE'") match_mode = :any fits(joinpath(dir, name * ".fits"); standard = :fitsv4)
+            hdu = @test_logs compressed(name)
             data = hdu.data
             @test isequal(data, expected(name)) && eltype(data) == eltype(expected(name))
             #  the file that is written from it has the same values
@@ -964,11 +965,9 @@
             #  the standard keeps the pixels of 0.0 of a compression without loss
             hdu = roundtrip(image; compression = FITSFiles.HCompress(), dither = 2, tile = (40, 4), standard = :fitsv4)
             @test hdu.data[5, 1] == hdu.data[40, 12] == 0 && isnan(hdu.data[2, 3]) && hdu_maxdiff(hdu.data, image) < 5
-            #  the unsigned 16-bit integers of PLIO are those of cfitsio with either standard, which the text does not say
+            #  the unsigned 16-bit integers of PLIO are shifted for cfitsio only (see "each standard has its own behaviour")
             unsigned = UInt16[40000 2; 3 65535]
-            for standard in (:cfitsio, :fitsv4)
-                @test roundtrip(unsigned; compression = PLIO(npix = 1), standard).data == unsigned
-            end
+            @test roundtrip(unsigned; compression = PLIO(npix = 1)).data == unsigned
         end
 
         @testset "ZQUANTIZ = 'NONE' of cfitsio is not written for the standard (Sect. 10.2.1)" begin
@@ -1009,11 +1008,13 @@
                 if T == Int32
                     #  cfitsio wraps the integers of 32 bits, and the standard does not
                     @test got == values .% Int32
-                    @test vec(fits(path; standard = :fitsv4)[2].data) == clamp.(values, Int32)
                 else
                     @test got == Int.(clamp.(values, S)) .+ zero_
-                    @test vec(fits(path; standard = :fitsv4)[2].data) == got
                 end
+                #  :fitsv4 does not smooth, which Table 39 does not have
+                plain = exact(bytes, false)
+                text = vec(silently(() -> fits(path; standard = :fitsv4)[2].data))
+                @test text == (T == Int32 ? clamp.(plain, Int32) : Int.(clamp.(plain, S)) .+ zero_)
             end
         end
 
@@ -1059,7 +1060,7 @@
             znames(hdu) = [value for (key, value) in algorithmkeys(hdu) if startswith(key, "ZNAME")]
             @test znames(roundtrip(image; compression = FITSFiles.HCompress())) == ["SCALE", "SMOOTH"]
             @test znames(roundtrip(image; compression = FITSFiles.HCompress(), standard = :fitsv4)) == ["SCALE"]
-            @test znames(roundtrip(image; compression = FITSFiles.HCompress(; scale = 2, smooth = true), standard = :fitsv4)) == ["SCALE", "SMOOTH"]
+            @testthrows ArgumentError "Table 39 has no SMOOTH" FITSFiles.HDU(Z, image; compression = FITSFiles.HCompress(; scale = 2, smooth = true), standard = :fitsv4)
             divisor = FITSFiles.HCompress(; divisor = 8, smooth = true)
             @testthrows ArgumentError "0.0 or larger (Table 39)" FITSFiles.HDU(Z, image; compression = divisor, standard = :fitsv4)
             @testthrows ArgumentError "Table 39" write(IOBuffer(), FITSFiles.HDU(Z, image; compression = divisor); standard = :fitsv4)
@@ -1087,7 +1088,7 @@
                 @testthrows ArgumentError "two dimensions" FITSFiles.HDU(Z, Int16[1, 2, 3, 4, 5]; compression, standard)
             end
             #  a lossy compression of small tiles, with undefined pixels, and of quantized values
-            lossy = FITSFiles.HCompress(; scale = 2, smooth = true)
+            lossy = FITSFiles.HCompress(; scale = 2)
             holes = Union{Missing, Int16}[smooth(Int16, 10, 9)[i, j] for i in 1:10, j in 1:9]
             holes[2, 3] = holes[10, 9] = missing
             got = roundtrip(holes, Card{<:Any}[Card("BLANK", -32768)]; compression = lossy, tile = (3, 4), standard = :fitsv4).data
@@ -1156,6 +1157,102 @@
             #  the standard does not have the name
             text = fits(path; standard = :fitsv4)
             @testthrows ArgumentError "read as RICE_1 with standard = :cfitsio" text[2].data
+        end
+
+        @testset "each standard has its own behaviour" begin
+            image = smooth(Int16, 20, 10)
+            primary = FITSFiles.HDU(Int16[], missing)
+            file(hdu; kwds...) = write(path, [primary, hdu]; kwds...)
+            #  the file of an HDU whose cards are changed, which cfitsio's files have
+            function altered(changes...)
+                #  (the file is written again from data that are in memory)
+                hdu = fits(path; access = :memory)[2]
+                cards = getfield(hdu, :cards)
+                for (key, value) in changes
+                    cards[key] = value
+                end
+                hdu.data[1] += one(eltype(hdu.data))
+                hdu.data[1] -= one(eltype(hdu.data))
+                file(hdu)
+            end
+
+            @testset "the name RICE_ONE" begin
+                relabelled("RICE_ONE")
+                @test_logs (:warn, r"the name that cfitsio has for RICE_1") match_mode = :any fits(path; standard = :fitsv4)
+                @test_logs fits(path)
+                #  :lenient reads it, whatever the header records
+                file(FITSFiles.HDU(Z, image); standard = :fitsv4)
+                bytes = read(path)
+                k = findfirst(Vector{UInt8}("'RICE_1'  "), bytes)
+                bytes[k] = Vector{UInt8}("'RICE_ONE'")
+                write(path, bytes)
+                @test_logs (:warn, r"the name that cfitsio has") match_mode = :any fits(path)
+                @testthrows ArgumentError "cannot be decompressed" silently(() -> fits(path))[2].data
+                @test (@test_logs fits(path; standard = :lenient))[2].data == image
+                @test (@test_logs fits(path; standard = :lenient, access = :memory))[2].data == image
+            end
+
+            @testset "SMOOTH and a negative SCALE of H-compress (Table 39)" begin
+                pixels_ = smooth(Int32, 32, 32)
+                plain = roundtrip(pixels_; compression = FITSFiles.HCompress(; scale = 8)).data
+                smoothed = roundtrip(pixels_; compression = FITSFiles.HCompress(; scale = 8, smooth = true)).data
+                @test smoothed != plain
+                hdus = @test_logs (:warn, r"SMOOTH is 1, a parameter of cfitsio") match_mode = :any fits(path; standard = :fitsv4)
+                @test silently(() -> hdus[2].data) == plain
+                @test (@test_logs fits(path))[2].data == smoothed
+                divided = roundtrip(pixels_; compression = FITSFiles.HCompress(; divisor = 8)).data
+                hdus = @test_logs (:warn, r"SCALE is -8") match_mode = :any fits(path; standard = :fitsv4)
+                @test silently(() -> hdus[2].data) == divided
+                @test (@test_logs fits(path))[2].data == divided
+            end
+
+            @testset "numbers that are character strings (Tables 37 and 39)" begin
+                roundtrip(image)
+                altered("ZVAL1" => "32", "ZVAL2" => "2")
+                @test (@test_logs fits(path))[2].data == image
+                hdus = @test_logs (:warn, r"ZVAL1, ZVAL2 are character strings") match_mode = :any fits(path; standard = :fitsv4)
+                @test silently(() -> hdus[2].data) == image
+                converted = silently(() -> fits(IOBuffer(serialized(fits(path); standard = :fitsv4))))[2]
+                @test (converted.cards["ZVAL1"], converted.cards["ZVAL2"]) == (32, 2) && converted.data == image
+            end
+
+            @testset "the column UNCOMPRESSED_DATA" begin
+                cards = Card{<:Any}[Card("ZIMAGE", true), Card("ZBITPIX", 16), Card("ZNAXIS", 1), Card("ZNAXIS1", 3), Card("ZCMPTYPE", "RICE_1")]
+                table = (COMPRESSED_DATA = [UInt8[]], UNCOMPRESSED_DATA = [Int16[4, 5, 6]])
+                write(path, [primary, FITSFiles.HDU(FITSFiles.Bintable, table, cards; variable = (; COMPRESSED_DATA = "P", UNCOMPRESSED_DATA = "P"))])
+                @test (@test_logs fits(path))[2].data == [4, 5, 6]
+                hdus = @test_logs (:warn, r"UNCOMPRESSED_DATA of cfitsio is not one of the columns") match_mode = :any fits(path; standard = :fitsv4)
+                @testthrows inloop "read with standard = :cfitsio" hdus[2].data
+                #  :lenient reads it, whatever the header records
+                write(path, [primary, FITSFiles.HDU(FITSFiles.Bintable, table, [cards; Card("STANDARD", "fitsv4")]; variable = (; COMPRESSED_DATA = "P", UNCOMPRESSED_DATA = "P"))])
+                @test (@test_logs fits(path; standard = :lenient))[2].data == [4, 5, 6]
+            end
+
+            @testset "the shift of the unsigned 16-bit integers of PLIO" begin
+                high, low = UInt16[40000 32768; 50000 65535], UInt16[2 3; 4 32767]
+                for unsigned in (high, low)
+                    @test roundtrip(unsigned; compression = PLIO(npix = 1)).data == unsigned
+                    hdus = @test_logs (:warn, r"cfitsio adds 32768") match_mode = :any fits(path; standard = :fitsv4)
+                    if unsigned == high
+                        @testthrows inloop "cfitsio shifts the integers" hdus[2].data
+                    else
+                        @test hdus[2].data == unsigned .+ 0x8000
+                    end
+                end
+                #  the standard compresses the stored integers, which are not negative for the values of 32768 and more
+                @test roundtrip(high; compression = PLIO(npix = 1), standard = :fitsv4).data == high
+                @test (@test_logs fits(path))[2].data == high
+                made = FITSFiles.HDU(Z, low; compression = PLIO(npix = 1), standard = :fitsv4)
+                @testthrows ArgumentError "whose stored integers are negative" file(made)
+            end
+
+            @testset "Rice of 64-bit integers" begin
+                large = Int64[typemax(Int64) 0; -1 7]
+                file(FITSFiles.HDU(Z, large; compression = Rice{Int64}(npix = 1), standard = :fitsv4))
+                @test_logs fits(path)
+                @test_logs (:warn, r"BYTEPIX is 8, but cfitsio has no Rice") match_mode = :any fits(path; standard = :cfitsio)
+                @test silently(() -> fits(path; standard = :cfitsio)[2].data) == large
+            end
         end
 
         @testset "a file of an image of an algorithm that is not known is read (Table 36)" begin
