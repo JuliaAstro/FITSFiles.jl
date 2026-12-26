@@ -39,7 +39,8 @@ end
 
 #  HIERARCH keywords that have other characters than those of a keyword are read and made, as other readers accept them, but do not follow the ESO convention, which is
 #  a warning when a header is read or an HDU is made, and an error when it is written, unless `strict` or `check` is false (see `problem`)
-function verifyhierarch(cards::Cards)
+verifyhierarch(cards::Cards, ::Cfitsio) = nothing
+function verifyhierarch(cards::Cards, ::FITSv4)
 	keys = [card.key for card in cards if typename(card) <: Hierarch && !occursin(HIERARCH_TOKENS, card.key)]
 	if !isempty(keys)
 		named = join(repr.(first(keys, 3)), ", ") * (length(keys) > 3 ? ", and $(length(keys) - 3) more" : "")
@@ -51,7 +52,7 @@ end
 
 #  The verification of the cards of an HDU that is made. An HDU that is made for a write (the table that a `ZTable` compresses) is not verified, since the write
 #  verifies the cards that it writes
-verifymade(::Type, cards::Cards) = haskey(task_local_storage(), STRICTWRITE) ? nothing : verifyhierarch(cards)
+verifymade(::Type, cards::Cards, standard::Standard) = haskey(task_local_storage(), STRICTWRITE) ? nothing : verifyhierarch(cards, standard)
 
 """
 	verifyindexes(cards)
@@ -63,14 +64,121 @@ check is turned off (see `problem`).
 function verifyindexes(cards::Cards)
 	for card in cards
 		key = card.key
-		m = match(r"^(.*?)(0[0-9]+)$", key)
+		#  (the keywords of a WCS may have a version letter after the index)
+		m = match(r"^(.*?)(0[0-9]+)([A-Z]?)$", key)
 		isnothing(m) && continue
-		key in MANDATORYKEYS || key in RESERVEDKEYS || m[1] in MANDATORYKEYS || m[1] in RESERVEDKEYS || continue
+		m[1] in WCSROOTS || isempty(m[3]) && (m[1] in MANDATORYKEYS || m[1] in RESERVEDKEYS) || continue
 		key in MANDATORYKEYS || key in RESERVEDKEYS || @problem "$key is the keyword $(m[1]) with the index $(m[2]), but the index of a keyword is a positive integer without " *
 			"leading zeros (Sect. 4.1.2.1). It is read as an ordinary keyword."
 	end
 	nothing
 end
+
+####    What other readers take, and what of the records the standard does not allow
+
+#  Whether the standard that is followed has the card as it is: not an invalid card, nor one that is read in a form that other readers take (see `repair`) and
+#  that it does not take
+readable(card::Card, standard::Standard) = typename(card) != Invalid && (isempty(card.format.image) || tolerated(standard, card.format.image))
+#  cfitsio takes what is repaired without `lenient`, and the standard takes a record that is commentary text as it says
+tolerated(::Cfitsio, image::AbstractString) = typename(parse(Card, image; strict = false, keep = true)) != Invalid
+tolerated(::FITSv4, image::AbstractString) = typename(parse(Card, image)) != Invalid && all(c -> ' ' <= c <= '~', image)
+
+#  What of the records of a header the standard that is followed does not have (Sects. 4.1 and 4.2): records that it does not read, mandatory keywords
+#  that are repeated, and, for the text of the standard, long strings of its keywords
+function verifyrecords(cards::Cards, standard::Standard)
+	invalid = unique(card.key for card in cards if !readable(card, standard))
+	isempty(invalid) || problem("The record$(length(invalid) == 1 ? " of the keyword" : "s of the keywords") $(listed(invalid)) " *
+		"$(length(invalid) == 1 ? "is" : "are") not of the form of a keyword record (Sects. 4.1 and 4.2). It is read as it is.")
+	verifyrepeats(cards)
+	verifylongstrings(cards, standard)
+end
+
+listed(keys) = join(repr.(first(keys, 3)), ", ") * (length(keys) > 3 ? ", and $(length(keys) - 3) more" : "")
+
+#  A mandatory keyword appears once (Sect. 4.1.2.3)
+function verifyrepeats(cards::Cards)
+	seen, repeated = Set{String}(), String[]
+	for card in cards
+		typename(card) <: Value && isrootkey(MANDATORYKEYS, card.key) || continue
+		card.key in seen ? push!(repeated, card.key) : push!(seen, card.key)
+	end
+	isempty(repeated) || problem("The mandatory keyword$(length(repeated) == 1 ? "" : "s") $(listed(unique(repeated))) " *
+		"appear$(length(repeated) == 1 ? "s" : "") more than once (Sect. 4.1.2.3). The cards are read as they are.")
+	nothing
+end
+
+#  CONTINUE is not used with the keywords that the standard defines, none of which is declared to be a long string (Sect. 4.2.1.2), but cfitsio continues any string
+verifylongstrings(cards::Cards, ::Cfitsio) = nothing
+function verifylongstrings(cards::Cards, ::FITSv4)
+	long = String[cards[j].key for j in 1:length(cards)-1 if typename(cards[j]) <: Value && continued(cards[j]) &&
+		typename(cards[j+1]) == Continue && isstandardkey(cards[j].key)]
+	isempty(long) || problem("The string$(length(long) == 1 ? "" : "s") of $(listed(long)) $(length(long) == 1 ? "is" : "are") continued with CONTINUE, which is not " *
+		"used with the keywords that the Standard defines (Sect. 4.2.1.2). It is read as it is.")
+	nothing
+end
+isstandardkey(key::AbstractString) = isrootkey(MANDATORYKEYS, key) || isrootkey(RESERVEDKEYS, key) || isrootkey(WCSROOTS, key)
+
+#  The conventions that are not part of the FITS Standard 4.0, which the text of the standard reads with a warning. HIERARCH is taken to be part of it
+verifyconventions(cards::Cards, ::Cfitsio) = nothing
+function verifyconventions(cards::Cards, ::FITSv4)
+	ctypes = String[card.value for card in cards if occursin(CTYPEKEY, card.key) && card.value isa AbstractString]
+	found = String[]
+	get(cards, "INHERIT", false) === true && push!(found, "INHERIT")
+	any(hassip, ctypes) && push!(found, "the SIP distortion")
+	for code in ("TPV", "TNX", "ZPX")
+		any(ctype -> endswith(rstrip(ctype), "-" * code), ctypes) && push!(found, "the $code projection")
+	end
+	isempty(ctypes) && !isnothing(dssvalues(cards)) && push!(found, "the plate solution of the DSS")
+	isempty(found) || @warn "The header uses $(join(found, ", ", ", and ")), which the FITS Standard 4.0 does not define. The header is read as the convention says."
+	nothing
+end
+
+#  The names of XTENSION that cfitsio takes for those of the standard, which are those of older images and binary tables
+const XTENSIONALIASES = Dict("IUEIMAGE" => "IMAGE", "A3DTABLE" => "BINTABLE", "3DTABLE" => "BINTABLE")
+#  The TFORMn of a binary table that cfitsio takes, which may be in lower case and have spaces before it
+const BINARYVARIANT = r"^\s*(\d*)\s*([PQpq]?)([LXBIJKAEDCMlxbijkaedcm])(.*)$"
+#  The keywords of numbers that the data are read with, which cfitsio takes from a string
+const NUMERICKEYS = r"^(BSCALE|BZERO|BLANK|DATAMIN|DATAMAX|PSCAL\d+|PZERO\d+|TSCAL\d+|TZERO\d+|TNULL\d+)$"
+
+#  Change the values of the mandatory and reserved keywords that other readers take to those of the standard: the older names of XTENSION, the TFORMn of a
+#  table, and numbers in strings. With `standard = :lenient`, a BLANK, DATAMIN, or DATAMAX that is not a number that can be used is left out. The cards are
+#  not changed, so they are written as they are
+function tolerate!(mankeys::AbstractDict, reskeys::AbstractDict, standard::Standard)
+	accepting(standard) || return nothing
+	name = get(mankeys, "XTENSION", nothing)
+	name isa AbstractString && haskey(XTENSIONALIASES, rstrip(name)) && (mankeys["XTENSION"] = XTENSIONALIASES[rstrip(name)])
+	extension = rstrip(string(get(mankeys, "XTENSION", "")))
+	for keys in (mankeys, reskeys), (key, value) in collect(keys)
+		value isa AbstractString || continue
+		if occursin(r"^TFORM\d+$", key)
+			keys[key] = plainform(Val(Symbol(extension)), value)
+		#  the TNULLn of an ASCII table is a string
+		elseif occursin(NUMERICKEYS, key) && !(extension == "TABLE" && startswith(key, "TNULL"))
+			number = quotednumber(value)
+			isnothing(number) || (keys[key] = number)
+		end
+	end
+	silenced() || return nothing
+	haskey(reskeys, "BLANK") && !(reskeys["BLANK"] isa Integer) && delete!(reskeys, "BLANK")
+	for key in ("DATAMIN", "DATAMAX")
+		haskey(reskeys, key) && !(reskeys[key] isa Real) && delete!(reskeys, key)
+	end
+	nothing
+end
+
+plainform(::Val, form::AbstractString) = form
+function plainform(::Val{:BINTABLE}, form::AbstractString)
+	m = match(BINARYVARIANT, form)
+	isnothing(m) ? form : m[1] * uppercase(m[2]) * uppercase(m[3]) * m[4]
+end
+plainform(::Val{:TABLE}, form::AbstractString) = uppercase(strip(form))
+
+#  The number of a string that is a number, or nothing
+function quotednumber(text::AbstractString)
+	text = strip(text)
+	occursin(NUMBERTEXT, text) ? parsenumber(text) : nothing
+end
+const NUMBERTEXT = Regex("^" * NUMBER_LOWER_STR * "\$")
 
 """
 	verifyinteger(keys, pattern)
@@ -379,20 +487,29 @@ end
 fillrule(::Type{<:AbstractHDU}) = (0x00, "zeros", "Sect. 3.3.2")
 
 """
-	verifyfill(io, type, pos, nbytes; kept = false)
+	verifyfill(io, type, pos, nbytes; kept = false, standard = Cfitsio())
 
 Warn if the fill of the last data block after the `nbytes` bytes of the data of an HDU of the type `type`, which begin at
 the position `pos` of `io`, is not what the standard says: all bits zero, or ASCII spaces for an ASCII table (Sects. 3.3.2,
 6.2, 7.2.3, and 7.3.3). The data are read as they are. The fill is `kept` if the data are not read, so that they are copied from the file with
 their fill when the HDU is written (see `rawcopy`), and otherwise it is written as it should be. A last block that is not filled, which is a file
-that ends after the data, is not verified. The position of `io` is not kept.
+that ends before the block does, is a warning with `standard = FITSv4()` only. The position of `io` is not kept.
 """
-function verifyfill(io::IO, type::Type{<:AbstractHDU}, pos::Integer, nbytes::Integer; kept::Bool = false)
+function verifyfill(io::IO, type::Type{<:AbstractHDU}, pos::Integer, nbytes::Integer; kept::Bool = false, standard::Standard = Cfitsio())
 	nfill = BLOCKLEN*cld(nbytes, BLOCKLEN) - nbytes
 	nfill == 0 && return nothing
 	byte, name, section = fillrule(type)
 	seek(io, pos + nbytes)
-	all(==(byte), read(io, nfill)) || @warn "The fill of the last data block of the HDU is not all $name ($section). The data are " *
+	bytes = read(io, nfill)
+	all(==(byte), bytes) || @warn "The fill of the last data block of the HDU is not all $name ($section). The data are " *
 		"read as they are, and the fill is $(kept ? "written as it is." : "not kept: it is written as $name.")"
+	verifyend(standard, nfill - length(bytes), section)
+end
+
+#  The last block of an HDU is BLOCKLEN bytes (Sects. 3.1 and 3.3.2), but cfitsio reads a file that ends before it does
+verifyend(::Cfitsio, missed::Integer, section::AbstractString) = nothing
+function verifyend(::FITSv4, missed::Integer, section::AbstractString)
+	missed > 0 && @warn "The file ends $missed bytes before the end of the last data block of the HDU, which is filled to " *
+		"$BLOCKLEN bytes ($section). The data are read as they are, and the block is written in full."
 	nothing
 end

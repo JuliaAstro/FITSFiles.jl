@@ -354,6 +354,11 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::WCSForm = ImageFor
     specsys = fromheader("SPECSYS", text, nothing)
     ssysobs = fromheader("SSYSOBS", text, "TOPOCENT")
     ssyssrc = fromheader("SSYSSRC", text, nothing)
+    #  The coordinate types of AIPS are those of the standard with `standard = :cfitsio` (see `translate!`)
+    if accepting(governing())
+        frame = translate!(ctype, pv, crval, get(cards, "VELREF", nothing))
+        isnothing(specsys) && (specsys = frame)
+    end
     for (key, value, allowed) in (("SPECSYS", specsys, WCSSPECSYS), ("SSYSOBS", ssysobs, WCSSPECSYS),
         ("SSYSSRC", ssyssrc, filter(!=("SOURCE"), WCSSPECSYS)))
         isnothing(value) || value in allowed || @problem "$key$(version == ' ' ? "" : version) must be one of $(join(allowed, ", ", ", or ")) (Table 27 of the standard), " *

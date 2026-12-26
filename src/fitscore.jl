@@ -145,15 +145,15 @@ A compressed image or table is written as it was read, however it is read, unles
 - `standard::Symbol`: the standard that the compressed images and tables are read with, `:cfitsio`, `:fitsv4`, or `:lenient`. `:lenient` reads whatever can be read, and logs no warnings,
   also when the data are read later: `strict` is false, and each HDU is read with the standard of its header, as if `standard` were not given. A file that cannot be read, e.g., whose data
   are cut short, is still an error, and `checksum = true` still warns. It is not a keyword of `HDU` or `write`. If `standard` is not given it is that which the keyword `STANDARD` of each header
-  records, or `:cfitsio` (see [`Base.write(io::IO, hdu::HDU)`](@ref)). One that is not that which `STANDARD` records is followed, with a warning. With `:fitsv4`, a BUNIT or TUNITn that is a unit as AIPS writes it, e.g., `JY`, is a warning
+  records, or `:cfitsio` (see [`Base.write(io::IO, hdu::HDU)`](@ref)). One that is not that which `STANDARD` records is followed, with a warning. With `:fitsv4`, what the FITS Standard 4.0 does not have is a warning, e.g., a BUNIT of `JY`, which AIPS writes, or a convention such as SIP or TPV
 - `scale::Bool=true`: apply the scale and zero keywords to the data; the data of a BSCALE of 1 and a BZERO of 0 are the stored
   values, e.g., the integers of an integer image, and the scaled values of 32- and 64-bit integers are `Float64`; an image of the offsets of Table 11 of the
   standard (BSCALE of 1 and BZERO of 2^15, 2^31, or 2^63 for 16-, 32-, or 64-bit integers, or -128 for bytes) is
   an array of `UInt16`, `UInt32`, `UInt64`, or `Int8`, and so is the array of random groups, and a parameter that has
   the PSCALn of 1 and the PZEROn of the offsets; floating-point data with a scale and a zero that are not 1 and 0 are a `FITSFiles.ScaledArray`,
   which has them
-- `strict::Bool=true`: numbers with a lower case exponent letter (d or e) are invalid cards,
-  unless false. A HIERARCH keyword with other characters than those of a keyword is read whatever it is, with a warning (see `Base.write`)
+- `strict::Bool`: what CFITSIO reads of a card that the standard does not have, e.g., a lower case keyword or exponent letter, a tab, or a string without a closing quote,
+  is read if false, which is the default unless `standard = :fitsv4`. Such a card is written as it was read
 - `units::Union{Bool, Module}=true`: the units in the comment of a number are the units of the value (`true` is Unitful, or the module `DynamicQuantities` when it is loaded), unless
   false
 """
@@ -199,7 +199,7 @@ Write a vector of header-data units (HDUs), of any type of HDU, e.g., the `Vecto
 error if the first HDU is not a primary HDU or a later one is (Sect. 3.1 of the standard), before anything is written, unless `check = false` is given, which
 is a warning (see [`Base.write(io::IO, hdu::HDU)`](@ref)). A file is written to a file next to it, which replaces it when the HDUs are written, so that a file is not
 changed by a write that fails. The keyword `checksum::Bool=false` sets the
-DATASUM and CHECKSUM keywords of each HDU, and `strict::Bool=true` refuses HIERARCH keywords that the convention does not allow (see
+DATASUM and CHECKSUM keywords of each HDU, and `strict::Bool=true` refuses HIERARCH keywords that the convention does not allow with `standard = :fitsv4` (see
 [`Base.write(io::IO, hdu::HDU)`](@ref)). The data of the HDUs of a file that are not read are
 copied from the file, so the vector is not written to that file, which is an `ArgumentError` that leaves the file as it is.
 """

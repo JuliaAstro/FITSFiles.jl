@@ -1439,7 +1439,8 @@
         #  an array that is not in the heap, or has a negative length, is read as empty, with a warning (the elements are undefined)
         for descriptor in ([3, 0, 5, 1000], [3, 0, -2, 0], [3, 0, 2, -6], [3, 0, 2, 8])
             bytes = tablebytes(["TFORM1  = '1PI(3)  '"], 8, 2, vcat(be(Int32, descriptor), be(Int16, [10, 20, 30, 40, 50])); pcount = 10)
-            hdu = @test_logs (:warn, r"array descriptor .* of row 2 of field column1 is not in the heap of 10 bytes") read(
+            #  (a descriptor of more elements than the emax of TFORMn has a warning of its own)
+            hdu = @test_logs (:warn, r"array descriptor .* of row 2 of field column1 is not in the heap of 10 bytes") match_mode = :any read(
                 IOBuffer(bytes), HDU)
             @test hdu.data.column1 == [Int16[10, 20, 30], Int16[]]
         end
@@ -1637,10 +1638,11 @@
         @test FITSFiles.tformbytes("TFORM1", "B") == 1 && FITSFiles.tformbytes("TFORM1", "2M") == 32
 
         #  TFORMn is of the form rTa, with a data type of Table 18 in upper case
+        strictly(bytes) = read(IOBuffer(bytes), HDU; standard = :fitsv4)
         for value in ("e", "5i", "1pj(3)", "5Z", "", "x", "3")
-            @test_throws ArgumentError reading(tablebytes([kw("TFORM1", value)], stored))
+            @test_throws ArgumentError strictly(tablebytes([kw("TFORM1", value)], stored))
         end
-        err = try reading(tablebytes([kw("TFORM1", "e")], stored)) catch e e end
+        err = try strictly(tablebytes([kw("TFORM1", "e")], stored)) catch e e end
         @test occursin("must be upper case", err.msg) && occursin("Sect. 7.3.1", err.msg)
         err = try reading(tablebytes([kw("TFORM1", "5Z")], stored)) catch e e end
         @test occursin("data type of Table 18", err.msg) && !occursin("upper case", err.msg)
@@ -1674,7 +1676,8 @@
 
         #  TSCALn and TZEROn are for the fields that are not of type A, L, or X, and TNULLn is for the fields of type B, I, J, or K
         for form in ("A", "L", "X")
-            @test_logs (:warn, Regex("TSCAL1 and TZERO1 must not be used for a field of type $form")) reading(
+            #  (the bytes of the field of bits also have bits after its end, which have a warning of their own)
+            @test_logs (:warn, Regex("TSCAL1 and TZERO1 must not be used for a field of type $form")) match_mode = :any reading(
                 tablebytes([kw("TFORM1", form), kw("TSCAL1", 2.0)], UInt8[0x54, 0x46]; naxis1 = 1))
         end
         @test_logs (:warn, r"TNULL1 must not be used for a field of type E") reading(
@@ -2729,7 +2732,8 @@
         i = findfirst(b"1PI(3)", small)
         less = copy(small)
         less[first(i) + 4] = UInt8('2')
-        @test @test_logs((:warn, r"TFORM1 set to \"1PI\(3\)\", since the longest array of field v has 3 elements"), bytesof(fits(IOBuffer(less); access = :memory))) == small
+        @test @test_logs((:warn, r"longest array of field v has 3 elements.*are read as they are"),
+            (:warn, r"TFORM1 set to \"1PI\(3\)\", since the longest array of field v has 3 elements"), bytesof(fits(IOBuffer(less); access = :memory))) == small
         write(path, less)
         @test bytesof(fits(path)) == less
     end

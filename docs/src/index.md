@@ -5,6 +5,35 @@
 A FITS file is a vector of header-data units (HDUs), where the header of an HDU is a vector of
 [cards](cards.md), and `fits` reads the file.
 
+## Standards
+
+The keyword `standard` of `fits`, `read`, and `HDU` says what of a file is taken: `:cfitsio` (the default), `:fitsv4`, or, for reading only, `:lenient`. Each of the first two
+takes its own behaviour, and warns when a file has something else. Writing something that the standard does not have is an error, unless `check = false`. `:lenient` reads
+whatever can be read, and warns of nothing.
+
+What is read is not changed by being read: a card, a `TFORMn`, or a name of `XTENSION` that is taken as another is written as it was read, unless it is changed. The data of a
+table that have been read are written from their values.
+
+| | `:cfitsio` | `:fitsv4` |
+|:--|:--|:--|
+| Keyword in lower case, number with a lower case exponent, tab, string without a closing quote | is read | is a warning, and the value is not read |
+| `KEY     =1`, with no space after `=` | is 1 | is commentary text |
+| Logical `t` or `f` | is a warning (`:lenient` reads it) | is a warning |
+| HIERARCH keyword with lower case or dots | is read | is a warning, and is written only with `strict = false` |
+| Mandatory keyword that is repeated, index with a leading zero (`CRVAL01`) | is a warning | is a warning |
+| `CONTINUE` for a keyword that the Standard defines, e.g., `OBJECT` | is read | is a warning |
+| Last block that is short | is read | is a warning |
+| `XTENSION` of `IUEIMAGE`, `A3DTABLE`, `3DTABLE` | is an image or a binary table | is a conforming extension |
+| `TFORMn` in lower case or with spaces before it | is read | is an error |
+| `TFORMn = 'rAw'` without `TDIMn` | is r÷w strings of w characters | is one string |
+| `BSCALE`, `TZEROn`, and other numbers that are in a string | is that number | is an error |
+| Spaces in a numeric field of an ASCII table | are not counted | are an error |
+| Array longer than the emax of `TFORMn`, bits after the end of a bit array, `BSCALE` or `BLANK` of a binary table | is a warning | is a warning |
+| `RA---NCP`, and `FELO`, `VELO`, `FREQ` with `-LSR`, `-HEL`, or `-OBS` (AIPS) | are read as `SIN`, and as the types of the Standard | are not translated |
+| INHERIT, SIP, TPV, TNX, ZPX, and the plate solutions of the DSS | are read | are read, with a warning |
+
+The HIERARCH convention is taken to be part of FITS 4.0. Compressed images and tables differ in more ways, see [CFITSIO and the FITS Standard](compression.md#CFITSIO-and-the-FITS-Standard).
+
 ```@autodocs
 Modules = [FITSFiles]
 Pages = ["FITSFiles.jl", "fitscore.jl", "hdu.jl", "util/verify.jl", "util/scale.jl", "format.jl", "util/lazyarray.jl", "util/scaledarray.jl", "util/mappedarray.jl", "util/display.jl", "field.jl",

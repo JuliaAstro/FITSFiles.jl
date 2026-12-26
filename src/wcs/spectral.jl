@@ -161,6 +161,35 @@ WC.outputkeys(::InverseGrismAlgorithm) = (:x,)
 
 #  The transformation of the non-linear spectral axis i of the keywords, whose CTYPE has the coordinate type of Table 1 and the algorithm code `code`, or `nothing`
 #  with a warning if the algorithm is not implemented, or if the code or the keywords are not valid for the type, so that the axis is linear
+#  The endings of the spectral CTYPEi of AIPS, which are the reference frame, and the values of SPECSYS that they are. A velocity of a VELREF of more than
+#  256 is a radio velocity, and otherwise an optical one
+const AIPSFRAMES = Dict("LSR" => "LSRK", "HEL" => "BARYCENT", "OBS" => "TOPOCENT")
+const AIPSRADIO = 256
+
+#  Change the coordinate types of AIPS to those of the standard: the projection NCP, which is the SIN projection with PV2_2 = cot δ0 (Calabretta &
+#  Greisen 2002, Sect. 6.1.2), and FELO, VELO, and FREQ with a reference frame. Return the SPECSYS of the frame, or nothing
+function translate!(ctype::Vector{String}, pv::Dict{Tuple{Int, Int}, Float64}, crval::Vector{Float64}, velref)
+    frame = nothing
+    for (i, type) in enumerate(ctype)
+        coordinate, code = splitctype(type)
+        haskey(AIPSFRAMES, code) && coordinate in ("FELO", "VELO", "FREQ") || continue
+        frame = AIPSFRAMES[code]
+        radio = velref isa Integer && velref > AIPSRADIO
+        ctype[i] = coordinate == "FELO" ? "VOPT-F2W" : coordinate == "FREQ" ? "FREQ" : radio ? "VRAD" : "VOPT"
+    end
+    ncp = findall(type -> splitctype(type)[2] == "NCP", ctype)
+    latitude = findfirst(i -> occursin(WCSLATITUDE, splitctype(ctype[i])[1]), ncp)
+    #  (the projection is not defined for a reference point on the equator)
+    if length(ncp) == 2 && !isnothing(latitude) && !iszero(crval[ncp[latitude]])
+        j = ncp[latitude]
+        for i in ncp
+            ctype[i] = first(ctype[i], 4) * "-SIN"
+        end
+        pv[(j, 1)], pv[(j, 2)] = 0.0, cotd(crval[j])
+    end
+    frame
+end
+
 function spectralaxis(keywords, i::Integer, coordinate::AbstractString, code::AbstractString)
     ctype = rstrip(keywords.ctype[i])
     linear(reason) = (@warn "CTYPE$i is $(repr(ctype)), $reason, so the axis is read as a linear axis."; nothing)

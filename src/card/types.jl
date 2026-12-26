@@ -44,12 +44,13 @@ mutable struct CardFormat
 	hpad::Int8     # spaces between `HIERARCH ` and the key of a HIERARCH card that is read
 	utext::String  # units string that the card is read or made with
 	unit::Any      # units of that string
+	image::String  # image of a card that is read in a form that the standard does not have, which is written as it is (see `repair`), or empty
 	function CardFormat(fixed::Bool = true, vbeg::I = 0, vend::I = 0,
 		amper::I = 0, slash::I = 0, ubeg::I = 0, uend::I = 0, cbeg::I = 0,
 		cend::I = 0) where I<:Integer
 
 		new(Bool(fixed), Int8(vbeg), Int8(vend), Int8(amper), Int8(slash),
-			Int8(ubeg), Int8(uend), Int8(cbeg), Int8(cend), "", "", 'D', Int8(0), "", nothing)
+			Int8(ubeg), Int8(uend), Int8(cbeg), Int8(cend), "", "", 'D', Int8(0), "", nothing, "")
 	end
 end
 
@@ -140,7 +141,7 @@ function Base.copy(format::CardFormat)
 	copied.ubeg, copied.uend, copied.cbeg, copied.cend = format.ubeg, format.uend, format.cbeg,
 		format.cend
 	copied.vfmt, copied.ufmt, copied.expn, copied.hpad = format.vfmt, format.ufmt, format.expn, format.hpad
-	copied.utext, copied.unit = format.utext, format.unit
+	copied.utext, copied.unit, copied.image = format.utext, format.unit, format.image
 	copied
 end
 

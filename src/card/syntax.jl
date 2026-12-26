@@ -33,6 +33,13 @@ const HIERARCH_ASSIGN_RE = r"^HIERARCH [ -<>-~]*?[!-<>-~] *="
 
 const END_IMAGE = "END"*repeat(' ', 77)
 
+#  The keywords of the records that have no value, and what is repaired of a card that other readers read (see `repair`)
+const COMMENTARY = ("", "COMMENT", "HISTORY", "HIERARCH")
+const CONTROL_CHARS = r"[\x00-\x1f\x7f]"
+const OPEN_STRING_RE = r"^ *'"
+const CLOSED_STRING_RE = r"^ *'(?:[^']|'')*'"
+const LOWER_LOGICAL_RE = r"^ *[tf](?= *(?:/|$))"
+
 #  regex for a FITS standard compliant (FSC) keyword.
 const KEY_FSC = Regex("^[A-Z0-9_-]{0," * string(KEYLENGTH) * "}\$")
 const NON_KEY_TEXT = Regex("[^A-Z0-9_-]")

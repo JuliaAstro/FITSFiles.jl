@@ -123,7 +123,7 @@ function setvalue!(card::Card, value::ValueInput; fixed::Union{Bool, Nothing} = 
 				vfmt = keepfmt(f.vfmt, value), ufmt, vbeg = f.vbeg, truncate)
 			card = Card(type, card.key, value, units, fitcomment(comment, fmt), fmt)
 		else
-			card = Card(T, card.key, value, card.comment, f)
+			card = Card(T, card.key, value, card.comment, reformat(f))
 		end
 	end
 	card
@@ -191,7 +191,7 @@ function joincards(cards::AbstractVector)
 		comment *= (isempty(comment) || endswith(comment, ' ') || startswith(c.comment, ' ') ? "" : " ") * c.comment
 	end
 	format = deepcopy(cards[1].format)
-	format.ampr = 0
+	format.ampr, format.image = 0, ""
 	Card(typename(cards[1]), cards[1].key, value, comment, format)
 end
 

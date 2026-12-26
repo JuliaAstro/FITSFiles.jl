@@ -212,12 +212,14 @@ function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing,
 
 	#  Create dictionaries of mandatory and reserved keywords
 	mankeys, reskeys = getreservedkeys(kards)
-	verifyhierarch(kards)
+	given = Standard(type, kards, get(kwds, :standard, nothing))
+	verifyhierarch(kards, given)
+	tolerate!(mankeys, reskeys, given)
 
 	kards  = follow(verify!, Standard(type, kards, get(kwds, :standard, nothing)), type, kards, mankeys, reskeys)
 	format = DataFormat(type, missing, mankeys)
 	kards  = verify!(type, kards, format, mankeys)
-	fields = FieldFormat(type, format, reskeys, missing)
+	fields = follow(FieldFormat, given, type, format, reskeys, missing)
 	kards  = createcards!(type, format, fields, kards; kwds...)
 	data   = createdata(type, format, fields; kwds...)
 
@@ -313,11 +315,11 @@ function HDU(type::Type, data::AbstractArray, cards::C = missing; wcs = nothing,
 	#  Create dictionaries of mandatory and reserved keywords
 	mankeys, reskeys = getreservedkeys(kards)
 
-	verifymade(type, kards)
+	verifymade(type, kards, Standard(type, kards, get(kwds, :standard, nothing)))
 	format = DataFormat(type, data, mankeys, reskeys)
 	follow(verifycards!, Standard(type, kards, get(kwds, :standard, nothing)), type, kards, mankeys, reskeys, format)
 	kards  = verify!(type, kards, format, mankeys)
-	fields = FieldFormat(type, format, reskeys, data)
+	fields = follow(FieldFormat, Standard(type, kards, get(kwds, :standard, nothing)), type, format, reskeys, data)
 	kards  = createcards!(type, format, fields, kards; kwds...)
 	kards  = scalecards!(type, kards, data)
 	data   = namedata(type, data, fields, format)
@@ -343,11 +345,12 @@ function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) wh
 	#  Create dictionaries of mandatory and reserved keywords
 	mankeys, reskeys = getreservedkeys(kards)
 
-	verifymade(type, kards)
+	verifymade(type, kards, Standard(type, kards, get(kwds, :standard, nothing)))
 	format = DataFormat(type, data, mankeys, reskeys)
 	follow(verifycards!, Standard(type, kards, get(kwds, :standard, nothing)), type, kards, mankeys, reskeys, format)
 	kards  = verify!(type, kards, format, mankeys)
-	fields = FieldFormat(type, format, reskeys, data; kwds...)
+	given  = Standard(type, kards, get(kwds, :standard, nothing))
+	fields = follow(() -> FieldFormat(type, format, reskeys, data; kwds...), given)
 	kards  = createcards!(type, format, fields, kards; kwds...)
 	kards  = scalecards!(type, kards, data)
 	data   = namedata(type, data, fields, format)
@@ -547,8 +550,8 @@ only if the data are not read (`access = :lazy` or `:mapped`), or are compressed
   its data are lazy or mapped. A stream that is not a file is read at once, and `:mapped` is an error for it.
 - `type=nothing`: the HDU type, e.g., `Image`, which is otherwise determined by the mandatory
   keywords of the header
-- `strict::Bool=true`: numbers with a lower case exponent letter (d or e) are invalid cards,
-  unless false. A HIERARCH keyword with other characters than those of a keyword is read whatever it is, with a warning (see `Base.write`)
+- `strict::Bool`: what CFITSIO reads of a card that the standard does not have, e.g., a lower case keyword or exponent letter, a tab, or a string without a closing quote,
+  is read if false, which is the default unless `standard = :fitsv4`. Such a card is written as it was read
 - `units::Union{Bool, Module}=true`: the units in the comment of a number are the units of the value (`true` is Unitful, or the module `DynamicQuantities` when it is loaded), unless
   false
 - `record::Bool=false`: structure the data as a list of records
@@ -556,10 +559,10 @@ only if the data are not read (`access = :lazy` or `:mapped`), or are compressed
 - `standard::Symbol`: the standard that the data of a compressed image or table are read with, `:cfitsio` or `:fitsv4` (see [`Base.write(io::IO, hdu::HDU)`](@ref)), or `:lenient`, which
   reads whatever can be read, with no warnings (see [`fits`](@ref)). If it is not given it is
   that which the keyword `STANDARD` of the header records, or `:cfitsio`, as a file that has no `STANDARD`, e.g., one of cfitsio, is read. If it is given and is not that which `STANDARD`
-  records, it is followed, with a warning, since the data can be read as other values than those that were written. With `:fitsv4`, a BUNIT or TUNITn that is a unit
-  as AIPS writes it, e.g., `JY`, is a warning
+  records, it is followed, with a warning, since the data can be read as other values than those that were written. With `:fitsv4`, what the FITS Standard 4.0
+  does not have is a warning, e.g., a BUNIT of `JY`, which AIPS writes, or a convention such as SIP or TPV
 """
-function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, Nothing} = nothing, strict::Bool = standard !== :lenient,
+function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, Nothing} = nothing, strict::Bool = standard === :fitsv4,
     units::Union{Bool, Module} = true, checksum::Bool = false, access = :lazy, kwds...)::HDU
     standard === :lenient && return silence(() -> read(io, HDU; type, strict, units, checksum, access, kwds...))
     #  (a keyword that names no standard is an error before the file is read)
@@ -572,18 +575,23 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
     cards, mankeys, reskeys = follow(Standard(something(standard, STANDARD))) do
         read(io, Card; strict, units)
     end
-    verifyhierarch(cards)
     datapos = checksum ? position(io) : 0
 
 	#  Read data
+	#  (what of the keywords other readers take is read before the type of HDU is known, which it can name)
+	tolerate!(mankeys, reskeys, Standard(something(standard, STANDARD)))
 	type_  = type === nothing ? typeofhdu(mankeys) : type
 	cards  = follow(verify!, Standard(type_, cards, standard), type_, cards, mankeys, reskeys)
 	format = DataFormat(type_, missing, mankeys)
 	cards  = verify!(type_, cards, format, mankeys)
-	fields = FieldFormat(type_, format, reskeys, missing)
 	#  The standard is that of the keyword, or that which the header of a compressed HDU records
 	followed = Standard(type_, cards, standard)
+	fields = follow(FieldFormat, followed, type_, format, reskeys, missing)
 	verifyrecord(type_, cards, followed)
+	verifyhierarch(cards, followed)
+	verifyrecords(cards, followed)
+	verifyunused(type_, cards)
+	verifyconventions(cards, followed)
 	format.leng > 0 && ((format, fields) = measure(type_, io, cards, format, fields, followed))
 	verify(type_, cards, fields, followed)
 	reading = options(type_, followed, kwds)
@@ -603,7 +611,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 		else
 			data = read(io, type_, format, fields; reading...)
 		end
-		verifyfill(io, type_, pos, N; kept = !isnothing(lazysource(data)))
+		verifyfill(io, type_, pos, N; kept = !isnothing(lazysource(data)), standard = followed)
 		seek(io, pos + BLOCKLEN*div(N, BLOCKLEN, RoundUp))
 	else
 		#  There are no data blocks, so the data are missing, or the empty array that the axes describe
@@ -612,6 +620,9 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 	checksum && heed(() -> verifychecksum(io, cards, firstpos, datapos, position(io)))
 	HDU{type_}(cards, data, (), nothing, followed)
 end
+
+#  Verify the keywords of a header that its type of HDU does not use. A type of HDU that has such keywords defines its own
+verifyunused(::Type{<:AbstractHDU}, cards::Cards) = nothing
 
 #  Verify the data against the header before the header is written. A type of HDU whose header does not have what the data need defines its own
 verifydata(::Type{<:AbstractHDU}, data, format::DataFormat, fields) = nothing
@@ -762,8 +773,8 @@ is what the changed data are compared with.
   so, once, unless `check` is false. Read the data with `scale = false` to write the stored values as they are
 - `checksum::Bool=false`: set the DATASUM and CHECKSUM keywords to the checksums of the data and of the HDU
   (Sect. 4.4.2.7 of the standard), which replace the keywords of the header, if it has them
-- `strict::Bool=true`: a HIERARCH keyword has the characters of a keyword (`A-Z`, `0-9`, `-`, `_`), as the ESO convention says. A header whose HIERARCH keywords have
-  others, e.g., `key.subkey` or `eso det gain`, which is read with a warning, is an error. If false, they are written as they are
+- `strict::Bool=true`: with `standard = :fitsv4`, a HIERARCH keyword has the characters of a keyword (`A-Z`, `0-9`, `-`, `_`), as the ESO convention says. A header whose HIERARCH keywords have
+  others, e.g., `key.subkey` or `eso det gain`, is an error. If false, they are written as they are
 - `standard::Symbol`: the standard that a compressed image or table is written with, which is that of the HDU (the keyword that it was made or read with) if it is not given, and which the header
   records in `STANDARD`. `:cfitsio` writes them as cfitsio does, and `:fitsv4` as the text of the FITS Standard 4.0 says, where they differ. Of an image: the integers of the undefined pixels and of
   the pixels of 0.0 of a quantized image, and the random numbers of its dither (Sects. 10.1.3 and 10.2.1), `dither = 2` of a lossless `HCompress`, `RICE_1` of 64-bit integers (Table 37), and no
@@ -791,16 +802,20 @@ end
 function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, strict::Bool = true, standard::Union{Symbol, Nothing} = nothing, kwds...)
 
 	#  The cards of the WCSs that the HDU was given, or that are not the cards of the header, are made when the HDU is written
-	cards = writewcs(typeofhdu(hdu), getfield(hdu, :cards), getfield(hdu, :wcs))
+	#  (the WCSs are compared with the cards as they were made from them, with the standard of the HDU)
+	cards = follow(writewcs, getfield(hdu, :standard), typeofhdu(hdu), getfield(hdu, :cards), getfield(hdu, :wcs))
 	mankeys, reskeys = getreservedkeys(cards)
-	strict && verifyhierarch(cards)
+	followed = isnothing(standard) ? getfield(hdu, :standard) : Standard(standard)
+	strict && verifyhierarch(cards, followed)
+	tolerate!(mankeys, reskeys, followed)
 
 	type   = typeofhdu(hdu)
-	followed = isnothing(standard) ? getfield(hdu, :standard) : Standard(standard)
 	cards  = follow(verify!, followed, type, cards, mankeys, reskeys)
 	format = DataFormat(type, missing, mankeys)
 	cards  = verify!(type, cards, format, mankeys)
-	fields = FieldFormat(type, format, reskeys, missing)
+	fields = follow(FieldFormat, followed, type, format, reskeys, missing)
+	verifyrecords(cards, followed)
+	verifyunused(type, cards)
 	if isnothing(lazysource(getfield(hdu, :data)))
 		verifydata(type, getfield(hdu, :data), format, fields)
 		cards = correctcards!(type, cards, getfield(hdu, :data), format, fields)
@@ -835,7 +850,7 @@ function Base.read(io::IO, ::Type{Card}; strict::Bool = true, units::Union{Bool,
             "block$(nblocks == 2 ? "" : "s"), and the last header block must have it (Sect. 3.3.1)."))
         for j=1:min(N, length(block)÷M)
             card = parse(Card, String(block[M*(j-1)+1:M*j]),
-                         isempty(cards) ? nothing : cards[end]; strict, units)
+                         isempty(cards) ? nothing : cards[end]; strict, units, lenient = !strict && silenced(), keep = true)
             if typename(card) == End
                 lastblok = true
                 #  The records after END are filled with ASCII spaces (Sect. 3.3.1)
@@ -892,6 +907,11 @@ function arrangecards!(cards::Cards, required)
 	popat!(cards, "END")
 	append!(kards, cards)
 end
+
+#  The keywords of a WCS that have an index (Sect. 8)
+const WCSROOTS = String["CTYPE", "CRPIX", "CRVAL", "CDELT", "CUNIT", "CROTA", "CRDER", "CSYER", "CNAME"]
+#  The keywords of the coordinate types of an image and of the columns of a table
+const CTYPEKEY = r"^(CTYPE\d+|\d+CTYP\d+|TCTYP\d+)[A-Z]?$"
 
 #  An indexed keyword is a root and a positive integer index without leading zeros, which is from 1 to 999 (Sect. 4.1.2.1), e.g., NAXIS1, and the keywords of the
 #  coordinates of a WCS that have an alternate version letter are a root and the letter, e.g., WCSAXESA (Sect. 8.1). An index of 0 is also matched, for the verification
@@ -1061,7 +1081,7 @@ end
 Base.haskey(cards::Cards, key::AbstractString) = !ismissing(Base.findfirst(key, cards))
 
 #  The card with another keyword, whose value and comment are written as they are
-rename(card::Card, key::AbstractString) = Card(typename(card), key, card.value, card.units, card.comment, card.format)
+rename(card::Card, key::AbstractString) = Card(typename(card), key, card.value, card.units, card.comment, key == card.key ? card.format : reformat(card.format))
 
 """
     joinvalue(cards, j)

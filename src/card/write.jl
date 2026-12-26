@@ -10,12 +10,23 @@ end
 
 #  The image of a card. The writers of the values are found by the type of the card, and not by
 #  the type of the card as an argument, which is slower for the types that have a parameter.
-card_image(card::Card{Value{T}}) where T = formatvalue(card.key, card.value, card.units,
+#  A card that was read in a form that the standard does not have is the image that it was read from.
+card_image(card::Card) = isempty(card.format.image) ? formattedimage(card) : card.format.image
+
+formattedimage(card::Card{Value{T}}) where T = formatvalue(card.key, card.value, card.units,
 	card.comment, card.format)
-card_image(card::Card{Hierarch{T}}) where T = formathierarch(card.key, card.value, card.units,
+formattedimage(card::Card{Hierarch{T}}) where T = formathierarch(card.key, card.value, card.units,
 	card.comment, card.format)
-card_image(card::Card{T}) where T = formatcard(T, card.key, card.value, card.units,
+formattedimage(card::Card{T}) where T = formatcard(T, card.key, card.value, card.units,
 	card.comment, card.format)
+
+#  The format of a card whose value or keyword is changed, which is not written as the image that it was read from
+function reformat(format::CardFormat)
+	isempty(format.image) && return format
+	copied = copy(format)
+	copied.image = ""
+	copied
+end
 
 #  Format End card using only keyword.
 function formatcard(::Type{End}, key::K, value::V, units, comment::C,

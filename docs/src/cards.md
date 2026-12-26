@@ -107,7 +107,7 @@ KEY     = 'abc&'               / comment
 
 `setvalue!` has the same keyword arguments, except `warn`, and the default of a layout keyword
 argument is the layout of the card, see [Changing the value](#Changing-the-value). The function
-`parse` has the keywords `strict`, which allows a lower case exponent letter if `false`, and
+`parse` has the keywords `strict`, which reads what CFITSIO reads if `false`, e.g., a lower case exponent letter, `lenient`, and
 `units`, which reads the units from the comment if `true`, see
 [Parsing an image](#Parsing-an-image).
 
@@ -391,8 +391,8 @@ The tokens of the convention have the characters of a keyword (`A-Z`, `0-9`, `-`
 without a value, e.g., `HIERARCH some text`, is commentary text.
 
 Other readers, e.g., CFITSIO and astropy, accept any printable ASCII character but the equals sign in the tokens, and so do the reading and the making of a card: such a
-keyword keeps its case, and a lookup is without regard to case. Such a keyword does not follow the convention, so reading a header that has one, and making an HDU that has one,
-are warnings, and writing it is an error, unless `strict = false` is given to `write`.
+keyword keeps its case, and a lookup is without regard to case. Such a keyword does not follow the convention, so with `standard = :fitsv4` reading a header that has one, and
+making an HDU that has one, are warnings, and writing it is an error, unless `strict = false` is given to `write`.
 
 ```jldoctest cards; filter = r"└ @ FITSFiles .*"
 julia> card = parse(Card, rpad("HIERARCH key.subkey = 'value' / dotted key", 80));
@@ -403,7 +403,7 @@ julia> card.key, card.value
 julia> show_(Card("HIERARCH", "eso.det gain", 2.5, ""))
 HIERARCH eso.det gain = 2.5
 
-julia> hdu = HDU(Int16[1 2; 3 4], Card{<:Any}[Card("HIERARCH", "key.subkey", 1, "")]);
+julia> hdu = HDU(Int16[1 2; 3 4], Card{<:Any}[Card("HIERARCH", "key.subkey", 1, "")]; standard = :fitsv4);
 ┌ Warning: The HIERARCH keyword "key.subkey" has other characters than A-Z, 0-9, - and _, which the convention does not allow, so the header is written only if strict = false is given to write.
 └ @ FITSFiles src/hdu.jl
 
