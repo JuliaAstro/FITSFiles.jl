@@ -345,6 +345,10 @@
         end
         source = tablebytes(cards2, ["   1", "  -9", "   3"])
         @test written(source) == codeunits(source) && written(source; record = true) == codeunits(source)
+        #  records that are changed are written from their values, with the scale and the zero of the header
+        changed = reread(bytes("100", [1, 2]); record = true)
+        changed.data[1] = (column1 = 150,)
+        @test roundtrip(changed).data.column1 == [150, 102]
         #  the data that are made from them have the scale and the zero of the header, and the values that are not exact integers are errors
         hdu = HDU(Table, (a = FITSFiles.ScaledArray([101, 102], 1, 100),), Card{<:Any}[Card("TFORM1", "I4")])
         @test getfield(hdu, :cards)["TZERO1"] == 100 && !haskey(getfield(hdu, :cards), "TSCAL1")
