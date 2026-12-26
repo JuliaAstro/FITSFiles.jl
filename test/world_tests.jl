@@ -1631,4 +1631,12 @@
         @test_logs (:warn, r"CTYPE1 is \"RA---TAN-SIP\", which has a convention") transform(
             "CTYPE1" => "RA---TAN-SIP", "CTYPE2" => "DEC--TAN", "CRPIX1" => 1.0, "CRPIX2" => 1.0, "A_ORDER" => 2, "B_ORDER" => 2)
     end
+
+    @testset "a WCS replaces cards that cannot make one" begin
+        #  the number of axes is more than an Int64 holds
+        wcs = HDU(Image, Int16[1, 2], Card[Card("CTYPE1", "X")]).wcs
+        cards = Card{<:Any}[Card("WCSAXES", big(10)^30), Card("CTYPE1", "Y")]
+        written = FITSFiles.writewcs(FITSFiles.Image, cards, wcs)
+        @test written["WCSAXES"] == 1 && written["CTYPE1"] == "X"
+    end
 end

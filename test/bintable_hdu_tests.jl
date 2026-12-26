@@ -1740,6 +1740,11 @@
         #  the table of no fields has no data
         @test ismissing(HDU(Bintable).data) && ismissing(reread(HDU(Bintable)).data)
         @test written(reread(HDU(Bintable))) == written(HDU(Bintable))
+        #  a table of no rows that is made from its header has a heap of zeros, since it has no arrays
+        cards = Card{<:Any}[Card("XTENSION", "BINTABLE"), Card("BITPIX", 8), Card("NAXIS", 2), Card("NAXIS1", 2), Card("NAXIS2", 0),
+            Card("PCOUNT", 10), Card("GCOUNT", 1), Card("TFIELDS", 1), Card("TFORM1", "1I")]
+        bytes = written(HDU(Bintable, missing, cards))
+        @test length(bytes) == 2 * 2880 && all(iszero, bytes[2881:end]) && read(IOBuffer(bytes), HDU).cards["PCOUNT"] == 10
     end
 
     ####    Test the bit arrays (Sect. 7.3.3.1)    ####
