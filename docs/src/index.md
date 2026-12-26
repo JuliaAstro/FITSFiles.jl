@@ -11,8 +11,8 @@ The keyword `standard` of `fits`, `read`, and `HDU` says what of a file is taken
 takes its own behaviour, and warns when a file has something else. Writing something that the standard does not have is an error, unless `check = false`. `:lenient` reads
 whatever can be read, and warns of nothing.
 
-What is read is not changed by being read: a card, a `TFORMn`, or a name of `XTENSION` that is taken as another is written as it was read, unless it is changed. The data of a
-table that have been read are written from their values.
+What is read is not changed by being read: a card, a `TFORMn`, or a name of `XTENSION` that is taken as another is written as it was read, unless it is changed, and the data of a
+table that are not changed are written as the bytes that they were read from.
 
 | | `:cfitsio` | `:fitsv4` |
 |:--|:--|:--|
@@ -21,16 +21,22 @@ table that have been read are written from their values.
 | Logical `t` or `f` | is a warning (`:lenient` reads it) | is a warning |
 | HIERARCH keyword with lower case or dots | is read | is a warning, and is written only with `strict = false` |
 | Mandatory keyword that is repeated, index with a leading zero (`CRVAL01`) | is a warning | is a warning |
+| `EXTVER`, `EXTLEVEL`, or `WCSAXES` that is not an integer, e.g., `1.0` or `'1'` | is that integer, with a warning | is that integer, with a warning |
+| `BLANK`, `DATAMIN`, or `DATAMAX` that is a word | is a warning, and is not used | is a warning, and is not used |
+| `EXTEND` or `BLOCKED` in an extension, `BSCALE` or `BLANK` of a table | is a warning | is a warning |
 | `CONTINUE` for a keyword that the Standard defines, e.g., `OBJECT` | is read | is a warning |
 | Last block that is short | is read | is a warning |
 | `XTENSION` of `IUEIMAGE`, `A3DTABLE`, `3DTABLE` | is an image or a binary table | is a conforming extension |
 | `TFORMn` in lower case or with spaces before it | is read | is an error |
 | `TFORMn = 'rAw'` without `TDIMn` | is r÷w strings of w characters | is one string |
-| `BSCALE`, `TZEROn`, and other numbers that are in a string | is that number | is an error |
-| Spaces in a numeric field of an ASCII table | are not counted | are an error |
-| Array longer than the emax of `TFORMn`, bits after the end of a bit array, `BSCALE` or `BLANK` of a binary table | is a warning | is a warning |
+| `BSCALE`, `TZEROn`, and other numbers that are in a string | is that number | is that number, with a warning |
+| Spaces in a numeric field of an ASCII table | are not counted | are not counted, with a warning |
+| Format of real numbers of an ASCII table without decimals, e.g., `F8` | is `F8.0` | is `F8.0`, with a warning |
+| Exponent letter in lower case in an ASCII table, e.g., `1.5e02` (`:lenient` reads it) | is an error | is an error |
+| `ZFORMn` or `ZCTYPn` of a compressed table in lower case (`:lenient` reads it) | is an error | is an error |
+| Array longer than the emax of `TFORMn`, bits after the end of a bit array | is a warning | is a warning |
 | `RA---NCP`, and `FELO`, `VELO`, `FREQ` with `-LSR`, `-HEL`, or `-OBS` (AIPS) | are read as `SIN`, and as the types of the Standard | are not translated |
-| INHERIT, SIP, TPV, TNX, ZPX, and the plate solutions of the DSS | are read | are read, with a warning |
+| SIP, TPV, TNX, ZPX, and the plate solutions of the DSS | are read | are read, with a warning |
 
 The HIERARCH convention is taken to be part of FITS 4.0. Compressed images and tables differ in more ways, see [CFITSIO and the FITS Standard](compression.md#CFITSIO-and-the-FITS-Standard).
 

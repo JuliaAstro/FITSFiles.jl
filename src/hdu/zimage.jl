@@ -92,8 +92,11 @@ function verify!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::A
     cards
 end
 
-#  BUNIT is that of the image, so it is verified as that of an image that is not compressed is
+#  The keywords of the values are those of the image, so they are verified as those of an image that is not compressed are
 function verifyarraykeys(::Type{ZImage}, mankeys::AbstractDict, reskeys::AbstractDict)
+    disregard!(reskeys)
+    verifyinteger(reskeys, r"^BLANK$")
+    verifynumber(reskeys, r"^(BSCALE|BZERO|DATAMIN|DATAMAX)$")
     verifystring(reskeys, r"^BUNIT$")
     verifyunit(reskeys, r"^BUNIT$")
 end
@@ -763,7 +766,7 @@ checktiles(standard::Standard, ::HCompress, shape::Tuple, tile::Tuple) = checkhc
 #  The level of gzip is not a keyword of the header, so the HDU keeps the compression that it is made with
 retain(::Type{ZImage}; compression = nothing, kwds...) = compression
 
-recompressed(::Type{ZImage}) = true
+buffered(::Type{ZImage}) = true
 #  (the sums of the image that was read are not those of the data that were changed)
 outdate(::Type{ZImage}, cards::Cards) = unsum(cards)
 level(gzip::Gzip) = gzip.level
@@ -1241,6 +1244,7 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
     if isnothing(lazysource(image)) && !ismissing(image)
         cards = writewcs(ZImage, getfield(hdu, :cards), getfield(hdu, :wcs))
         mankeys, reskeys = getreservedkeys(cards)
+        tolerate!(mankeys, reskeys, target)
         cards = follow(verify!, target, ZImage, cards, mankeys, reskeys)
         format = DataFormat(ZImage, missing, mankeys)
         cards = verify!(ZImage, cards, format, mankeys)

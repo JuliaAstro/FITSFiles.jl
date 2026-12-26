@@ -21,7 +21,7 @@ function verify!(type::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict,
 	#  version letter (Sect. 8.2), and MJDREFI and JDREFI (Sect. 9.2.2) are reserved. The integer keywords of one
 	#  type of HDU, e.g., TFIELDS or BLANK, are verified by the verify! method of that type.
 	verifyinteger(mankeys, r"^(BITPIX|NAXIS\d*|PCOUNT|GCOUNT)$")
-	verifyinteger(reskeys, r"^(EXTVER|EXTLEVEL|WCSAXES[A-Z]?)$")
+	verifycount!(reskeys, r"^(EXTVER|EXTLEVEL|WCSAXES[A-Z]?)$")
 	#  Sect. 9.2.2 requires an integer, so a whole floating-point value is a warning
 	verifyinteger(reskeys, r"^(MJDREFI|JDREFI)$"; whole = true)
 	#  The descriptive keywords of Sects. 4.4.2.1 to 4.4.2.3 are character strings, and the dates are dates.
@@ -35,6 +35,42 @@ function verify!(type::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict,
 	verifytime(type, cards)
 	verifyindexes(cards)
 	verifyxtension!(cards)
+end
+
+#  The integer of a value that is one, or a whole floating-point number, or a string of either, or nothing
+wholenumber(value::Bool) = nothing
+wholenumber(value::Integer) = value
+wholenumber(value::Real) = isinteger(value) ? Int(value) : nothing
+function wholenumber(value::AbstractString)
+	number = quotednumber(value)
+	isnothing(number) ? nothing : wholenumber(number)
+end
+wholenumber(value) = nothing
+#  That of the keyword of a header that is read, or the default
+wholenumber(cards::Cards, key::AbstractString, default::Integer) = something(wholenumber(get(cards, key, default)), default)
+
+#  The keywords of integers that the data are read without, which cfitsio does not verify: a value that is not an integer is a problem, and is read as the integer
+#  that it is (see `wholenumber`), or is not used
+function verifycount!(keys::AbstractDict, pattern::Regex)
+	for (key, value) in collect(keys)
+		occursin(pattern, key) || continue
+		value isa Integer && !(value isa Bool) && continue
+		number = wholenumber(value)
+		@problem "$key must be an integer, but its value is $(repr(value))" * (isnothing(number) ? ", so it is not used." : ". It is read as $number.")
+		isnothing(number) ? delete!(keys, key) : (keys[key] = number)
+	end
+	nothing
+end
+
+#  An array is read without BLANK, DATAMIN, and DATAMAX, as cfitsio reads it, so a word that is a value of them is a problem, and is not used
+function disregard!(reskeys::AbstractDict)
+	for (key, what) in (("BLANK", "an integer"), ("DATAMIN", "a number"), ("DATAMAX", "a number"))
+		value = get(reskeys, key, nothing)
+		value isa AbstractString || continue
+		@problem "$key must be $what, but its value is $(repr(value)), so it is not used."
+		delete!(reskeys, key)
+	end
+	nothing
 end
 
 #  HIERARCH keywords that have other characters than those of a keyword are read and made, as other readers accept them, but do not follow the ESO convention, which is
@@ -123,7 +159,6 @@ verifyconventions(cards::Cards, ::Cfitsio) = nothing
 function verifyconventions(cards::Cards, ::FITSv4)
 	ctypes = String[card.value for card in cards if occursin(CTYPEKEY, card.key) && card.value isa AbstractString]
 	found = String[]
-	get(cards, "INHERIT", false) === true && push!(found, "INHERIT")
 	any(hassip, ctypes) && push!(found, "the SIP distortion")
 	for code in ("TPV", "TNX", "ZPX")
 		any(ctype -> endswith(rstrip(ctype), "-" * code), ctypes) && push!(found, "the $code projection")
@@ -140,22 +175,41 @@ const BINARYVARIANT = r"^\s*(\d*)\s*([PQpq]?)([LXBIJKAEDCMlxbijkaedcm])(.*)$"
 #  The keywords of numbers that the data are read with, which cfitsio takes from a string
 const NUMERICKEYS = r"^(BSCALE|BZERO|BLANK|DATAMIN|DATAMAX|PSCAL\d+|PZERO\d+|TSCAL\d+|TZERO\d+|TNULL\d+)$"
 
-#  Change the values of the mandatory and reserved keywords that other readers take to those of the standard: the older names of XTENSION, the TFORMn of a
-#  table, and numbers in strings. With `standard = :lenient`, a BLANK, DATAMIN, or DATAMAX that is not a number that can be used is left out. The cards are
-#  not changed, so they are written as they are
+#  A format of real numbers of an ASCII table without its decimals, e.g., F8, which cfitsio reads as F8.0
+const WHOLEREAL = r"^([FED][0-9]+) *$"
+
+#  Change the values of the mandatory and reserved keywords that can be understood to those of the standard: numbers in strings, and the formats of real numbers
+#  of an ASCII table without decimals, which are a problem if the standard that is followed does not take them as cfitsio does, and the older names of XTENSION and
+#  the TFORMn of a table, which are changed only if it does. With `standard = :lenient`, the ZFORMn and ZCTYPn of a compressed table may be in lower case, which
+#  cfitsio does not read, and a BLANK, DATAMIN, or DATAMAX that is not a number that can be used is left out. The cards are not changed, so they are written as they are
 function tolerate!(mankeys::AbstractDict, reskeys::AbstractDict, standard::Standard)
-	accepting(standard) || return nothing
 	name = get(mankeys, "XTENSION", nothing)
-	name isa AbstractString && haskey(XTENSIONALIASES, rstrip(name)) && (mankeys["XTENSION"] = XTENSIONALIASES[rstrip(name)])
+	accepting(standard) && name isa AbstractString && haskey(XTENSIONALIASES, rstrip(name)) && (mankeys["XTENSION"] = XTENSIONALIASES[rstrip(name)])
 	extension = rstrip(string(get(mankeys, "XTENSION", "")))
 	for keys in (mankeys, reskeys), (key, value) in collect(keys)
 		value isa AbstractString || continue
+		#  a keyword of both is a problem once
+		once = keys === reskeys || !haskey(reskeys, key)
 		if occursin(r"^TFORM\d+$", key)
-			keys[key] = plainform(Val(Symbol(extension)), value)
+			accepting(standard) && (keys[key] = plainform(Val(Symbol(extension)), value))
+			extension == "TABLE" && decimals!(keys, key, standard; report = once)
+		#  (a header that is read in lower case is written too, where it is a problem)
+		elseif occursin(r"^ZFORM\d+$", key) && (silenced() || haskey(task_local_storage(), STRICTWRITE))
+			form = plainform(Val(:BINTABLE), value)
+			form == value && continue
+			keys[key] = form
+			silenced() || !once || @problem "$key is $(repr(value)), but the format codes are upper case (Sect. 7.3.1). It is read in upper case."
+		#  the algorithms of a compressed table too, which are read in upper case only with `standard = :lenient`
+		elseif occursin(r"^ZCTYP\d+$", key) && value != uppercase(value) && !silenced() && get(mankeys, "ZTABLE", get(reskeys, "ZTABLE", false)) === true
+			message = "$key is $(repr(value)), but the names of the algorithms are upper case (Sect. 10.3.5)."
+			haskey(task_local_storage(), STRICTWRITE) || throw(ArgumentError(message))
+			once && @problem message
 		#  the TNULLn of an ASCII table is a string
 		elseif occursin(NUMERICKEYS, key) && !(extension == "TABLE" && startswith(key, "TNULL"))
 			number = quotednumber(value)
-			isnothing(number) || (keys[key] = number)
+			isnothing(number) && continue
+			keys[key] = number
+			accepting(standard) || !once || @problem "$key is the string $(repr(value)), but its value is a number (Sect. 4.2). It is read as the number."
 		end
 	end
 	silenced() || return nothing
@@ -163,6 +217,14 @@ function tolerate!(mankeys::AbstractDict, reskeys::AbstractDict, standard::Stand
 	for key in ("DATAMIN", "DATAMAX")
 		haskey(reskeys, key) && !(reskeys[key] isa Real) && delete!(reskeys, key)
 	end
+	nothing
+end
+
+function decimals!(keys::AbstractDict, key::AbstractString, standard::Standard; report::Bool = true)
+	m = match(WHOLEREAL, keys[key])
+	isnothing(m) && return nothing
+	form, keys[key] = keys[key], m[1] * ".0"
+	accepting(standard) || !report || @problem "$key is $(repr(form)), but a format of real numbers is Fw.d, Ew.d, or Dw.d (Table 15). It is read as $(keys[key])."
 	nothing
 end
 

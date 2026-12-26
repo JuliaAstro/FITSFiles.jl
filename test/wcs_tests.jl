@@ -70,7 +70,7 @@
         #  WCSAXES is a positive integer that precedes the other keywords of the WCS
         w = warned(r"WCSAXES must be a positive integer \(Sect. 8.2\), but its value is 0\. It is read as the number of axes of the keywords\.", "WCSAXES" => 0, "CRPIX2" => 1.0)
         @test w.naxes == 2
-        warned(r"WCSAXES must be an integer, but its value is 2.0. It is read as 0.", "WCSAXES" => 2.0, "CRPIX2" => 1.0)
+        warned(r"WCSAXES must be an integer, but its value is 2.0. It is read as 2.", "WCSAXES" => 2.0, "CRPIX2" => 1.0)
         warned(r"WCSAXES must precede the other keywords of the WCS \(Sect. 8.2\), but keyword 3 of the header follows 2 of them", "CRPIX1" => 1.0, "CRPIX2" => 1.0, "WCSAXES" => 2)
         warned(r"WCSAXESA must precede", "CRPIX1A" => 1.0, "WCSAXESA" => 1; version = 'A')
         @test_logs keywords("OBJECT" => "M31", "WCSAXES" => 2, "CRPIX1" => 1.0)

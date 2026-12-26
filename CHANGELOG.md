@@ -6,9 +6,11 @@
 
 - `standard` applies to every HDU, not only to compressed ones (see the table of the standards in the documentation):
   - With `:cfitsio`, the default, what CFITSIO reads is read: cards with a lower case keyword or exponent letter, a tab, a string without a closing quote, or no space after `=`; `XTENSION` of `IUEIMAGE`, `A3DTABLE`, and `3DTABLE`; `TFORMn` in lower case or with spaces before it; `rAw` as strings of w characters; numbers in strings; and spaces in the numbers of an ASCII table. Each is written as it was read, unless it is changed.
-  - With `:fitsv4`, there are warnings for records that the standard does not have, `CONTINUE` for the keywords that it defines, a short last block, and the conventions INHERIT, SIP, TPV, TNX, ZPX, and DSS.
-  - With either, there are warnings for repeated mandatory keywords, indices of WCS keywords with leading zeros, arrays longer than the emax of `TFORMn`, set bits after the end of a bit array, and `BSCALE` or `BLANK` in a binary table.
-  - `:lenient` also reads a lower case logical, and leaves out a `BLANK`, `DATAMIN`, or `DATAMAX` that is not a number that can be used.
+  - With `:fitsv4`, there are warnings for records that the standard does not have, `CONTINUE` for the keywords that it defines, a short last block, numbers in strings, spaces in the numbers of an ASCII table, and the conventions SIP, TPV, TNX, ZPX, and DSS.
+  - With either, there are warnings for repeated mandatory keywords, indices of WCS keywords with leading zeros, arrays longer than the emax of `TFORMn`, set bits after the end of a bit array, `BSCALE` or `BLANK` in a table, compressed or not, `EXTEND` or `BLOCKED` in an extension, an `EXTVER`, `EXTLEVEL`, or `WCSAXES` that is not an integer, and a `BLANK`, `DATAMIN`, or `DATAMAX` that is a word. These are read, and were errors.
+  - A real format of an ASCII table without decimals, e.g., `F8`, is read as `F8.0`, as CFITSIO reads it, with a warning with `:fitsv4`.
+  - An exponent letter in lower case in an ASCII table is an error, as CFITSIO has it. It was read. `:lenient` reads it, and `ZFORMn` in lower case. A `ZCTYPn` in lower case is an error too, as CFITSIO has it. It was read.
+  - `:lenient` also reads a lower case logical, and leaves out a `BLANK` that is not an integer.
 - The coordinate types of AIPS, `RA---NCP` and `DEC--NCP`, and `FELO`, `VELO`, and `FREQ` with `-LSR`, `-HEL`, or `-OBS`, are read as those of the standard, unless `standard = :fitsv4`.
 - The keyword `standard` (`:cfitsio`, the default, or `:fitsv4`) of `fits`, `read`, `HDU`, and `write` chooses how compressed images and tables are read and written where CFITSIO differs from the FITS Standard 4.0. For images: the integers of the `NaN` and 0.0 pixels of quantized images, the offsets and restarts of the dither, `dither = 2` with lossless H-compress, `RICE_1` of 64-bit integers, and no `ZQUANTIZ = 'NONE'`. For tables: the order of the descriptors of variable-length arrays, arrays that are not smaller compressed, the shuffling of complex numbers, and `RICE_1` of 64-bit integers. The header of a compressed HDU records it in the keyword `STANDARD`, and a file without it is read as `:cfitsio`. A `standard` given to `fits` or `read` that is not the one the header records is followed, with a warning. `fits` and `read` also take `standard = :lenient`, which reads whatever can be read with no warnings. Each standard reads and writes its own behaviour only. With `:fitsv4`, what CFITSIO has and the Standard does not is a warning when a header is read (`RICE_ONE`, `ZQUANTIZ = 'NONE'`, `SMOOTH`, a negative `SCALE`, numbers in strings, the column `UNCOMPRESSED_DATA`, the shift of unsigned 16-bit integers with `PLIO_1`, a Rice block size that is not 16 or 32, and a column without `ZCTYPn`), and is not applied: the image is not smoothed, `UNCOMPRESSED_DATA` is not read, and `PLIO_1` integers are not shifted. With `:cfitsio`, `ZQUANTIZ = 'NONE'` is read without a warning, and `RICE_1` of 64-bit integers is read with one.
 - Compressed images are written with `compression = NoCompression{T}()` (`NOCOMPRESS`), whose tiles are the bytes of their values. It was an error. cfitsio cannot read such images.
@@ -23,6 +25,8 @@
 
 ### Changed
 
+- The data of a table that is read from a stream, e.g., a compressed file, or with `access = :memory`, and are not changed, are written as the bytes that they were read from. They were written from their values. The bytes of the data are kept in memory with their values, so reading such a table takes more memory.
+- The `INHERIT` of an extension that is made is immediately after the mandatory keywords. A binary table, and a compressed image or table, with `INHERIT` could not be written.
 - With the default standard, `strict` of `fits` and `read` is false, so a number with a lower case exponent letter is a number and not an invalid card.
 - A HIERARCH keyword with lower case or dots is a warning, and is refused when it is written, only with `standard = :fitsv4`.
 - A record that cannot be read, or a mandatory keyword that is repeated, is now a warning when it is read, and an error when it is written, unless `check = false`.
@@ -54,6 +58,7 @@
 
 ### Fixed
 
+- A header whose world coordinates have a problem, e.g., both `CDi_j` and `PCi_j`, or `EQUINOX = 'J2000'`, is no longer written with the keywords of its WCS made again, which lost some of them, when they are not changed. It is written as it was read with `check = false`, and is an error otherwise.
 - A compressed table that was made with cards of `ZTILELEN`, `ZNAXISn`, `ZPCOUNT`, `ZFORMn`, or `ZCTYPn` wrote those keywords twice.
 - A compressed table that has not changed is restored with `HDU(hdu)` byte for byte. It was made again from the values, which, e.g., copied arrays that shared their bytes.
 - A compressed table with scaled integer columns that have `TNULLn` can be written after a change, restored, and compressed from the plain table. It was an error.

@@ -423,6 +423,8 @@
         ####    BSCALE, BZERO, DATAMIN, and DATAMAX are numbers, and DATAMIN and DATAMAX are floating-point
 
         for key in ("BSCALE", "BZERO", "DATAMIN", "DATAMAX"), (value, shown) in (("'two'", "\"two\""), ("T", "true"))
+            #  (a word for a limit of the data is a warning, since they are read without it)
+            startswith(key, "DATA") && shown != "true" && continue
             @test_throws ArgumentError("$key must be a number, but its value is $shown.") reading(
                 filebytes([header; "$(rpad(key, 8))= $value"], data))
         end

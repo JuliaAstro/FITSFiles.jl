@@ -1189,6 +1189,8 @@
         withkeys(extra...) = filebytes(grouphdr(extra = collect(extra)), bytesof(stored))
         #  the scale, zero, and limits of the array are numbers, since the array cannot be read without them
         for key in ("BSCALE", "BZERO", "DATAMIN", "DATAMAX"), value in ("'two'", "T")
+            #  (a word for a limit of the data is a warning, since they are read without it)
+            startswith(key, "DATA") && value != "T" && continue
             @test_throws ArgumentError reading(withkeys(kw(key, value)))
         end
         @test_throws ArgumentError("BSCALE must be a number, but its value is \"two\".") reading(withkeys(kw("BSCALE", "'two'")))

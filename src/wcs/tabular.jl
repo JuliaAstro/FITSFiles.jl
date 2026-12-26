@@ -51,7 +51,7 @@ tablehdus(tables) = tables
 function tabletable(tables, extname::AbstractString, extver::Integer, extlevel::Integer)
     found = [hdu for hdu in tablehdus(tables) if columnar(typeofhdu(hdu)) === Bintable &&
         strip(string(get(getfield(hdu, :cards), "EXTNAME", ""))) == extname &&
-        get(getfield(hdu, :cards), "EXTVER", 1) == extver && get(getfield(hdu, :cards), "EXTLEVEL", 1) == extlevel]
+        wholenumber(getfield(hdu, :cards), "EXTVER", 1) == extver && wholenumber(getfield(hdu, :cards), "EXTLEVEL", 1) == extlevel]
     length(found) == 1 || throw(ArgumentError("The file has $(isempty(found) ? "no" : "more than one") binary table with the EXTNAME $(repr(extname)), the EXTVER $extver, and the " *
         "EXTLEVEL $extlevel (Sect. 6.1.3), which the -TAB axes need."))
     first(found)

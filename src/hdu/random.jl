@@ -1259,6 +1259,7 @@ end
 
 #  The keywords that describe the array of a group (Sect. 4.4.2.5): BLANK, BSCALE, BZERO, DATAMIN, DATAMAX, and BUNIT.
 function verifyarraykeys(::Type{Random}, mankeys::AbstractDict, reskeys::AbstractDict)
+    disregard!(reskeys)
     verifyblank(Random, mankeys, reskeys)
     verifynumber(reskeys, r"^(BSCALE|BZERO|DATAMIN|DATAMAX)$")
     verifyfloat(reskeys, r"^(DATAMIN|DATAMAX)$")

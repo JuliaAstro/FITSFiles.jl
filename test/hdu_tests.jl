@@ -22,15 +22,27 @@
     #  the values of the keywords that the standard requires to be integers must be integers (Sects. 4.4.1, 4.4.2,
     #  6.1.1, 7.2.1, 7.3.1, 7.3.2, 8.2, 9.2.2, and 10), even if the value of a floating-point number is a whole number.
     #  Each type of HDU verifies the keywords that it defines, and all of them verify the common keywords.
-    common = ["BITPIX", "NAXIS", "NAXIS1", "NAXIS12", "PCOUNT", "GCOUNT", "EXTVER", "EXTLEVEL", "WCSAXES",
-        "WCSAXESA", "MJDREFI", "JDREFI"]
+    common = ["BITPIX", "NAXIS", "NAXIS1", "NAXIS12", "PCOUNT", "GCOUNT", "MJDREFI", "JDREFI"]
+    #  the data are read without these, so a value that is not an integer is a warning, and is read as its integer or not
+    #  used (see standard_tests.jl)
+    counts = ["EXTVER", "EXTLEVEL", "WCSAXES", "WCSAXESA"]
+    for (value, result) in ((2.0, "It is read as 2."), ("3", "It is read as 3."), (2.5, "so it is not used."),
+        ("two", "so it is not used."), (true, "so it is not used."), (missing, "so it is not used.")), key in counts
+        keys = Dict{AbstractString, FITSFiles.ValueType}(key => value)
+        message = "$key must be an integer, but its value is $(repr(value))" *
+            (startswith(result, "so") ? ", " : ". ") * result
+        @test_logs (:warn, message) FITSFiles.verifycount!(keys, Regex("^$key\$"))
+        @test get(keys, key, nothing) === (value === 2.0 ? 2 : isequal(value, "3") ? 3 : nothing)
+    end
     integerkeys = [
         FITSFiles.Primary => ["BLANK"], FITSFiles.Conform => ["BLANK"], Image => ["BLANK"], Random => ["BLANK"],
         Table => ["TFIELDS", "TBCOL3"], Bintable => ["TFIELDS", "THEAP", "TNULL1", "TNULL12"],
-        FITSFiles.ZImage => ["ZBITPIX", "ZNAXIS", "ZNAXIS2", "ZTILE1", "ZDITHER0", "ZPCOUNT", "ZGCOUNT", "ZBLANK"],
+        FITSFiles.ZImage => ["ZBITPIX", "ZNAXIS", "ZNAXIS2", "ZTILE1", "ZDITHER0", "ZPCOUNT", "ZGCOUNT", "ZBLANK", "BLANK"],
         FITSFiles.ZTable => ["ZNAXIS1", "ZNAXIS2", "ZPCOUNT", "ZTILELEN", "ZTHEAP"]]
     for (type, keys) in integerkeys, key in [common; keys]
         for value in (2.5, 3.0, "two", true, missing)
+            #  (a word for the BLANK of an array is a warning, since the data are read without it)
+            key == "BLANK" && isequal(value, "two") && continue
             cards = Card{<:Any}[Card("SIMPLE", true), Card(key, value)]
             #  (a whole floating-point value of MJDREFI or JDREFI is a warning, which is tested below)
             key in ("MJDREFI", "JDREFI") && value === 3.0 && continue
@@ -127,7 +139,7 @@
     #  keywords are not checked
     others = Dict(FITSFiles.Primary => ["TFIELDS", "THEAP", "TNULL1", "ZBITPIX"], Image => ["TBCOL1", "ZNAXIS"],
         Random => ["TFIELDS"], Table => ["BLANK", "THEAP", "TNULL1", "ZTHEAP"],
-        Bintable => ["BLANK", "TBCOL1", "ZTILELEN"], FITSFiles.ZImage => ["BLANK", "ZTHEAP"],
+        Bintable => ["BLANK", "TBCOL1", "ZTILELEN"], FITSFiles.ZImage => ["ZTHEAP"],
         FITSFiles.ZTable => ["BLANK", "ZBLANK"])
     for (type, keys) in others, key in [keys; "BSCALE"; "EQUINOX"; "NAXISX"; "OBJECT"]
         cards = Card{<:Any}[Card(key, 2.5)]
@@ -605,8 +617,10 @@
             table => ("ASCII spaces", "Sect. 7.2.3")]
         for (hdu, (name, section)) in hdus
             bytes = written(hdu)
+            #  the bytes of a table are kept with its data, so its fill is kept too
+            kept = FITSFiles.typeofhdu(hdu) <: Union{Table, Bintable}
             warning = "The fill of the last data block of the HDU is not all $name ($section). The data are read as they " *
-                "are, and the fill is not kept: it is written as $name."
+                "are, and the fill is " * (kept ? "written as it is." : "not kept: it is written as $name.")
             #  the fill is zeros, or spaces for an ASCII table, and the HDU is read without a warning
             original = @test_logs reading(bytes)
             #  a byte of the fill that is another is a warning, whichever it is, and the fill is written as it should be
@@ -615,7 +629,7 @@
                 changed[j] = changed[j] ⊻ 0x55
                 again = @test_logs (:warn, warning) reading(changed)
                 @test isequal(again.data, original.data) && getfield(again, :cards) == getfield(original, :cards)
-                @test written(again) == bytes
+                @test written(again) == (kept ? changed : bytes)
             end
         end
         #  the fill of an ASCII table is not zeros, and the fill of the other HDUs is not spaces

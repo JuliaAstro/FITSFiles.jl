@@ -10,7 +10,7 @@ The data are read from the file, or are copied as they are when the HDU is writt
 [`verifylazy`](@ref)). The data that are read, the first time that `hdu.data` is accessed, are kept in `cache`, so that the array that is accessed
 again is the same array, whose changes are the data that are written (see [`changeddata`](@ref)).
 
-The `origin` is the bytes of the data and their fill, and not a path, for a compressed HDU whose data are read at once (see `recompressed`).
+The `origin` is the bytes of the data and their fill, and not a path, for a table or a compressed HDU whose data are read at once (see `buffered`).
 """
 struct LazyArray{S <: Union{String, Vector{UInt8}}}
 	"The path of the file, or the bytes"
