@@ -75,6 +75,28 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		hdus, _ = logged(primary("object  = 'x       '"))
 		hdus[1].cards["OBJECT"] = "y"
 		@test occursin("OBJECT  = 'y", String(written(hdus)))
+
+		#  the text of a commentary card keeps the format of the card, and not its image
+		hdus, _ = logged(primary("history made"))
+		record = only(c for c in hdus[1].cards if c.key == "HISTORY")
+		@test repr(record) == card("history made")
+		@test repr(FITSFiles.setvalue!(record, "made again")) == card("HISTORY made again")
+
+		#  nor does a card that is renamed, e.g., as TFORMn is to ZFORMn when a table is compressed
+		bytes = file(extension("BINTABLE", (1, 2), val("TFIELDS", 1), "tform1  = '1B      '"), [3, 4])
+		hdus, log = logged(bytes)
+		@test isempty(log) && written(hdus) == bytes
+		compressed = String(written([HDU(Primary), HDU(ZTable, hdus[2])]))
+		@test occursin("ZFORM1  = '1B", compressed) && !occursin("tform1", compressed)
+	end
+
+	@testset "cards that are not strict with :fitsv4" begin
+		#  the card is read, since `strict` is false, and the standard does not have it
+		hdus = @test_logs (:warn, r"not of the form of a keyword record") fits(IOBuffer(primary("MYSCALE = 2.0e+00")); standard = :fitsv4, strict = false)
+		@test hdus[1].cards["MYSCALE"] == 2
+		@test_throws ArgumentError written(hdus)
+		#  a record that is commentary text to the standard is one that it has
+		@test_logs fits(IOBuffer(primary("GAIN    =1")); standard = :fitsv4, strict = false)
 	end
 
 	@testset "HIERARCH" begin
