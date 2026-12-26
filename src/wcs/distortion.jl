@@ -130,7 +130,7 @@ function distortionfunction(keywords, kind::Symbol, j::Integer, distortion, tabl
     isnothing(tables) && throw(ArgumentError("$name is \"Lookup\", whose distortion array is in an image extension of another HDU of the file, which is not given."))
     extver = integer("EXTVER", 1)
     found = [hdu for hdu in tablehdus(tables) if hdu isa HDU{Image} && strip(string(get(getfield(hdu, :cards), "EXTNAME", ""))) == "WCSDVARR" &&
-        get(getfield(hdu, :cards), "EXTVER", 1) == extver]
+        wholenumber(getfield(hdu, :cards), "EXTVER", 1) == extver]
     length(found) == 1 || throw(ArgumentError("The file has $(isempty(found) ? "no" : "more than one") image extension with the EXTNAME \"WCSDVARR\" and the EXTVER $extver, " *
         "which $name needs (Paper IV, Sect. 3.4)."))
     cards, C = getfield(only(found), :cards), Float64.(collect(only(found).data))

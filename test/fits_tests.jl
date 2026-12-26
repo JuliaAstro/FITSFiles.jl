@@ -384,7 +384,7 @@
         lazy = fits(path)
         @test islazy(lazy[2]) && size(lazy[2]) == (3, 2)
         #  the fill after data that are not read is that of the file, whatever it is, with a warning, so the file is written as it was read,
-        #  but data that are read at once are written with the fill of the type of HDU
+        #  and data that are read at once are written with the fill of the type of HDU, unless they are those of a table, whose bytes are kept
         for hdus in ([primary], [HDU(Primary), table]), access in (:lazy, :mapped, :memory)
             path = newfile("e.fits", hdus)
             bytes = read(path)
@@ -392,7 +392,7 @@
             bytes[end] = 0x55
             bytes[end-7] = 0xaa
             write(path, bytes)
-            kept = access != :memory
+            kept = access != :memory || last(hdus) === table
             file = @test_logs (:warn, kept ? r"and the fill is written as it is\." : r"and the fill is not kept") fits(path; access)
             @test bytesof(file) == (kept ? bytes : correct)
         end

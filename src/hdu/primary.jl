@@ -144,6 +144,7 @@ function verifyarray(::Type{Primary}, mankeys::AbstractDict, reskeys::AbstractDi
 end
 
 function verifyarraykeys(::Type{Primary}, mankeys::AbstractDict, reskeys::AbstractDict)
+    disregard!(reskeys)
     verifyblank(Primary, mankeys, reskeys)
     verifynumber(reskeys, r"^(BSCALE|BZERO|DATAMIN|DATAMAX)$")
     verifyfloat(reskeys, r"^(DATAMIN|DATAMAX)$")

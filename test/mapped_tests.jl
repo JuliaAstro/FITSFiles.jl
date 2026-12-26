@@ -196,7 +196,9 @@
         @test lazy[1].data isa Array && lazy[1].data === lazy[1].data
         #  the data are read at once if the access is :memory, and are those that are read from a buffer
         memory = fits(path; access = :memory)
-        @test !any(hdu -> getfield(hdu, :data) isa FITSFiles.LazyArray, memory) && memory[1].data == data && memory[1].data isa Array
+        #  (a table keeps its bytes with its data)
+        read_(hdu) = (d = getfield(hdu, :data); !(d isa FITSFiles.LazyArray) || !isnothing(d.cache[]))
+        @test all(read_, memory) && memory[1].data == data && memory[1].data isa Array
         #  the data of an array are mapped if the access is :mapped, and are the same array when they are accessed, and the other HDUs are lazy
         mapped = fits(path; access = :mapped)
         @test mapped[1].data isa FITSFiles.MappedArray && mapped[2].data isa FITSFiles.ScaledArray && mapped[2].data.parent isa FITSFiles.MappedArray

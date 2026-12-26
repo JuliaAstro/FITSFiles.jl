@@ -1429,6 +1429,9 @@
         bytes = tablebytes(["TFORM1  = '1PI(3)  '"], 8, 2, vcat(be(Int32, [3, 0, 3, 0]), be(Int16, [1, 2, 3])); pcount = 6)
         hdu = read(IOBuffer(bytes), HDU)
         @test hdu.data.column1 == [Int16[1, 2, 3], Int16[1, 2, 3]]
+        #  (data that are not changed are written as the bytes that they were read from)
+        @test written(hdu) == bytes
+        hdu.data.column1[1][1] = 9
         @test_throws ArgumentError written(hdu)
 
         #  array descriptors of 64 bits (Q)
@@ -1627,8 +1630,10 @@
         @test hdu.data.column1 == Int16[1, 2] && hdu.cards["NAXIS1"] == 6
         again = reading(written(hdu))
         @test again.data.column1 == Int16[1, 2] && again.cards["NAXIS1"] == 6
-        #  the written rows have zeros after the fields
-        @test written(hdu)[2881:2880 + 12] == UInt8[0, 1, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0]
+        #  the rows that are not changed are written as they were read, and those that are have zeros after the fields
+        @test written(hdu)[2881:2880 + 12] == padded
+        hdu.data.column1[1] = 9
+        @test written(hdu)[2881:2880 + 12] == UInt8[0, 9, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0]
         #  the fields of the sum of bytes include arrays, bits, strings, complex values, and array descriptors
         forms = ["3I", "9X", "4A", "2C", "1PJ(3)", "0PI", "1QD(2)", "0I", "0X"]
         sizes = [6, 2, 4, 16, 8, 0, 16, 0, 0]
@@ -1787,7 +1792,10 @@
         hdu = read(IOBuffer(bytes), HDU)
         @test size(hdu.data.column1) == (2, 3, 1)
         again = written(hdu)
-        @test length(again) == length(bytes) && again[2881:2880 + 16] == collect(reinterpret(UInt8, hton.(Int16[1, 2, 3, 0, 5, 6, 7, 0])))
+        @test again == bytes
+        hdu.data.column1[1] = 9
+        again = written(hdu)
+        @test length(again) == length(bytes) && again[2881:2880 + 16] == collect(reinterpret(UInt8, hton.(Int16[9, 2, 3, 0, 5, 6, 7, 0])))
         @test read(IOBuffer(again), HDU).data.column1 == hdu.data.column1
         #  the same for the bits, the logical values, and the array of a record
         for (form, dim, nbytes, unused) in (("10X", "(3,1)", 2, UInt8[0]), ("5L", "(2,2)", 5, UInt8[0]))
@@ -1960,6 +1968,7 @@
         hdu = HDU(Bintable, (a = Float64[1.5, 2.5], b = Float64[3.5, 4.5]), Card{<:Any}[Card("TSCAL1", 0.1), Card("TZERO1", 3.3), Card("TSCAL2", 0.1), Card("TZERO2", 3.3)])
         again = read(IOBuffer(written(hdu)), HDU)
         @test again.data.a isa FITSFiles.ScaledArray || eltype(again.data.a) == Float64
+        again.data.a[1] = 2.5
         @test_logs (:warn, r"The stored values of 64-bit data are computed from the physical values, \(value - zero\)/scale, which are rounded") write(IOBuffer(), again)
         @test_logs write(IOBuffer(), again; check = false)
         @test_logs write(IOBuffer(), read(IOBuffer(written(HDU(Bintable, (a = Float32[1.5, 2.5],), Card{<:Any}[Card("TSCAL1", 0.1f0), Card("TZERO1", 3.3f0)]))), HDU))
@@ -2457,7 +2466,8 @@
         read(io, HDU); read(io, HDU)
         @test eof(io)
         fits(IOBuffer(big))
-        @test (@allocated fits(IOBuffer(big))) < 2 * sizeof(Int16) * sum(length, cells)
+        #  (the bytes of the table are kept with its values)
+        @test (@allocated fits(IOBuffer(big))) < 3 * sizeof(Int16) * sum(length, cells)
 
         #  the keyword variable makes a field variable-length, with a P or a Q descriptor, though its arrays have the same length (Sect. 7.3.5)
         equal = (v = [Int16[1, 2, 3], Int16[4, 5, 6]], a = Int32[1, 2])
@@ -2639,8 +2649,10 @@
         variable = bytesof([HDU(Primary), HDU(Bintable, (s = ["abc", "de"],); variable = (s = 'P',))])
         @test_logs (:warn, r"Field s has 1 strings with characters that are not ASCII") fits(IOBuffer(change(variable, "abc", 1, 0xff)))
         #  the data that are read are not written, since the standard has only the characters 32 to 126, but a file that is not read is written as it is
-        @testthrows ArgumentError r"has characters that are not ASCII, but the characters of a field of a binary table" bytesof(
-            @test_logs((:warn, r"not ASCII text characters"), fits(IOBuffer(bad))))
+        changed = @test_logs((:warn, r"not ASCII text characters"), fits(IOBuffer(bad)))
+        @test bytesof(changed) == bad
+        changed[2].data.s[2] = "xyz"
+        @testthrows ArgumentError r"has characters that are not ASCII, but the characters of a field of a binary table" bytesof(changed)
         path = joinpath(mktempdir(), "ascii.fits")
         write(path, bad)
         @test bytesof(fits(path)) == bad
@@ -2710,10 +2722,13 @@
         longer = vcat(longer[1:5760], UInt8[0x00, 0x01, 0xaa, 0xbb, 0x00, 0x02, 0xcc, 0xdd], zeros(UInt8, 2880 - 8))
         message = "NAXIS1 is 4, but the fields of TFORMn have 2 bytes in a row, which is the value that NAXIS1 must have (Eq. 8, Sect. 7.3.1)."
         eager = @test_logs (:warn, r"NAXIS1 is 4") (:warn, r"NAXIS1 is 4") match_mode = :any fits(IOBuffer(longer); access = :memory)
+        #  (data that are not changed are copied, and those that are changed are written from memory)
+        @test_throws ArgumentError(message * " Use check = false to write it as it is.") bytesof(eager)
+        eager[2].data.a[2] = 3
         @test_throws ArgumentError(message * " Use check = false to write it, where the 2 bytes after the fields of a row, which are not read, are " *
             "written as zeros.") bytesof(eager)
         out = @test_logs (:warn, r"The 2 bytes after the fields of a row are not read, and are written as zeros") match_mode = :any bytesof(eager; check = false)
-        @test out[5761:5768] == UInt8[0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00]
+        @test out[5761:5768] == UInt8[0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00]
         path = joinpath(mktempdir(), "longer.fits")
         write(path, longer)
         lazy = @test_logs (:warn, r"NAXIS1 is 4") (:warn, r"NAXIS1 is 4") match_mode = :any fits(path)
@@ -2732,8 +2747,11 @@
         i = findfirst(b"1PI(3)", small)
         less = copy(small)
         less[first(i) + 4] = UInt8('2')
-        @test @test_logs((:warn, r"longest array of field v has 3 elements.*are read as they are"),
-            (:warn, r"TFORM1 set to \"1PI\(3\)\", since the longest array of field v has 3 elements"), bytesof(fits(IOBuffer(less); access = :memory))) == small
+        eager = @test_logs (:warn, r"longest array of field v has 3 elements.*are read as they are") fits(IOBuffer(less); access = :memory)
+        @test bytesof(eager) == less
+        eager[2].data.v[2][1] = 5
+        out = @test_logs (:warn, r"TFORM1 set to \"1PI\(3\)\", since the longest array of field v has 3 elements") match_mode = :any bytesof(eager)
+        @test fits(IOBuffer(out))[2].data.v == [Int16[1, 2, 3], Int16[5]]
         write(path, less)
         @test bytesof(fits(path)) == less
     end

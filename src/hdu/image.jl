@@ -123,6 +123,7 @@ function verifyarray(::Type{Image}, mankeys::AbstractDict, reskeys::AbstractDict
 end
 
 function verifyarraykeys(::Type{Image}, mankeys::AbstractDict, reskeys::AbstractDict)
+    disregard!(reskeys)
     verifyblank(Image, mankeys, reskeys)
     verifynumber(reskeys, r"^(BSCALE|BZERO|DATAMIN|DATAMAX)$")
     verifyfloat(reskeys, r"^(DATAMIN|DATAMAX)$")

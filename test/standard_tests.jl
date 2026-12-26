@@ -180,7 +180,10 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		hdus, log = logged(bytes)
 		@test hdus[1].data == [2, 4] && isempty(log)
 		@test written(hdus) == bytes
-		@test_throws ArgumentError logged(bytes; standard = :fitsv4)
+		#  the standard does not have them, so they are read with a warning
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test hdus[1].data == [2, 4] && occursin("BSCALE is the string", log)
+		@test_throws ArgumentError written(hdus)
 	end
 
 	@testset "a BLANK that is not an integer" begin
@@ -200,7 +203,8 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			write(path, bytes)
 			@test written(fits(path)) == bytes
 		end
-		@test_throws ArgumentError logged(bytes; standard = :fitsv4)
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test hdus[2].data[1] == [12] && occursin("has spaces inside it", log)
 	end
 
 	@testset "the arrays of a binary table" begin
@@ -221,7 +225,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 
 	@testset "the conventions that are not in the standard" begin
 		axes(code) = (val("WCSAXES", 2), str("CTYPE1", "RA---$code"), str("CTYPE2", "DEC--$code"))
-		for (images, name) in (((val("INHERIT", "T"),), "INHERIT"), (axes("TPV"), "TPV"), (axes("TAN-SIP"), "SIP"))
+		for (images, name) in ((axes("TPV"), "TPV"), (axes("TAN-SIP"), "SIP"))
 			bytes = vcat(primary(), extension("IMAGE", (2, 2), images...), fill_(zeros(UInt8, 4)))
 			@test occursin("does not define", logged(bytes; standard = :fitsv4)[2])
 			@test !occursin("does not define", logged(bytes)[2])
@@ -246,6 +250,136 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			wcs = hdus[1].wcs.default
 			@test wcs.ctype[1] == expected && wcs.specsys == frame
 			@test written(hdus) == bytes
+		end
+	end
+
+	img(images...; data = UInt8[1, 2]) = file(extension("IMAGE", (2,), images...), data)
+	column(form, width, text) = file(asciitable([form], [1], width, 1), codeunits(text); byte = 0x20)
+	strict(bytes; standard) = first(logged(bytes; standard))
+	quiet(f) = with_logger(f, NullLogger())
+
+	@testset "INHERIT is part of the standard" begin
+		for standard in (:cfitsio, :fitsv4)
+			hdus, log = logged(img(val("INHERIT", "T")); standard)
+			@test isempty(log)
+		end
+		#  an HDU that is made has it after the mandatory keywords
+		inherit = Card[Card("INHERIT", true)]
+		table = () -> HDU(Bintable, (a = [1, 2],), inherit)
+		for made in (table, () -> HDU(ZImage, Int16[1 2; 3 4], inherit), () -> HDU(ZTable, table()))
+			bytes = written([HDU(Primary), made()])
+			hdus, log = logged(bytes)
+			@test isempty(log) && written(hdus) == bytes
+		end
+	end
+
+	@testset "integers that the data are read without" begin
+		for (image, key, message) in ((str("EXTVER", "2"), "EXTVER", "It is read as 2."), (val("EXTVER", "2.0"), "EXTVER", "It is read as 2."),
+			(str("EXTLEVEL", "a"), "EXTLEVEL", "it is not used"), (val("WCSAXES", "1.0"), "WCSAXES", "It is read as 1."))
+			bytes = img(image)
+			for standard in (nothing, :fitsv4)
+				hdus, log = logged(bytes; standard)
+				@test hdus[2].data == [1, 2] && occursin("$key must be an integer", log) && occursin(message, log)
+				@test_throws ArgumentError written(hdus)
+				@test quiet(() -> written(hdus; check = false)) == bytes
+			end
+			hdus, log = logged(bytes; standard = :lenient)
+			@test isempty(log)
+		end
+		hdus, _ = logged(img(str("EXTVER", "2")))
+		@test FITSFiles.extver(hdus[2]) == 2
+	end
+
+	@testset "BLANK and the limits of the data that are words" begin
+		compressed = written([HDU(Primary), HDU(ZImage, Int16[1 2; 3 4])])
+		#  the card of the keyword, which is added before END of the second header
+		function added(bytes, image)
+			start = first(i for i in 2881:80:length(bytes) if String(bytes[i:i+7]) == "END     ")
+			out = copy(bytes)
+			out[start:start+159] = codeunits(card(image) * card("END"))
+			out
+		end
+		for key in ("BLANK", "DATAMIN", "DATAMAX"), bytes in (img(str(key, "none")), added(compressed, str(key, "none")))
+			hdus, log = logged(bytes)
+			@test occursin("$key must be", log) && occursin("so it is not used", log)
+			@test_throws ArgumentError written(hdus)
+			@test quiet(() -> written(hdus; check = false)) == bytes
+			hdus, log = logged(bytes; standard = :lenient)
+			@test isempty(log)
+		end
+		#  a number in a string of a compressed image, which was a MethodError with :fitsv4
+		bytes = added(compressed, str("BSCALE", "2"))
+		hdus, log = logged(bytes)
+		@test hdus[2].data == [2 4; 6 8] && isempty(log)
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test hdus[2].data == [2 4; 6 8] && occursin("BSCALE is the string", log)
+	end
+
+	@testset "formats and exponents of an ASCII table" begin
+		#  cfitsio reads a format of real numbers without decimals, and the standard does not have it
+		bytes = column("F8", 8, "     1.5")
+		hdus, log = logged(bytes)
+		@test hdus[2].data[1] == [1.5] && isempty(log) && written(hdus) == bytes
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test hdus[2].data[1] == [1.5] && count("TFORM1 is \"F8\"", log) == 1
+		@test_throws ArgumentError written(hdus)
+
+		#  neither cfitsio nor the standard reads an exponent letter in lower case
+		for form in ("E8.2", "F8.2", "D8.2"), text in (" 1.50e02", " 1.50d02")
+			bytes = column(form, 8, text)
+			for standard in (:cfitsio, :fitsv4)
+				@test_throws ArgumentError logged(bytes; standard)
+			end
+			hdus, log = logged(bytes; standard = :lenient)
+			@test hdus[2].data[1] == [150.0] && isempty(log) && written(hdus) == bytes
+		end
+	end
+
+	@testset "a table of a stream that is not changed is written as it was read" begin
+		#  an exponent without its letter, and a logical that is not T, F, or 0
+		for bytes in (column("E8.2", 8, "  1.5+02"), file(bintable(["2L"], 2, 1), codeunits("xy")))
+			hdus, _ = logged(bytes)
+			@test written(hdus) == bytes
+		end
+	end
+
+	@testset "ZFORMn and ZCTYPn in lower case" begin
+		for (key, value) in (("ZFORM1", "1j"), ("ZCTYP1", "rice_1"))
+			bytes = written([HDU(Primary), HDU(ZTable, HDU(Bintable, (a = Int32[7, 8],)))])
+			start = first(i for i in 2881:80:length(bytes) if String(bytes[i:i+7]) == rpad(key, 8))
+			@test occursin("'$(uppercase(value))", String(bytes[start:start+79]))
+			bytes[start:start+79] = codeunits(card(str(key, value)))
+			for standard in (:cfitsio, :fitsv4)
+				@test_throws ArgumentError logged(bytes; standard)
+			end
+			hdus, log = logged(bytes; standard = :lenient)
+			@test hdus[2].data.a == [7, 8] && isempty(log)
+			@test_throws ArgumentError written(hdus)
+			@test quiet(() -> written(hdus; check = false)) == bytes
+		end
+	end
+
+	@testset "keywords that an extension or a table does not have" begin
+		for key in ("EXTEND", "BLOCKED")
+			hdus, log = logged(file(extension("FOREIGN", (2,), val(key, "T")), UInt8[1, 2]))
+			@test occursin("$key must not appear in an extension header", log)
+			@test_throws ArgumentError written(hdus)
+		end
+		bytes = written([HDU(Primary), HDU(ZTable, HDU(Bintable, (a = Int32[7, 8],)))])
+		start = first(i for i in 2881:80:length(bytes) if String(bytes[i:i+7]) == "END     ")
+		bytes[start:start+159] = codeunits(card(val("BSCALE", 2)) * card("END"))
+		hdus, log = logged(bytes)
+		@test occursin("BSCALE must not be used", log)
+	end
+
+	@testset "a header whose coordinates have a problem is not made again" begin
+		type = str("CTYPE1", "X")
+		for images in ((type, val("CD1_1", "1.0"), val("PC1_1", "1.0")), (type, val("CD1_1", "0.0")), (type, val("WCSAXES", 1)),
+			(val("WCSAXES", 1), type, val("CRVAL2", "1.0")), (type, str("EQUINOX", "J2000")))
+			bytes = img(images...)
+			hdus, _ = logged(bytes)
+			@test_throws ArgumentError written(hdus)
+			@test quiet(() -> written(hdus; check = false)) == bytes
 		end
 	end
 end

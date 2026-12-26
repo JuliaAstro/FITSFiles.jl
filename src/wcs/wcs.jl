@@ -208,8 +208,9 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::WCSForm = ImageFor
     function integer(k, default)
         value = values[k]
         value isa Integer && !(value isa Bool) && return Int(value)
-        @problem "$(keyword(found[k])) must be an integer, but its value is $(repr(value)). It is read as $default."
-        default
+        whole = something(wholenumber(value), default)
+        @problem "$(keyword(found[k])) must be an integer, but its value is $(repr(value)). It is read as $whole."
+        whole
     end
     #  The value of a global keyword, or the default, with the deprecated keyword of the primary description if the keyword is not there
     function fromheader(name, convert, default; deprecated = nothing)

@@ -523,6 +523,8 @@
         warned(header(-32, 3, kw("BLANK", -1)), r"BLANK is for integer data", floats)
         silent(header(-32, 3), floats)
         for key in ("BSCALE", "BZERO", "DATAMIN", "DATAMAX"), (value, shown) in (("'two'", "\"two\""), ("T", "true"))
+            #  (a word for a limit of the data is a warning, since they are read without it)
+            startswith(key, "DATA") && shown != "true" && continue
             @test_throws ArgumentError("$key must be a number, but its value is $shown.") reading(
                 filebytes(header(16, 3, "$(rpad(key, 8))= $value"), stored))
         end

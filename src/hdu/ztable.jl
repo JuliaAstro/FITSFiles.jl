@@ -64,6 +64,9 @@ function verify!(::Type{ZTable}, cards::Cards, mankeys::AbstractDict, reskeys::A
     cards
 end
 
+#  The keywords that describe arrays are not used for a table, compressed or not
+verifyunused(::Type{ZTable}, cards::Cards) = verifyunused(Bintable, cards)
+
 #  The format of the data on the disk is that of a binary table
 DataFormat(::Type{ZTable}, data::Union{Missing, AbstractArray, NamedTuple, Tuple}, mankeys::Dict{S, V}) where {S <: AbstractString, V <: ValueType} = DataFormat(Bintable, missing, mankeys)
 verify!(::Type{ZTable}, cards::Cards, format::DataFormat, mankeys::AbstractDict) = verify!(Bintable, cards, format, mankeys)
@@ -759,7 +762,7 @@ function compresstable(fields::ZTableField, cards::Cards, table::AbstractVector{
     kards, vcat(vec(rows), heapbytes)
 end
 
-recompressed(::Type{ZTable}) = true
+buffered(::Type{ZTable}) = true
 #  (the sums of the table that was read are not those of the data that were changed)
 outdate(::Type{ZTable}, cards::Cards) = unsum(cards)
 
@@ -769,6 +772,7 @@ function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, standard::Un
     if isnothing(lazysource(data)) && !ismissing(data)
         cards = writewcs(ZTable, restate(hdu), getfield(hdu, :wcs))
         mankeys, reskeys = getreservedkeys(cards)
+        tolerate!(mankeys, reskeys, target)
         cards = follow(verify!, target, ZTable, cards, mankeys, reskeys)
         format = DataFormat(ZTable, missing, mankeys)
         cards = verify!(ZTable, cards, format, mankeys)

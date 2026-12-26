@@ -120,12 +120,12 @@ downloaded. The whole file is downloaded, and the HDUs of a file are not read fr
 The default data structure for Random and Bintable HDUs is a named tuple of arrays.
 
 A complex value of a binary table that has a NaN as its real or its imaginary part is undefined, and is `missing`. It is written as a NaN in both
-parts, so the data that are read (`access = :memory`) are written with the bytes of that NaN, which may not be those of the file, e.g., `NaN + 0im`,
-but the data that are not read, which is the default, are written as they are in the file.
+parts, so data that are changed are written with the bytes of that NaN, which may not be those of the file, e.g., `NaN + 0im`,
+but the data that are not changed are written as they are in the file.
 
 A string of a binary table ends at the first NUL, and does not have the spaces at its end, which fill its field (Sect. 7.3.3.1). The bytes of a
-string that are not ASCII text characters, i.e., that are not 32 to 126, are read as they are, with a warning for the field, but the data that are
-read (`access = :memory`) are not written with them, since the standard has only those characters, unless `check = false` is given to `write`, which is so for the characters of
+string that are not ASCII text characters, i.e., that are not 32 to 126, are read as they are, with a warning for the field, but data that are
+changed are not written with them, since the standard has only those characters, unless `check = false` is given to `write`, which is so for the characters of
 an ASCII table too.
 A string cannot be `missing`.
 

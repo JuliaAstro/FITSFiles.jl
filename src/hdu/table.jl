@@ -40,8 +40,12 @@ union!(MANDATORYKEYS, ["XTENSION", "PCOUNT", "GCOUNT", "TFIELDS", "TFORM", "TBCO
 union!(RESERVEDKEYS, ["INHERIT", "TFIELDS", "TFORM", "TBCOL", "TSCAL", "TZERO", "TNULL", "TTYPE", "TUNIT", "TDISP",
     "TDMAX", "TDMIN", "TLMAX", "TLMIN"])
 
-#  cfitsio takes the spaces out of a numeric field
-options(::Type{Table}, standard::Standard, kwds) = (; kwds..., blanks = accepting(standard))
+#  cfitsio takes the spaces out of a numeric field (`blanks`, without a warning), and neither it nor the standard reads an exponent letter in lower case, which
+#  `standard = :lenient` does (`anycase`)
+options(::Type{Table}, standard::Standard, kwds) = (; kwds..., blanks = accepting(standard), anycase = silenced())
+
+#  The numbers of a table that is written from memory may have other characters than those that they were read from
+buffered(::Type{Table}) = true
 
 #  The fill after the data is ASCII spaces (see `verifyfill`)
 fillrule(::Type{Table}) = (0x20, "ASCII spaces", "Sect. 7.2.3")
@@ -703,11 +707,13 @@ end
 
 #  The value of an integer field: a single optional sign and one or more digits, with spaces before or after them, or 0 if the field is blank, an
 #  Int64, or a BigInt if the Int64 does not hold it
-#  The text of a numeric field, whose spaces cfitsio does not count, wherever they are (`blanks`)
-numerictext(item::AbstractString, blanks::Bool) = blanks ? filter(!=(' '), item) : strip(item, ' ')
+#  The text of a numeric field, without its spaces, wherever they are, which cfitsio does not count
+numerictext(item::AbstractString) = filter(!=(' '), item)
+#  Whether the text of a numeric field has spaces inside it, which the standard does not allow
+spaced(item::AbstractString) = occursin(' ', strip(item, ' '))
 
-function parseinteger(field::TableField, item::AbstractString, row::Integer; blanks::Bool = false)
-    text = numerictext(item, blanks)
+function parseinteger(field::TableField, item::AbstractString, row::Integer)
+    text = numerictext(item)
     isempty(text) && return 0
     occursin(r"^[+-]?[0-9]+$", text) || throw(tablevalueerror(field, item, row, "an integer"))
     #  An integer that does not fit an Int64 is a BigInt, since the standard has no limit (Sect. 7.2.5)
@@ -720,11 +726,12 @@ const REALFORM = r"^([+-]?)([0-9]*)(?:\.([0-9]*))?(?:[EeDd]([+-]?[0-9]+)|([+-][0
 #  The value of a real field (Sect. 7.2.5): the numeric string, a single optional sign and digits with an optional decimal point, then
 #  an exponent, which is E or D and a signed integer, or a signed integer. The decimal point that a numeric string does not have is before the
 #  rightmost `decimals` digits (the d of the format). The blank field is 0.
-function parsereal(field::TableField, item::AbstractString, row::Integer, decimals::Integer; blanks::Bool = false)
-    text = numerictext(item, blanks)
+function parsereal(field::TableField, item::AbstractString, row::Integer, decimals::Integer; anycase::Bool = false)
+    text = numerictext(item)
     isempty(text) && return 0.0
     m = match(REALFORM, text)
     (isnothing(m) || (isempty(m[2]) && isempty(something(m[3], "")))) && throw(tablevalueerror(field, item, row, "a real number"))
+    anycase || !occursin(r"[ed]", text) || throw(tablevalueerror(field, item, row, "a real number, whose exponent letter is E or D,"))
     digits, point = m[2], m[3]
     if isnothing(point) && decimals > 0
         digits = lpad(digits, decimals + 1, '0')
@@ -760,7 +767,7 @@ end
 #  The values of a field in the bytes of the rows, which are a column of the matrix `bytes`, each, as a vector, with `missing` for an undefined
 #  entry. The values are scaled by the TSCALn and TZEROn of the field (Eq. 7), unless `scale` is false: the values of an integer field are
 #  floating-point numbers, and those of a floating-point field are a `ScaledArray`.
-function readcolumn(field::TableField, bytes::AbstractMatrix{UInt8}; scale::Bool = true, blanks::Bool = false)
+function readcolumn(field::TableField, bytes::AbstractMatrix{UInt8}; scale::Bool = true, blanks::Bool = false, anycase::Bool = false)
     code, _, decimals = tableformat(field.form)
     type, N = field.type, size(bytes, 2)
     if code == "A" && !all(byte -> 0x20 <= byte <= 0x7e, view(bytes, field.slice, :))
@@ -768,10 +775,17 @@ function readcolumn(field::TableField, bytes::AbstractMatrix{UInt8}; scale::Bool
     end
     #  The values of an integer field are Int64, or BigInt if one of them is not an Int64
     values = Vector{Union{code == "I" ? Union{Int64, BigInt} : type, Missing}}(undef, N)
+    #  (the spaces inside the numbers of a field are warned of once, unless they are taken without a warning)
+    silent = blanks || code == "A"
     for j = 1:N
         item = String(bytes[field.slice, j])
         values[j] = isundefined(field, item) ? missing : code == "A" ? rstrip(item) :
-            code == "I" ? parseinteger(field, item, j; blanks) : parsereal(field, item, j, decimals; blanks)
+            code == "I" ? parseinteger(field, item, j) : parsereal(field, item, j, decimals; anycase)
+        if !silent && !ismissing(values[j]) && spaced(item)
+            @warn "The number $(repr(item)) of field $(field.name) in row $j has spaces inside it, which the standard does not allow (Sect. 7.2.5). The " *
+                "numbers of the field are read without them, as cfitsio reads them."
+            silent = true
+        end
     end
     code == "I" && any(value -> value isa BigInt, values) && (type = BigInt)
     #  The column has missing values only if there are undefined entries
@@ -827,12 +841,12 @@ function verifyrange(field::TableField, column::AbstractVector)
 end
 
 function Base.read(io::IO, ::Type{Table}, format::DataFormat, fields::Vector{TableField};
-    record::Bool = false, scale::Bool = true, blanks::Bool = false, kwds...)
+    record::Bool = false, scale::Bool = true, blanks::Bool = false, anycase::Bool = false, kwds...)
 
     M, N = format.shape[1], format.shape[2]
     bytes = reshape(readbytes(io, M*N), M, N)
     verifyoutside(bytes, fields)
-    columns = [readcolumn(field, bytes; scale, blanks) for field in fields]
+    columns = [readcolumn(field, bytes; scale, blanks, anycase) for field in fields]
     names = Tuple(Symbol(field.name) for field in fields)
     if record
         rows = makerecords(names, columns, N)

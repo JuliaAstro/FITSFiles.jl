@@ -143,10 +143,15 @@
         end
         #  a real number has an optional sign, digits and a decimal point, and an exponent of E or D and a signed integer, or of a signed integer
         for (text, number) in ["  1.5   " => 1.5, " -1.5   " => -1.5, " 1.5E3  " => 1500.0, " 1.5E+3 " => 1500.0, " 1.5E-3 " => 0.0015,
-            " 1.5D3  " => 1500.0, " 1.5e3  " => 1500.0, " 1.5+3  " => 1500.0, " 1.5-3  " => 0.0015, "   .5   " => 0.5,
+            " 1.5D3  " => 1500.0, " 1.5+3  " => 1500.0, " 1.5-3  " => 0.0015, "   .5   " => 0.5,
             "   5.   " => 5.0, "  +.5E1 " => 5.0, " 15E-1  " => 0.15, "1.500E+0" => 1.5, "   0.   " => 0.0]
             @test value("E8.1", text) === number
         end
+        #  an exponent letter in lower case is read with :lenient only
+        for text in (" 1.5e3  ", " 1.5d3  "), standard in (:cfitsio, :fitsv4)
+            @test_throws ArgumentError value("E8.1", text; standard)
+        end
+        @test value("E8.1", " 1.5e3  "; standard = :lenient) === 1500.0 && value("E8.1", " 1.5d3  "; standard = :lenient) === 1500.0
         @test value("D8.3", " 1.5D+00") === 1.5
         @test value("F8.3", "  -2.500") === -2.5
         @test value("F8.3", "  -0.000") === -0.0
@@ -161,8 +166,12 @@
         #  cfitsio does not count the spaces in a number
         @test value("I5", "1 2  ") === 12 && value("E8.1", "1 .5    ") === 1.5
         #  a value that is not a number of the standard is an error that names the value, the field, the row, and the format, whatever Julia reads
-        for (form, text) in ["I5" => "0x1F ", "I5" => "1.5  ", "I5" => "1 2  ", "I5" => "1e2  ", "I5" => "+    ", "I5" => "-    ",
-            "I5" => "1_0  ", "I5" => "NaN  ", "E8.1" => "NaN     ", "E8.1" => "Inf     ", "E8.1" => "1 .5    ",
+        #  the standard does not have them, so they are a warning with :fitsv4
+        for (form, text, number) in (("I5", "1 2  ", 12), ("E8.1", "1 .5    ", 1.5))
+            @test_logs (:warn, r"has spaces inside it") match_mode = :any @test value(form, text; standard = :fitsv4) === number
+        end
+        for (form, text) in ["I5" => "0x1F ", "I5" => "1.5  ", "I5" => "1e2  ", "I5" => "+    ", "I5" => "-    ",
+            "I5" => "1_0  ", "I5" => "NaN  ", "E8.1" => "NaN     ", "E8.1" => "Inf     ",
             "E8.1" => "1.5.2   ", "E8.1" => "1.5E    ", "E8.1" => "1.5E+   ", "E8.1" => "-       ", "E8.1" => ".       ",
             "E8.1" => "0x1F    ", "E8.1" => "1,5     ", "E8.1" => "1.5E3.2 ", "E8.1" => "1.5+3-2 "]
             kind = startswith(form, "I") ? "an integer" : "a real number"
@@ -208,8 +217,11 @@
         data = reread(tablebytes(fieldcards(["A4", "A4"], [1, 5]; extra = [sk("TNULL2", "N/A")]), ["ab  N/A ", "    cd  "])).data
         @test data.column1 == ["ab", ""] && isequal(data.column2, [missing, "cd"])
 
-        #  the blank field is read as 0, so it is written as 0
-        @test rowsof(reread(bytes))[1:27] == "   1  1.5   0  2.5   3  0.0"
+        #  the blank field is read as 0, so it is written as 0 if the data are changed, and as it was read if they are not
+        @test rowsof(reread(bytes))[1:27] == join(rows)
+        changed = reread(bytes)
+        changed.data.column1[1] = 4
+        @test rowsof(changed)[1:27] == "   4  1.5   0  2.5   3  0.0"
         #  an undefined value is written as TNULLn, which the field has, and fits in it
         hdu = HDU(Table, (a = [1, missing],), Card{<:Any}[Card("TFORM1", "I4"), Card("TNULL1", "-9")])
         @test rowsof(hdu)[1:8] == "   1-9  "
@@ -593,7 +605,7 @@
     @testset "formats and columns" begin
         header(form; column = 1) = [kw("TFIELDS", 1), sk("TFORM1", form), kw("TBCOL1", column)]
         #  a format that is not one of Table 15 is an error, since the field cannot be read, which names TFORMn
-        for form in ["i4", "Z4", "I", "A", "F6", "E8", "D8", "A4.2", "I4.1", "F4.1x", " I4", "I0", "A0", "F4.0.1", "E8.1.2", "I4.", "L1", "B8",
+        for form in ["i4", "Z4", "I", "A", "A4.2", "I4.1", "F4.1x", " I4", "I0", "A0", "F4.0.1", "E8.1.2", "I4.", "L1", "B8",
             "X1", "G8.3", "I-4", "F6.-2", "4I", "F.2", "AI4", "", "I99999999999999999999"]
             @testthrows ArgumentError r"TFORM1 must be a format of Table 15, Aw, Iw, Fw.d, Ew.d, or Dw.d, in upper case, with a width of at least 1 \(Sect. 7.2.1\)" reread(
                 tablebytes(header(form), ["   1"]); standard = :fitsv4)
@@ -810,7 +822,14 @@
         #  the characters are read as they are and are not written
         bytes = tablebytes(fieldcards(["A4"], [1]), ["ab\tc", "efgh"])
         @test_logs (:warn, r"The characters of field column1 are not all ASCII text characters, from 32 to 126 \(Sect. 7.2.5\)") @test reread(bytes).data.column1 == ["ab\tc", "efgh"]
-        @testthrows ArgumentError r"The string \"ab\\tc\" of field column1 has characters that are not ASCII text characters" written(bytes)
+        #  data that are changed are written from their values, and those that are not as they were read
+        function rewritten(bytes)
+            table = reread(bytes)
+            table.data.column1[2] = "ijkl"
+            write(IOBuffer(), table)
+        end
+        @test written(bytes) == codeunits(first(bytes, 3 * 2880))
+        @testthrows ArgumentError r"The string \"ab\\tc\" of field column1 has characters that are not ASCII text characters" rewritten(bytes)
         @test_logs reread(tablebytes(fieldcards(["A4"], [1]), ["abcd", "e g "]))
         #  unless the check is turned off, where the bytes of the characters are written, so the data that are read are written with the bytes that they were
         #  read with, and the width of a field, and of a row, is its bytes
@@ -824,7 +843,7 @@
         end
         #  (the string of the bytes has a space more than the three blocks, since `rpad` gives a tab no width)
         @test_logs (:warn, r"The characters of field column1 are not all ASCII text characters") @test lenient(bytes) == first(bytes, 3 * 2880)
-        @testthrows ArgumentError r"Use check = false to write the bytes of the string" written(bytes)
+        @testthrows ArgumentError r"Use check = false to write the bytes of the string" rewritten(bytes)
         hdu = HDU(Table, (a = ["é", "abc"], n = [1, 2]))
         @test getfield(hdu, :cards)["TFORM1"] == "A3" && getfield(hdu, :cards)["NAXIS1"] == 5
         @testthrows ArgumentError r"The string \"é\" of field a has characters that are not ASCII text characters" write(IOBuffer(), hdu)
@@ -843,7 +862,8 @@
         bytes = tablebytes(fieldcards(["I4"], [1]), ["   1xyz", "   2   "])
         @test_logs (:warn, r"The character 'x' of row 1, column 5, is not in a field and is not a space, but the characters of a row that are not in a field are not read, and are written as spaces \(Sect. 7.2.4\)") @test reread(
             bytes).data == (column1 = [1, 2],)
-        @test_logs (:warn, r"column 5") @test rowsof(reread(bytes))[1:14] == "   1   " * "   2   "
+        #  they are written as they were read if the data are not changed
+        @test_logs (:warn, r"column 5") @test rowsof(reread(bytes))[1:14] == "   1xyz   2   "
         @test_logs reread(tablebytes(fieldcards(["I4"], [1]), ["   1   ", "   2   "]))
         @test_logs (:warn, r"The character '\\r' of row 1, column 5") reread(tablebytes(fieldcards(["I4"], [1]), ["   1\r\n", "   2\r\n"]))
     end

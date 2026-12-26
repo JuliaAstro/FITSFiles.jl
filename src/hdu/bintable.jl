@@ -26,6 +26,9 @@ union!(MANDATORYKEYS, ["XTENSION", "PCOUNT", "GCOUNT", "THEAP", "TFIELDS", "TFOR
 union!(RESERVEDKEYS, ["INHERIT", "TFIELDS", "TFORM", "TSCAL", "TZERO", "TNULL", "TTYPE", "TUNIT", "TDISP", "TDIM",
     "TDMAX", "TDMIN", "TLMAX", "TLMIN"])
 
+#  A table that is written from memory may have other bytes than those that it was read from, e.g., of a logical that is not T, F, or 0
+buffered(::Type{Bintable}) = true
+
 #  The fill after the data (see `verifyfill`)
 fillrule(::Type{Bintable}) = (0x00, "zeros", "Sect. 7.3.3")
 

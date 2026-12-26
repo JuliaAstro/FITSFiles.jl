@@ -220,7 +220,7 @@ function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing,
 	format = DataFormat(type, missing, mankeys)
 	kards  = verify!(type, kards, format, mankeys)
 	fields = follow(FieldFormat, given, type, format, reskeys, missing)
-	kards  = createcards!(type, format, fields, kards; kwds...)
+	kards  = inherit!(createcards!(type, format, fields, kards; kwds...))
 	data   = createdata(type, format, fields; kwds...)
 
 	HDU{type}(kards, data, wcs, retain(type; kwds...), Standard(type, kards, get(kwds, :standard, nothing)))
@@ -244,9 +244,9 @@ decodable(::Type{<:AbstractHDU}, fields, standard::Standard) = true
 #  Verify what of the header of an HDU of the type depends on the standard that is followed. A type of HDU that is compressed defines its own
 verify(::Type{<:AbstractHDU}, cards, fields, standard::Standard) = nothing
 
-#  Whether the data of an HDU of the type are compressed again when they are written from memory, which may not give the bytes that they were read from, e.g., a quantized
-#  image, or one of another program. The bytes of those that are read at once are kept
-recompressed(::Type{<:AbstractHDU}) = false
+#  Whether the data of an HDU of the type may not be written from memory as the bytes that they were read from, e.g., a quantized image that is compressed again, or
+#  a number of an ASCII table that is written in another form. The bytes of those that are read at once are kept, and are copied if the data are not changed
+buffered(::Type{<:AbstractHDU}) = false
 
 #  The format and the fields of the data that are in the file, which a type of HDU whose files of another program have more data than their header says measures from `io`, which is at their first
 #  byte and is left there, for the standard that is followed
@@ -321,7 +321,7 @@ function HDU(type::Type, data::AbstractArray, cards::C = missing; wcs = nothing,
 	kards  = verify!(type, kards, format, mankeys)
 	fields = follow(FieldFormat, Standard(type, kards, get(kwds, :standard, nothing)), type, format, reskeys, data)
 	kards  = createcards!(type, format, fields, kards; kwds...)
-	kards  = scalecards!(type, kards, data)
+	kards  = inherit!(scalecards!(type, kards, data))
 	data   = namedata(type, data, fields, format)
 
 	HDU{type}(kards, data, wcs, retain(type; kwds...), Standard(type, kards, get(kwds, :standard, nothing)))
@@ -352,7 +352,7 @@ function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) wh
 	given  = Standard(type, kards, get(kwds, :standard, nothing))
 	fields = follow(() -> FieldFormat(type, format, reskeys, data; kwds...), given)
 	kards  = createcards!(type, format, fields, kards; kwds...)
-	kards  = scalecards!(type, kards, data)
+	kards  = inherit!(scalecards!(type, kards, data))
 	data   = namedata(type, data, fields, format)
 
 	HDU{type}(kards, data, wcs, retain(type; kwds...), Standard(type, kards, get(kwds, :standard, nothing)))
@@ -372,14 +372,8 @@ function extname(hdu::HDU)
 	cards = getfield(hdu, :cards)
 	haskey(cards, "EXTNAME") ? rstrip(string(cards["EXTNAME"])) : ""
 end
-function extver(hdu::HDU)
-	cards = getfield(hdu, :cards)
-	haskey(cards, "EXTVER") ? cards["EXTVER"] : 1
-end
-function extlevel(hdu::HDU)
-	cards = getfield(hdu, :cards)
-	haskey(cards, "EXTLEVEL") ? cards["EXTLEVEL"] : 1
-end
+extver(hdu::HDU) = wholenumber(getfield(hdu, :cards), "EXTVER", 1)
+extlevel(hdu::HDU) = wholenumber(getfield(hdu, :cards), "EXTLEVEL", 1)
 
 #  The first axis of the data that is shown: the NAXISn of the shape. A type of HDU that does not have the axis 1 of the data defines its own
 firstaxis(::Type{<:AbstractHDU}) = 1
@@ -526,7 +520,9 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	data = desc.cache[]
 	isnothing(data) && return hdu
 	mankeys, _ = getreservedkeys(getfield(hdu, :cards))
-	agrees(T, DataFormat(T, missing, mankeys), desc.format) && isequal(data, readlazy(T, desc)) && return hdu
+	#  (the warnings of the data were given when they were first read)
+	agrees(T, DataFormat(T, missing, mankeys), desc.format) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
+		return hdu
 	HDU{T}(outdate(T, restate(hdu)), data, getfield(hdu, :wcs), getfield(hdu, :compression), getfield(hdu, :standard))
 end
 
@@ -537,13 +533,13 @@ Read the next header-data unit (HDU) from `io` and return it. The data of an HDU
 from a file are by default a lazy array, which is read when the data are accessed (`access = :lazy`), and the data of an HDU that
 is read from another stream are read at once. The fill of the last data block is zeros, or ASCII spaces for an ASCII table,
 and a warning says if it is not (see [`verifyfill`](@ref)). A fill that is not that of the standard is kept, and written as it is,
-only if the data are not read (`access = :lazy` or `:mapped`), or are compressed.
+only if the data are not read (`access = :lazy` or `:mapped`), or are those of a table or of a compressed image.
 
 # Keywords
 
 - `access::Symbol=:lazy`: how the data of an HDU that is read from a file are accessed. `:lazy` is the default: the file is scanned without reading
   the data, which are read when `hdu.data` is first accessed, as an ordinary array that can be changed, and is kept, so the changes are written (see
-  [`Base.write(io::IO, hdu::HDU)`](@ref)). `:memory` reads the data at once, and keeps the bytes of a compressed image or table with them. `:mapped` maps
+  [`Base.write(io::IO, hdu::HDU)`](@ref)). `:memory` reads the data at once, and keeps the bytes of a table or of a compressed image with them. `:mapped` maps
   the data of the primary HDU, an IMAGE extension, a conforming HDU, and random groups that are not records in memory (see [`mapdata`](@ref)), so that
   `hdu.data` is a read-only array (for random groups and binary tables, of arrays) that reads only the values that are indexed from the file, and the
   data of the other types of HDU are lazy. The fields of arrays of variable length of a binary table are read at once. The file must not be modified while
@@ -604,7 +600,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
 			data = lazyarray(io, format, fields, remembered(reading))
 			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
-		elseif recompressed(type_)
+		elseif buffered(type_)
 			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed)
 			data = lazyarray(read(io, BLOCKLEN*cld(N, BLOCKLEN)), format, fields, remembered(reading))
 			data.cache[] = readlazy(type_, data)
@@ -752,7 +748,7 @@ and the data are not decoded. The header
 may be changed, e.g., a card is added, but not the size and the type of the data, which is an `ArgumentError`, and the file must not have been modified
 since the HDU was read, which is an `ArgumentError` too. The data that are accessed (`hdu.data`) are read once, and are kept, so a change to the
 array, e.g., `hdu.data[1] = 99`, is written, as is the data of a header that says another size or type of the data, from memory; the data that are
-accessed and are not changed are copied from the file as they are, as the data that are not read are. So are those of a compressed image or table that are
+accessed and are not changed are copied from the file as they are, as the data that are not read are. So are those of a table or of a compressed image that are
 read at once, from a stream that is not a file or with `access = :memory`, whose bytes are kept in memory. A copy of the file that is read when the HDU is written
 is what the changed data are compared with.
 
@@ -906,6 +902,19 @@ function arrangecards!(cards::Cards, required)
 	end
 	popat!(cards, "END")
 	append!(kards, cards)
+end
+
+#  The INHERIT of an extension that is made is immediately after the mandatory keywords, the last of which is TFIELDS of a table and GCOUNT of another extension
+#  (Sect. 4.4.2.6). The primary header, which has no INHERIT, is left as it is
+function inherit!(cards::Cards)
+	haskey(cards, "XTENSION") || return cards
+	j = Base.findfirst("INHERIT", cards)
+	last = Base.findfirst("TFIELDS", cards)
+	ismissing(last) && (last = Base.findfirst("GCOUNT", cards))
+	(ismissing(j) || ismissing(last) || j == last + 1) && return cards
+	card = popat!(cards, j)
+	insert!(cards, j < last ? last : last + 1, card)
+	cards
 end
 
 #  The keywords of a WCS that have an index (Sect. 8)

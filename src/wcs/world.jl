@@ -439,8 +439,11 @@ function replacewcs!(cards::Vector{<:Card{<:Any}}, w::WCS, form::WCSForm, global
         #  The keywords of the version that a list of cards has, or nothing if it cannot make them
         function readkeywords(list)
             try
-                Logging.with_logger(Logging.NullLogger()) do
-                    wcskeywords(list, version; form)
+                #  (the cards are read as those of a file are, whose problems are warnings, though they are read while the HDU is written)
+                task_local_storage(STRICTWRITE, nothing) do
+                    Logging.with_logger(Logging.NullLogger()) do
+                        wcskeywords(list, version; form)
+                    end
                 end
             catch e
                 e isa InterruptException && rethrow()
@@ -449,8 +452,18 @@ function replacewcs!(cards::Vector{<:Card{<:Any}}, w::WCS, form::WCSForm, global
         end
         #  The WCS is that of the cards, or of the cards and the cards that the HDU inherits, if the HDU is written in a file, which has the primary HDU
         same(list) = (current = readkeywords(list); !isnothing(current) && keywordsof(w) == values(current))
-        same(cards) && return
-        !isempty(inherited) && same(Card{<:Any}[cards..., filter(card -> !haskey(cards, card.key), inherited)...]) && return
+        unchanged = same(cards) ? cards : nothing
+        if isnothing(unchanged) && !isempty(inherited)
+            joined = Card{<:Any}[cards..., filter(card -> !haskey(cards, card.key), inherited)...]
+            same(joined) && (unchanged = joined)
+        end
+        if !isnothing(unchanged)
+            #  the cards are written as they are, and their problems are those of the header that is written
+            Logging.with_logger(Logging.NullLogger()) do
+                wcskeywords(unchanged, version; form)
+            end
+            return
+        end
     end
     generated = wcscards(w; form)
     for card in generated

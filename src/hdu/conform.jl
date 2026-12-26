@@ -123,6 +123,10 @@ function verifyextension(cards::Cards, mankeys::AbstractDict)
 		haskey(mankeys, key) || @problem "$key is missing, but it is a mandatory keyword of an extension (Sect. 4.4.1.2), and has the value " *
 			"$value. It is read as $value."
 	end
+	#  EXTEND and BLOCKED are keywords of the primary header only (Sects. 4.4.2.1 and 7.1.2)
+	for key in ("EXTEND", "BLOCKED")
+		haskey(cards, key) && @problem "$key must not appear in an extension header (Sect. 4.4.2.1). It is read as it is."
+	end
 	#  A keyword that is missing is warned about above, and is not in the order
 	required = filter(key -> haskey(mankeys, key), vcat(["XTENSION", "BITPIX", "NAXIS"], ["NAXIS$j" for j = 1:get(mankeys, "NAXIS", 0)],
 		["PCOUNT", "GCOUNT"]))
@@ -146,6 +150,7 @@ function verifyarray(::Type{Conform}, mankeys::AbstractDict, reskeys::AbstractDi
 end
 
 function verifyarraykeys(::Type{Conform}, mankeys::AbstractDict, reskeys::AbstractDict)
+    disregard!(reskeys)
     verifyblank(Conform, mankeys, reskeys)
     verifynumber(reskeys, r"^(BSCALE|BZERO|DATAMIN|DATAMAX)$")
     verifyfloat(reskeys, r"^(DATAMIN|DATAMAX)$")
