@@ -156,7 +156,8 @@ end
 
 #  The number of axes of the image of a header, which is NAXIS, or ZNAXIS for a compressed image (ZIMAGE = T), whose NAXIS is that of the table of its tiles (Sect. 10.1.1)
 function naxis(cards::Cards)
-    value = get(cards, get(cards, "ZIMAGE", false) === true ? "ZNAXIS" : "NAXIS", 0)
+    key = get(cards, "ZIMAGE", false) === true ? "ZNAXIS" : "NAXIS"
+    value = something(wholenumber(get(cards, key, 0)), get(cards, key, 0))
     value isa Integer && !(value isa Bool) ? Int(value) : 0
 end
 

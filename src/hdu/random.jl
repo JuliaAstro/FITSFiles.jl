@@ -1071,6 +1071,29 @@ mixedtypes(name, type::Type, array, arraytype::Type) = ArgumentError("The parame
     "$array has the type $arraytype: the parameters and the array of random groups have the same type, which is BITPIX (Sect. 6.3). " *
     "Convert them to one type.")
 
+#  The type of the stored values of groups that are made with cards of a BITPIX of integers that the BSCALE and BZERO, or a PSCALn and PZEROn, scale, or nothing:
+#  floating-point parameters and arrays are then the physical values, which are stored in those integers (Eqs. 3 and 5), and the others are the stored values
+function scaledtype(values, mankeys::AbstractDict, reskeys::AbstractDict)
+    type = get(BITS2TYPE, get(mankeys, "BITPIX", nothing), Float32)
+    type <: Integer || return nothing
+    any(value -> value isa ScaledArray, values) && return nothing
+    number = length(values) - 1
+    scaled = scaling(get(reskeys, "BSCALE", 1), get(reskeys, "BZERO", 0)) ||
+        any(j -> scaling(get(reskeys, "PSCAL$j", 1), get(reskeys, "PZERO$j", 0)), 1:sum(paramcount, values[1:number]; init = 0))
+    types = map(value -> nonmissingtype(eltype(value)), values)
+    scaled && any(T -> T <: AbstractFloat, types) && all(T -> T <: AbstractFloat || get(RAWTYPE, T, T) == type, types) ? type : nothing
+end
+
+function DataFormat(type::Type{Random}, data::Union{AbstractArray, Tuple, NamedTuple}, mankeys::AbstractDict, reskeys::AbstractDict)
+    group = data isa AbstractArray ? (isempty(data) || data isa ScaledRecords ? nothing : Tuple(data[1])) : Tuple(data)
+    stored = isnothing(group) ? nothing : scaledtype(collect(Any, group), mankeys, reskeys)
+    isnothing(stored) && return DataFormat(type, data, mankeys)
+    group_ = data isa AbstractArray ? length(data) : size(data[end], 1)
+    shape = data isa AbstractArray ? size(data[1][end]) : size(data[end])[2:end]
+    param = sum(paramcount, group[1:end-1]; init = 0)
+    DataFormat(stored, group_*(param + prod(shape)), shape, param, group_, 0)
+end
+
 #  A parameter that is a Float64 beside an array of Float32 is one that is read as a Float64 (see `randomfields`), which has a PZEROn that is not 0, or
 #  a PSCALn that is a Float64, or shares its name, or it is a ScaledArray, which has them. The values of another would lose precision without a sign of
 #  it when they are written, so it is an error. `values` are the parameters of the data, or of a group.

@@ -173,7 +173,218 @@ const XTENSIONALIASES = Dict("IUEIMAGE" => "IMAGE", "A3DTABLE" => "BINTABLE", "3
 #  The TFORMn of a binary table that cfitsio takes, which may be in lower case and have spaces before it
 const BINARYVARIANT = r"^\s*(\d*)\s*([PQpq]?)([LXBIJKAEDCMlxbijkaedcm])(.*)$"
 #  The keywords of numbers that the data are read with, which cfitsio takes from a string
-const NUMERICKEYS = r"^(BSCALE|BZERO|BLANK|DATAMIN|DATAMAX|PSCAL\d+|PZERO\d+|TSCAL\d+|TZERO\d+|TNULL\d+)$"
+const NUMERICKEYS = r"^(BSCALE|BZERO|BLANK|DATAMIN|DATAMAX|PSCAL\d+|PZERO\d+|TSCAL\d+|TZERO\d+|TNULL\d+|THEAP|ZTHEAP|ZBITPIX|ZNAXIS\d*|ZTILE\d+|ZDITHER0)$"
+
+####    The cards of the scales, the zeros, and the undefined values
+
+#  The keywords of the scales, the zeros, and the undefined values, which the data of arrays and of columns are read with, and those of them that cfitsio reads the
+#  data with, which are not the PSCALn and PZEROn of random groups
+const DATAKEYS = r"^(BSCALE|BZERO|BLANK|PSCAL\d+|PZERO\d+|TSCAL\d+|TZERO\d+|TNULL\d+)$"
+const CFITSIOKEYS = r"^(BSCALE|BZERO|BLANK|TSCAL\d+|TZERO\d+|TNULL\d+)$"
+const UNDEFINEDKEYS = r"^(BLANK|TNULL\d+)$"
+#  The image of a card whose number has a lower case exponent letter d, e.g., 2.0d0
+const LOWERD = r"^.{8}=[ \t]*[+-]?[0-9]*\.?[0-9]*d *[+-]?[0-9]"
+
+#  The image of a card whose number is followed by a tab
+const TABBED = r"^.{8}=[^/]*[0-9.] *\t"
+#  The keywords of the scale and the zero of an array
+const SCALEKEYS = r"^(BSCALE|BZERO)$"
+
+#  A record that has no value indicator after a keyword, which is commentary text, and has no value (Sect. 4.1.2.3)
+commentary(card) = typename(card) == Comment && !haskey(COMMENTKEY, card.key)
+
+#  The XTENSION of a header, or of the HDU that is made of a type, whose cards may not have it
+extensionof(mankeys::AbstractDict) = rstrip(string(get(mankeys, "XTENSION", "")))
+extensionof(::Type, cards::Cards) = rstrip(string(get(cards, "XTENSION", "")))
+
+#  The TNULLn of an ASCII table is a string, and not a number
+textkey(key::AbstractString, extension::AbstractString) = extension == "TABLE" && startswith(key, "TNULL")
+
+#  The number of the value of one of those keywords, which may be in a string, and which is an integer for an undefined value, or nothing
+function datanumber(key::AbstractString, value)
+	number = value isa AbstractString ? quotednumber(value) : value
+	number isa Real && !(number isa Bool) || return nothing
+	occursin(UNDEFINEDKEYS, key) || return number
+	isinteger(number) ? Int(number) : nothing
+end
+
+#  What a card of those keywords has that not every standard reads it with, or nothing
+function oddity(card, extension::AbstractString)
+	key = card.key
+	occursin(DATAKEYS, key) || return nothing
+	commentary(card) && return :commentary
+	text = textkey(key, extension)
+	#  (a PSCALn or PZEROn that is not a number is an error, since the parameters cannot be read without it)
+	text || !isnothing(datanumber(key, card.value)) || return occursin(CFITSIOKEYS, key) ? :value : nothing
+	image = card.format.image
+	!isempty(image) && any(islowercase, first(image, KEYLENGTH)) && return :keyword
+	occursin(LOWERD, image) && return :exponent
+	occursin(TABBED, image) && return :tab
+	text && return nothing
+	card.value isa AbstractString && return :string
+	occursin(UNDEFINEDKEYS, key) && !(card.value isa Integer) && return :float
+	nothing
+end
+
+#  Whether the data are read without the value of a card that has the oddity `what`. cfitsio reads the keywords of an array and of a column only as the
+#  standard has them, but finds those of a compressed image in either case, and reads their numbers from strings
+disused(::Standard, card, ::Nothing, compressed::Bool) = false
+disused(::FITSv4, card, what::Symbol, compressed::Bool) = what in (:commentary, :value)
+disused(::Cfitsio, card, what::Symbol, compressed::Bool) =
+	what in (:commentary, :value) || occursin(CFITSIOKEYS, card.key) && (what in (:exponent, :tab) || !compressed)
+
+#  With `standard = :lenient`, every number that can be understood is used
+function disused(card, standard::Standard, extension::AbstractString, compressed::Bool)
+	occursin(DATAKEYS, card.key) || return false
+	silenced() && return occursin(CFITSIOKEYS, card.key) && !textkey(card.key, extension) && isnothing(datanumber(card.key, card.value))
+	!readable(card, standard) || disused(standard, card, oddity(card, extension), compressed)
+end
+
+#  cfitsio reads a quantized floating-point image by the ZSCALE and ZZERO of its tiles, without its BSCALE and BZERO
+unscaled(::Standard, mankeys::AbstractDict, reskeys::AbstractDict) = false
+function unscaled(::Cfitsio, mankeys::AbstractDict, reskeys::AbstractDict)
+	!silenced() && compressedimage(mankeys, reskeys) || return false
+	bitpix = wholenumber(get(mankeys, "ZBITPIX", get(reskeys, "ZBITPIX", nothing)))
+	!isnothing(bitpix) && bitpix < 0 &&
+		any(((key, value),) -> startswith(key, "TTYPE") && value isa AbstractString && uppercase(strip(value)) == "ZSCALE", reskeys)
+end
+function unscaled(standard::Standard, cards::Cards)
+	mankeys, reskeys = getreservedkeys(cards)
+	unscaled(standard, mankeys, reskeys)
+end
+scaling(scale, zero) = scale isa Real && zero isa Real && !(scale == 1 && zero == 0)
+
+#  Leave out of the keywords of a header the scales, the zeros, and the undefined values that the data are not read with, and make integers of the undefined
+#  values that are used and are not. It is a warning of a header that is read or an HDU that is made, but what cfitsio does not use is written as it is
+function disuse!(mankeys::AbstractDict, reskeys::AbstractDict, cards::Cards, standard::Standard)
+	extension = extensionof(mankeys)
+	compressed = compressedimage(mankeys, reskeys)
+	writing = haskey(task_local_storage(), STRICTWRITE)
+	last_ = Dict(card.key => card for card in cards if occursin(DATAKEYS, card.key) && (silenced() || !commentary(card)))
+	for card in cards
+		key = card.key
+		occursin(DATAKEYS, key) && isrootkey(RESERVEDKEYS, key) || continue
+		if commentary(card) && !silenced()
+			writing || @warn "$key has no value indicator, so its record is commentary text (Sect. 4.1.2.3), and is not used."
+			continue
+		end
+		last_[key] === card && haskey(reskeys, key) || continue
+		what = oddity(card, extension)
+		isnothing(what) && continue
+		#  (cfitsio does not use a scale or a zero that is a string, whatever it is, so it is written as it is)
+		what == :value && accepting(standard) && card.value isa AbstractString && !occursin(UNDEFINEDKEYS, key) && (what = :string)
+		if disused(card, standard, extension, compressed)
+			delete!(reskeys, key)
+			#  (a record that the standard does not have is named by `verifyrecords`)
+			silenced() || !readable(card, standard) || report(Val(what), card, writing)
+		elseif !textkey(key, extension)
+			number = datanumber(key, card.value)
+			what == :float && !accepting(standard) && @problem "$key must be an integer, but its value is $(repr(card.value)). It is read as $number."
+			reskeys[key] = number
+		end
+	end
+	if unscaled(standard, mankeys, reskeys) && scaling(get(reskeys, "BSCALE", 1), get(reskeys, "BZERO", 0))
+		delete!(reskeys, "BSCALE")
+		delete!(reskeys, "BZERO")
+		writing || @warn "cfitsio does not use the BSCALE and BZERO of a quantized floating-point image, so they are not used. Use standard = :fitsv4 to apply them."
+	end
+	nothing
+end
+
+#  The message of a card that is not used: a value that is not a number is a problem of a write, and the others are what cfitsio does not use
+function report(::Val{:value}, card, writing::Bool)
+	what = occursin(UNDEFINEDKEYS, card.key) ? "an integer" : "a number"
+	@problem "$(card.key) must be $what, but its value is $(repr(card.value)), so it is not used."
+end
+report(::Val{:string}, card, writing::Bool) = writing ||
+	@warn "$(card.key) is the string $(repr(card.value)), but its value is a number (Sect. 4.2). As cfitsio does, it is not used."
+report(::Val{:keyword}, card, writing::Bool) = writing || @warn "The keyword of $(card.key) is in lower case. As cfitsio does, it is not used."
+report(::Val{:exponent}, card, writing::Bool) = writing || @warn "The exponent letter of $(card.key) is a lower case d. As cfitsio does, it is not used."
+report(::Val{:tab}, card, writing::Bool) = writing || @warn "The number of $(card.key) is followed by a tab. As cfitsio does, it is not used."
+report(::Val{:float}, card, writing::Bool) = writing || @warn "$(card.key) is $(repr(card.value)), which is not written as an integer. As cfitsio does, it is not used."
+report(::Val{:commentary}, card, writing::Bool) = nothing
+
+compressedimage(mankeys::AbstractDict, reskeys::AbstractDict) = get(mankeys, "ZIMAGE", get(reskeys, "ZIMAGE", false)) === true
+
+#  Whether the data were read with `standard = :lenient`, which reads them with every number that can be understood (see `remembered`)
+lenientread(source::LazyArray) = haskey(source.keywds, :quiet)
+lenientread(::Nothing) = false
+
+#  A card as every standard reads it, i.e., with the keyword in upper case and a number that is not in a string
+function numbered(card::Card, extension::AbstractString)
+	isnothing(oddity(card, extension)) && return card
+	textkey(card.key, extension) && return Card(card.key, card.value, card.comment)
+	number = datanumber(card.key, card.value)
+	isnothing(number) ? card : Card(card.key, number, card.comment)
+end
+numbered(cards::Cards, extension::AbstractString) = Card{<:Any}[numbered(card, extension) for card in cards]
+
+#  A card of those keywords that is repeated after it, so the data are not read with it
+function superseded(cards::Cards)
+	used = Dict(card.key => card for card in cards if occursin(DATAKEYS, card.key) && !commentary(card))
+	card -> haskey(used, card.key) && !commentary(card) && used[card.key] !== card
+end
+
+#  The cards for an HDU of the values that were read from an array with these cards, or from a compressed image: the cards that the values were read without are
+#  left out, and those that they were read with are written as every standard reads them. Commentary text is kept
+function adapted(cards::Cards, standard::Standard, extension::AbstractString, compressed::Bool)
+	kards = Card{<:Any}[]
+	repeated = superseded(cards)
+	for card in cards
+		repeated(card) && continue
+		if commentary(card) || isnothing(oddity(card, extension))
+			push!(kards, card)
+		elseif !disused(card, standard, extension, compressed)
+			push!(kards, numbered(card, extension))
+		end
+	end
+	kards
+end
+
+#  Whether the data have undefined values, those of the BLANK of an array, or of the TNULLn of the column n
+undefinedin(data, key::AbstractString) = false
+undefinedin(data::AbstractArray, key::AbstractString) = Missing <: eltype(data)
+function undefinedin(data::Union{Tuple, NamedTuple}, key::AbstractString)
+	m = match(r"\d+$", key)
+	#  (the array of random groups is the last of its values)
+	n = isnothing(m) ? length(data) : Base.parse(Int, m.match)
+	1 <= n <= length(data) && undefinedin(data[n], key)
+end
+
+#  The cards of an HDU that is made from data, which may be the cards of an HDU that the data were read from: those that the standard does not read the data with
+#  are left out, since another standard, or a compressed image, would apply them to the data, and those that it does are written as every standard reads them. The
+#  undefined values of the data keep their keyword. A card of a value that is not a number is kept, and is the error of the HDU that is made
+function madecards(cards::Cards, standard::Standard, extension::AbstractString, data)
+	mankeys, reskeys = getreservedkeys(cards)
+	compressed = compressedimage(mankeys, reskeys)
+	ignored = unscaled(standard, mankeys, reskeys) && scaling(get(reskeys, "BSCALE", 1), get(reskeys, "BZERO", 0))
+	ignored && @warn "cfitsio does not use the BSCALE and BZERO of a quantized floating-point image, so they are left out."
+	kards = Card{<:Any}[]
+	repeated = superseded(cards)
+	for card in cards
+		what = commentary(card) ? nothing : oddity(card, extension)
+		if repeated(card) || ignored && occursin(SCALEKEYS, card.key)
+			continue
+		elseif what == :value && !readable(card, standard)
+			@warn "The record of $(card.key) is not of the form of a keyword record (Sects. 4.1 and 4.2), so it is left out."
+		elseif isnothing(what) || what == :value || !readable(card, standard)
+			push!(kards, card)
+		elseif !disused(card, standard, extension, compressed) ||
+			occursin(UNDEFINEDKEYS, card.key) && !isnothing(datanumber(card.key, card.value)) && undefinedin(data, card.key)
+			what in (:string, :float) && !accepting(standard) && @warn "$(card.key) is $(repr(card.value)), which is written as a number."
+			push!(kards, numbered(card, extension))
+		else
+			report(Val(what), card, false)
+		end
+	end
+	kards
+end
+
+#  The cards of the HDU of an array, without those that its data were not read with
+function usedcards(hdu::HDU)
+	cards, standard = getfield(hdu, :cards), getfield(hdu, :standard)
+	lenientread(lazysource(getfield(hdu, :data))) ? numbered(cards, "") : adapted(cards, standard, "", false)
+end
 
 #  A format of real numbers of an ASCII table without its decimals, e.g., F8, which cfitsio reads as F8.0
 const WHOLEREAL = r"^([FED][0-9]+) *$"
@@ -181,7 +392,8 @@ const WHOLEREAL = r"^([FED][0-9]+) *$"
 #  Change the values of the mandatory and reserved keywords that can be understood to those of the standard: numbers in strings, and the formats of real numbers
 #  of an ASCII table without decimals, which are a problem if the standard that is followed does not take them as cfitsio does, and the older names of XTENSION and
 #  the TFORMn of a table, which are changed only if it does. With `standard = :lenient`, the ZFORMn and ZCTYPn of a compressed table may be in lower case, which
-#  cfitsio does not read, and a BLANK, DATAMIN, or DATAMAX that is not a number that can be used is left out. The cards are not changed, so they are written as they are
+#  cfitsio does not read, and a BLANK, DATAMIN, or DATAMAX that is not a number that can be used is left out. The scales, the zeros, and the undefined values that the data
+#  are not read with are left out by `disuse!`. The cards are not changed, so they are written as they are
 function tolerate!(mankeys::AbstractDict, reskeys::AbstractDict, standard::Standard)
 	name = get(mankeys, "XTENSION", nothing)
 	accepting(standard) && name isa AbstractString && haskey(XTENSIONALIASES, rstrip(name)) && (mankeys["XTENSION"] = XTENSIONALIASES[rstrip(name)])
@@ -213,7 +425,7 @@ function tolerate!(mankeys::AbstractDict, reskeys::AbstractDict, standard::Stand
 		end
 	end
 	silenced() || return nothing
-	haskey(reskeys, "BLANK") && !(reskeys["BLANK"] isa Integer) && delete!(reskeys, "BLANK")
+	haskey(reskeys, "BLANK") && isnothing(datanumber("BLANK", reskeys["BLANK"])) && delete!(reskeys, "BLANK")
 	for key in ("DATAMIN", "DATAMAX")
 		haskey(reskeys, key) && !(reskeys[key] isa Real) && delete!(reskeys, key)
 	end

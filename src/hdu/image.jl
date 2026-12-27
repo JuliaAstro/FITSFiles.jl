@@ -186,6 +186,14 @@ function DataFormat(::Type{Image}, data::AbstractArray, mankeys::Dict{S, V}) whe
     DataFormat(type, leng, shape, param, group, heap)
 end
 
+#  The keywords of a BITPIX of integers that a BSCALE and a BZERO scale say that floating-point data are the physical values (see `storedtype`)
+function DataFormat(type::Type{Image}, data::AbstractArray, mankeys::AbstractDict, reskeys::AbstractDict)
+    format = DataFormat(type, data, mankeys)
+    stored = data isa ScaledArray ? format.type :
+        storedtype(data, get(mankeys, "BITPIX", nothing), get(reskeys, "BSCALE", 1), get(reskeys, "BZERO", 0))
+    DataFormat(stored, format.leng, format.shape, format.param, format.group, format.heap)
+end
+
 function FieldFormat(::Type{Image}, format::DataFormat, reskeys::Dict{S, V},
     data::Union{Missing, AbstractArray}) where {S<:AbstractString, V<:ValueType}
 

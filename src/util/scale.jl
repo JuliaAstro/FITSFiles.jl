@@ -120,6 +120,14 @@ function storedtype(type::Type)
     stored
 end
 
+#  The type of the stored values of the array `data` that is made with cards of a BITPIX of integers, `bitpix`, that a BSCALE and a BZERO scale: floating-point data
+#  are the physical values, which are stored in those integers (Eq. 3 of the standard), as the data that are read from such an array are. A `ScaledArray` is of
+#  floating-point stored values
+function storedtype(data::AbstractArray, bitpix, scale, zero)
+    type = storedtype(nonmissingtype(eltype(data)))
+    type <: AbstractFloat && get(BITS2TYPE, bitpix, type) <: Integer && scaling(scale, zero) ? BITS2TYPE[bitpix] : type
+end
+
 #  An array of an HDU has from 1 to 999 axes (Sects. 3.3.2 and 4.4.1.1): an array that has no axes, e.g., `fill(3)`, has a value, but an HDU whose NAXIS
 #  is 0 has no data, so its value would be lost, and the data of an HDU that has none are `missing`.
 function checkaxes(data::AbstractArray)

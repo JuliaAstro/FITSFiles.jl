@@ -1670,7 +1670,7 @@
         #  the keywords of the primary header, and of the physical blocks, are not in an extension
         for key in ("EXTEND", "BLOCKED")
             @test_logs (:warn, Regex("$key must not appear in a BINTABLE extension header")) reading(
-                tablebytes([tform, "$key  =                    T"], stored))
+                tablebytes([tform, "$(rpad(key, 8))=                    T"], stored))
         end
         @test_logs (:warn, r"SIMPLE must not appear") reading(tablebytes([tform, "SIMPLE  =                    T"], stored))
         #  INHERIT is a logical, immediately after the mandatory keywords
@@ -1710,7 +1710,7 @@
             @test_logs (:warn, r"TDISP1 must be a display format of Table 20") reading(tablebytes([tform, kw("TDISP1", disp)], stored))
         end
         #  the numbers
-        @test_throws ArgumentError reading(tablebytes([tform, kw("TSCAL1", "two")], stored))
+        @test_logs (:warn,) match_mode = :any reading(tablebytes([tform, kw("TSCAL1", "two")], stored))
         @test_throws ArgumentError reading(tablebytes([tform, kw("TDMIN1", "low")], stored))
         @test @test_logs(reading(tablebytes([tform, kw("TDMIN1", 1), kw("TDMAX1", 2), kw("TLMIN1", -1), kw("TLMAX1", 3)], stored))).data.column1 == Int16[1, 2]
 

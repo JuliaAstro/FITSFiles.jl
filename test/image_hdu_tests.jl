@@ -525,10 +525,18 @@
         for key in ("BSCALE", "BZERO", "DATAMIN", "DATAMAX"), (value, shown) in (("'two'", "\"two\""), ("T", "true"))
             #  (a word for a limit of the data is a warning, since they are read without it)
             startswith(key, "DATA") && shown != "true" && continue
-            @test_throws ArgumentError("$key must be a number, but its value is $shown.") reading(
-                filebytes(header(16, 3, "$(rpad(key, 8))= $value"), stored))
+            #  (cfitsio does not use a BSCALE or BZERO that is a string)
+            standard = key in ("BSCALE", "BZERO") && shown != "true" ? :fitsv4 : :cfitsio
+            if startswith(key, "DATA")
+                @test_throws ArgumentError("$key must be a number, but its value is $shown.") reading(
+                    filebytes(header(16, 3, "$(rpad(key, 8))= $value"), stored); standard)
+            else
+                #  (the data are read without a BSCALE or BZERO that is not a number)
+                @test_logs (:warn, "$key must be a number, but its value is $shown, so it is not used.") reading(
+                    filebytes(header(16, 3, "$(rpad(key, 8))= $value"), stored); standard)
+            end
         end
-        @test_throws ArgumentError("BLANK must be an integer, but its value is 2.5f0.") reading(filebytes(header(16, 3, kw("BLANK", 2.5)), stored))
+        warned(header(16, 3, kw("BLANK", 2.5)), r"BLANK must be an integer, but its value is 2.5f0, so it is not used")
         silent(header(16, 3, "BSCALE  = 2", "BZERO   = 1.5", "DATAMIN =                  0.5", "DATAMAX = 3.0"))
         for key in ("DATAMIN", "DATAMAX")
             warned(header(16, 3, kw(key, 3)), Regex("$key must be a floating-point number, but its value is the integer 3"))

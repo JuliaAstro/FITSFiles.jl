@@ -1175,7 +1175,7 @@
         @test_logs (:warn, r"BLANK is for integer data \(a positive BITPIX\) only \(Sect. 4.4.2.5\), so it is not used") reading(
             filebytes(grouphdr(bitpix = -32, extra = [kw("BLANK", "5")]), bytesof(Float32.(1:10))))
         #  BLANK is an integer
-        @test_throws ArgumentError("BLANK must be an integer, but its value is 2.5f0.") reading(
+        @test_logs (:warn, "BLANK must be an integer, but its value is 2.5f0, so it is not used.") reading(
             filebytes(grouphdr(extra = [kw("BLANK", "2.5")]), bytesof(blankvalues)))
         #  the undefined values of a file are read lazily
         mktemp() do path, io
@@ -1187,13 +1187,21 @@
         ####    The keywords of the array (Sect. 4.4.2.5) and of the primary header (Sects. 4.4.2.1 and 4.4.2.6)
 
         withkeys(extra...) = filebytes(grouphdr(extra = collect(extra)), bytesof(stored))
-        #  the scale, zero, and limits of the array are numbers, since the array cannot be read without them
+        #  the scale, zero, and limits of the array are numbers. The array is read without a scale or zero that is not, and not without a limit
         for key in ("BSCALE", "BZERO", "DATAMIN", "DATAMAX"), value in ("'two'", "T")
             #  (a word for a limit of the data is a warning, since they are read without it)
             startswith(key, "DATA") && value != "T" && continue
-            @test_throws ArgumentError reading(withkeys(kw(key, value)))
+            #  (cfitsio does not use a BSCALE or BZERO that is a string)
+            standard = key in ("BSCALE", "BZERO") && value != "T" ? :fitsv4 : :cfitsio
+            if startswith(key, "DATA")
+                @test_throws ArgumentError reading(withkeys(kw(key, value)); standard)
+            else
+                @test_logs (:warn, Regex("$key must be a number, but its value is .*, so it is not used")) reading(
+                    withkeys(kw(key, value)); standard)
+            end
         end
-        @test_throws ArgumentError("BSCALE must be a number, but its value is \"two\".") reading(withkeys(kw("BSCALE", "'two'")))
+        @test_logs (:warn, "BSCALE must be a number, but its value is \"two\", so it is not used.") reading(
+            withkeys(kw("BSCALE", "'two'")); standard = :fitsv4)
         @test_throws ArgumentError("DATAMAX must be a number, but its value is true.") reading(withkeys(kw("DATAMAX", "T")))
         #  and DATAMIN and DATAMAX are floating-point numbers, which an integer is read as
         for key in ("DATAMIN", "DATAMAX")
