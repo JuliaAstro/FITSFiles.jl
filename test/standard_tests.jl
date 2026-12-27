@@ -176,19 +176,85 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 	end
 
 	@testset "numbers in strings" begin
-		bytes = vcat(block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 1), val("NAXIS1", 2), str("BSCALE", "2")), fill_(UInt8[1, 2]))
+		bytes = vcat(block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 1), val("NAXIS1", 2), str("BLANK", "2")), fill_(UInt8[1, 2]))
+		#  cfitsio does not use a BLANK of an image that is a string
 		hdus, log = logged(bytes)
-		@test hdus[1].data == [2, 4] && isempty(log)
+		@test hdus[1].data == [1, 2] && occursin("BLANK is the string", log)
 		@test written(hdus) == bytes
-		#  the standard does not have them, so they are read with a warning
+		#  the standard reads the number, with a warning
 		hdus, log = logged(bytes; standard = :fitsv4)
-		@test hdus[1].data == [2, 4] && occursin("BSCALE is the string", log)
+		@test isequal(hdus[1].data, [1, missing]) && occursin("BLANK is the string", log)
 		@test_throws ArgumentError written(hdus)
+	end
+
+	@testset "a BSCALE or BZERO that is a string" begin
+		scaled(images...; bitpix = 16, data = hton.(Int16[1, 2, 3])) = vcat(block(val("SIMPLE", "T"), val("BITPIX", bitpix), val("NAXIS", 1),
+			val("NAXIS1", 3), images...), fill_(collect(reinterpret(UInt8, data))))
+		#  cfitsio does not use it, whatever the string is, and reads the stored values, which are written as they are
+		for image in (str("BSCALE", "2"), str("BSCALE", "2.5"), str("BSCALE", "two"), str("BZERO", "10"), str("BZERO", "32768"), str("BZERO", ""))
+			bytes = scaled(image)
+			hdus, log = logged(bytes)
+			@test hdus[1].data == [1, 2, 3] && eltype(hdus[1].data) == Int16 && occursin("As cfitsio does, it is not used", log)
+			@test @test_logs(written(hdus)) == bytes
+			mktempdir() do dir
+				path = joinpath(dir, "scaled.fits")
+				write(path, bytes)
+				for access in (:memory, :lazy, :mapped)
+					read_ = with_logger(() -> fits(path; access), NullLogger())
+					@test read_[1].data == [1, 2, 3] && written(read_) == bytes
+				end
+			end
+		end
+		floats = scaled(str("BSCALE", "2"); bitpix = -32, data = hton.(Float32[1, 2, 3]))
+		hdus, _ = logged(floats)
+		@test hdus[1].data == Float32[1, 2, 3] && written(hdus) == floats
+		#  a number is used with the other, which is a string
+		@test logged(scaled(str("BSCALE", "2"), val("BZERO", 10)))[1][1].data == [11, 12, 13]
+		@test logged(scaled(val("BSCALE", 2), str("BZERO", "10")))[1][1].data == [2, 4, 6]
+		#  data that are changed are the stored values
+		bytes = scaled(str("BSCALE", "2"))
+		hdus, _ = logged(bytes)
+		hdus[1].data[1] = 7
+		@test written(hdus) == scaled(str("BSCALE", "2"); data = hton.(Int16[7, 2, 3]))
+
+		#  the standard reads the number with a warning, and :lenient without one, whose data are written as they were read
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test hdus[1].data == [2, 4, 6] && occursin("BSCALE is the string", log)
+		@test_throws ArgumentError written(hdus)
+		for image in (str("BSCALE", "2"), str("BSCALE", "2.5"), str("BZERO", "32768"))
+			hdus, log = logged(scaled(image); standard = :lenient)
+			@test hdus[1].data != [1, 2, 3] && isempty(log)
+			@test written(hdus) == scaled(image)
+		end
+		#  (a changed array is the physical values, so the card of the scale is written as a number, which every standard reads)
+		for (image, key, value, changed) in ((str("BSCALE", "2"), "BSCALE", 2, [8, 4, 6]), (str("BZERO", "32768"), "BZERO", 32768, [8, 32770, 32771]))
+			hdus, _ = logged(scaled(image); standard = :lenient)
+			hdus[1].data[1] = 8
+			again, log = logged(written(hdus))
+			@test again[1].data == changed && again[1].cards[key] == value && isempty(log)
+		end
+
+		#  the compressed image of the data that were not scaled does not have it, since cfitsio reads the number of a compressed image
+		hdus, _ = logged(bytes)
+		compressed = with_logger(() -> written([HDU(Primary), HDU(ZImage, hdus[1])]), NullLogger())
+		again, log = logged(compressed)
+		@test again[2].data == [1, 2, 3] && !haskey(again[2].cards, "BSCALE") && isempty(log)
+
+		#  nor is that of the array of random groups used
+		groups = vcat(block(val("SIMPLE", "T"), val("BITPIX", 16), val("NAXIS", 2), val("NAXIS1", 0), val("NAXIS2", 3), val("GROUPS", "T"),
+			val("PCOUNT", 1), val("GCOUNT", 1), str("BSCALE", "2")), fill_(collect(reinterpret(UInt8, hton.(Int16[7, 1, 2, 3])))))
+		hdus, log = logged(groups)
+		@test hdus[1].data.data == [1 2 3] && occursin("As cfitsio does, it is not used", log) && written(hdus) == groups
+		hdus, _ = logged(groups; standard = :lenient)
+		@test hdus[1].data.data == [2 4 6] && written(hdus) == groups
 	end
 
 	@testset "a BLANK that is not an integer" begin
 		bytes = vcat(block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 1), val("NAXIS1", 2), val("BLANK", 1.5)), fill_(UInt8[1, 2]))
-		@test_throws ArgumentError logged(bytes)
+		for standard in (:cfitsio, :fitsv4)
+			hdus, log = logged(bytes; standard)
+			@test hdus[1].data == [1, 2] && occursin("BLANK must be an integer", log)
+		end
 		hdus, log = logged(bytes; standard = :lenient)
 		@test hdus[1].data == [1, 2] && isempty(log)
 	end
@@ -380,6 +446,181 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, _ = logged(bytes)
 			@test_throws ArgumentError written(hdus)
 			@test quiet(() -> written(hdus; check = false)) == bytes
+		end
+	end
+
+
+	#  The bytes of a file, with records of the header of its second HDU replaced or added
+	function edited(bytes, images...)
+		bytes = copy(bytes)
+		for image in images
+			records = 2881:80:length(bytes)-79
+			last_ = records[findfirst(i -> String(bytes[i:i+7]) == "END     ", records)]
+			i = findfirst(i -> i < last_ && rstrip(String(bytes[i:i+7])) == rstrip(first(image, 8)), records)
+			if isnothing(i)
+				bytes[last_:last_+159] = codeunits(card(image) * card("END"))
+			else
+				bytes[records[i]:records[i]+79] = codeunits(card(image))
+			end
+		end
+		bytes
+	end
+
+	#  The data of the second HDU, whatever is warned of
+	second(bytes; standard = nothing) = logged(bytes; standard)[1][2].data
+
+	#  An image of 16-bit integers 1, 2, 3 whose header has the records
+	short(images...) = vcat(block(val("SIMPLE", "T"), val("BITPIX", 16), val("NAXIS", 1), val("NAXIS1", 3), images...),
+		fill_(collect(reinterpret(UInt8, hton.(Int16[1, 2, 3])))))
+
+	@testset "data that are scaled are not scaled again" begin
+		for standard in (:cfitsio, :fitsv4, :lenient), type in (Primary, Image)
+			source = logged(short(val("BSCALE", 2)); standard)[1][1]
+			@test source.data == [2, 4, 6]
+			cards = type === Primary ? source.cards : filter(card -> card.key != "SIMPLE", source.cards)
+			made = HDU(type, source.data, cards; standard = standard == :lenient ? :cfitsio : standard)
+			hdus = type === Primary ? [made] : [HDU(Primary), made]
+			again = logged(written(hdus); standard)[1][end]
+			@test again.data == [2, 4, 6] && again.cards["BITPIX"] == 16
+		end
+		for (bitpix, data) in ((16, Int16[1, 2, 3]), (-32, Float32[1, 2, 3]))
+			bytes = vcat(block(val("SIMPLE", "T"), val("BITPIX", bitpix), val("NAXIS", 1), val("NAXIS1", 3), val("BSCALE", 2)),
+				fill_(collect(reinterpret(UInt8, hton.(data)))))
+			source = logged(bytes)[1][1]
+			compressed = with_logger(() -> written([HDU(Primary), HDU(ZImage, source)]), NullLogger())
+			image = logged(compressed)[1][2]
+			@test image.data == [2, 4, 6]
+			restored = with_logger(() -> HDU(image), NullLogger())
+			@test logged(written([restored]))[1][1].data == [2, 4, 6]
+		end
+	end
+
+	@testset "scales, zeros, and undefined values that cfitsio does not use" begin
+		#  of an image that is not compressed
+		for (image, message) in (("BSCALE  =                2.0d0", "lower case d"), (str("BSCALE", "2"), "is the string"),
+			(val("bscale", 2), "in lower case"), (val("BSCALE", "2\t"), "followed by a tab"), (val("BSCALE", "T"), "must be a number"),
+			(str("BSCALE", "two"), "is the string"), (str("BLANK", "2"), "is the string"), (val("blank", 2), "in lower case"),
+			(val("BLANK", "2.0"), "not written as an integer"), ("BLANK      2", "commentary text"), ("BSCALE    2", "commentary text"))
+			bytes = short(image)
+			hdus, log = logged(bytes)
+			@test hdus[1].data == [1, 2, 3] && eltype(hdus[1].data) == Int16 && occursin(message, log)
+			if message == "must be a number"
+				@test_throws ArgumentError written(hdus)
+			end
+			@test with_logger(() -> written(hdus; check = message != "must be a number"), NullLogger()) == bytes
+		end
+		#  of the columns of the tables
+		for (images, message) in (((str("TSCAL1", "2"),), "is the string"), ((str("TZERO1", "10"),), "is the string"),
+			((val("tscal1", 2),), "in lower case"), ((val("TZERO1", "1d1"),), "lower case d"), ((val("TZERO1", "T"),), "must be a number"),
+			((str("TNULL1", "2"),), "is the string"), (("TNULL1     2",), "commentary text"))
+			bytes = file(bintable(["1I"], 2, 3, images...), reinterpret(UInt8, hton.(Int16[1, 2, 3])))
+			hdus, log = logged(bytes)
+			@test hdus[2].data[1] == [1, 2, 3] && occursin(message, log)
+			@test with_logger(() -> written(hdus; check = message != "must be a number"), NullLogger()) == bytes
+		end
+		for images in ((str("TSCAL1", "2"),), (str("TZERO1", "10"),), (val("tscal1", 2),), (val("TSCAL1", "2d0"),), (val("TSCAL1", "T"),))
+			bytes = file(asciitable(["I2"], [1], 2, 1, images...), "12"; byte = 0x20)
+			@test second(bytes)[1] == [12]
+		end
+		#  the standard reads a number that is a string, and :lenient reads every number
+		for image in (str("BSCALE", "2"), val("BSCALE", "2\t"), val("bscale", 2), "BSCALE  =                2.0d0")
+			@test logged(short(image); standard = :lenient)[1][1].data == [2, 4, 6]
+		end
+		@test logged(short(str("BSCALE", "2")); standard = :fitsv4)[1][1].data == [2, 4, 6]
+		#  a number that the standard does not have is a warning, and not an error
+		for image in ("BSCALE  =                2.0e0", val("BSCALE", "2\t"))
+			hdus, log = logged(short(image); standard = :fitsv4)
+			@test hdus[1].data == [1, 2, 3] && occursin("not of the form of a keyword record", log)
+		end
+		#  an HDU that is made of the data and the cards does not apply what they were read without
+		for image in (str("BSCALE", "2"), val("bscale", 2), str("BLANK", "2"))
+			source = logged(short(image))[1][1]
+			made = with_logger(() -> HDU(Primary, source.data, source.cards), NullLogger())
+			@test logged(written([made]))[1][1].data == [1, 2, 3]
+		end
+	end
+
+	@testset "compressed images that cfitsio reads" begin
+		integers = written([HDU(Primary), HDU(ZImage, Int16[1, 2, 3])])
+		#  cfitsio uses these of a compressed image
+		for image in (str("BSCALE", "2"), val("bscale", 2))
+			@test second(edited(integers, image)) == [2, 4, 6]
+		end
+		@test isequal(second(edited(integers, val("BLANK", "2.0"))), [1, missing, 3])
+		#  numbers that are in a string
+		for (key, value) in (("ZBITPIX", "16"), ("ZNAXIS", "1"), ("ZNAXIS1", "3"), ("ZTILE1", "3"), ("THEAP", "8"))
+			bytes = edited(integers, str(key, value))
+			hdus, log = logged(bytes)
+			@test hdus[2].data == [1, 2, 3] && size(hdus[2]) == (3,) && isempty(log)
+			@test with_logger(() -> HDU(hdus[2]).data, NullLogger()) == [1, 2, 3]
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test hdus[2].data == [1, 2, 3] && occursin("$key is the string", log)
+		end
+		#  names in lower case, which cfitsio does not read
+		for standard in (:cfitsio, :fitsv4)
+			hdus, log = logged(edited(integers, str("ZCMPTYPE", "rice_1")); standard)
+			@test hdus[2].data == [1, 2, 3] && occursin("upper case", log)
+		end
+		#  the BSCALE of a quantized image
+		floats = Float32[1, 2, 3]
+		quantized = written([HDU(Primary), HDU(ZImage, floats)])
+		plain = second(quantized)
+		scaled = edited(quantized, val("BSCALE", 2))
+		hdus, log = logged(scaled)
+		@test hdus[2].data == plain && occursin("quantized", log)
+		@test second(scaled; standard = :fitsv4) == 2 .* plain
+		restored = with_logger(() -> HDU(hdus[2]), NullLogger())
+		@test !haskey(restored.cards, "BSCALE") && restored.data == plain
+	end
+
+	@testset "a NUL ends a string of an ASCII table" begin
+		bytes = file(asciitable(["A4"], [1], 4, 1), "a\0cd"; byte = 0x20)
+		hdus, log = logged(bytes)
+		@test hdus[2].data[1] == ["a"] && written(hdus) == bytes
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test hdus[2].data[1] == ["a\0cd"] && occursin("not all ASCII text", log)
+	end
+
+	@testset "random groups that are scaled are made again" begin
+		header(bitpix, images...) = block(val("SIMPLE", "T"), val("BITPIX", bitpix), val("NAXIS", 2), val("NAXIS1", 0), val("NAXIS2", 2),
+			val("GROUPS", "T"), val("PCOUNT", 1), val("GCOUNT", 2), str("PTYPE1", "a"), images...)
+		for (bitpix, T) in ((16, Int16), (-32, Float32)),
+				images in ((val("BSCALE", 2),), (val("PSCAL1", 2),), (val("BSCALE", 2), val("PSCAL1", 3), val("PZERO1", 1))),
+				record in (false, true)
+			bytes = vcat(header(bitpix, images...), fill_(collect(reinterpret(UInt8, hton.(T[1, 2, 3, 4, 5, 6])))))
+			source = fits(IOBuffer(bytes); record)[1]
+			made = with_logger(() -> HDU(Random, source.data, source.cards), NullLogger())
+			@test fits(IOBuffer(written([made])); record)[1].data == source.data
+		end
+	end
+
+	@testset "a BLANK such as 2.0 is used by :lenient" begin
+		bytes = short(val("BLANK", "2.0"))
+		integers = written([HDU(Primary), HDU(ZImage, Int16[1, 2, 3])])
+		@test isequal(logged(bytes; standard = :lenient)[1][1].data, [1, missing, 3])
+		@test isequal(second(edited(integers, val("BLANK", "2.0")); standard = :lenient), [1, missing, 3])
+		source = logged(bytes; standard = :lenient)[1][1]
+		source.data[1] = 3
+		@test isequal(logged(written([source]))[1][1].data, [3, missing, 3])
+	end
+
+	@testset "a repeated scale or zero is not used by a copy" begin
+		bytes = short(val("BSCALE", 2), str("BSCALE", "3"))
+		for standard in (:cfitsio, :lenient)
+			source = logged(bytes; standard)[1][1]
+			made = with_logger(() -> HDU(Primary, source.data, source.cards), NullLogger())
+			compressed = with_logger(() -> HDU(ZImage, source), NullLogger())
+			@test logged(written([made]; check = false))[1][1].data == source.data
+			@test logged(written([HDU(Primary), compressed]; check = false))[1][2].data == source.data
+		end
+	end
+
+	@testset "a copy leaves out a number that the standard cannot read" begin
+		for image in ("BSCALE  =                2.0d0", val("BSCALE", "2\t"))
+			source = logged(short(image); standard = :fitsv4)[1][1]
+			made = @test_logs (:warn, r"not of the form of a keyword record.*left out") HDU(Primary, source.data, source.cards;
+				standard = :fitsv4)
+			@test logged(written([made]); standard = :fitsv4)[1][1].data == [1, 2, 3]
 		end
 	end
 end

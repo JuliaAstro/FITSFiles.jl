@@ -654,8 +654,13 @@
         @test_logs read1([sk("TUNIT1", "km/s"), sk("TTYPE1", "velocity")])
         @test propertynames(read1([sk("TTYPE1", "velocity")]).data) == (:velocity,)
         #  TSCALn, TZEROn, TDMINn, TDMAXn, TLMINn, and TLMAXn are numbers, which the values are made of
-        for key in ("TSCAL", "TZERO", "TDMIN", "TDMAX", "TLMIN", "TLMAX")
+        for key in ("TDMIN", "TDMAX", "TLMIN", "TLMAX")
             @test_throws ArgumentError("$(key)1 must be a number, but its value is \"a\".") read1([sk("$(key)1", "a")])
+        end
+        #  (cfitsio does not use a TSCALn or TZEROn that is not a number, and the field is read without it)
+        for key in ("TSCAL", "TZERO")
+            @test_logs (:warn, "$(key)1 is the string \"a\", but its value is a number (Sect. 4.2). As cfitsio does, it is not used.") @test read1(
+                [sk("$(key)1", "a")]).data.column1 == [1]
         end
         #  TSCALn and TZEROn are not used for a field of characters, and TNULLn is not longer than its field
         @test_logs (:warn, r"TSCAL1 and TZERO1 must not be used for a field of format A \(Sect. 7.2.2\)") @test read1([kw("TSCAL1", "2.0")];

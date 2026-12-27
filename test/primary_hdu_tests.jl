@@ -425,8 +425,16 @@
         for key in ("BSCALE", "BZERO", "DATAMIN", "DATAMAX"), (value, shown) in (("'two'", "\"two\""), ("T", "true"))
             #  (a word for a limit of the data is a warning, since they are read without it)
             startswith(key, "DATA") && shown != "true" && continue
-            @test_throws ArgumentError("$key must be a number, but its value is $shown.") reading(
-                filebytes([header; "$(rpad(key, 8))= $value"], data))
+            #  (cfitsio does not use a BSCALE or BZERO that is a string)
+            standard = key in ("BSCALE", "BZERO") && shown != "true" ? :fitsv4 : :cfitsio
+            if startswith(key, "DATA")
+                @test_throws ArgumentError("$key must be a number, but its value is $shown.") reading(
+                    filebytes([header; "$(rpad(key, 8))= $value"], data); standard)
+            else
+                #  (the data are read without a BSCALE or BZERO that is not a number)
+                @test_logs (:warn, "$key must be a number, but its value is $shown, so it is not used.") reading(
+                    filebytes([header; "$(rpad(key, 8))= $value"], data); standard)
+            end
         end
         silent(["BSCALE  = 2", "BZERO   = 1.5", "DATAMIN =                  0.5", "DATAMAX = 3.0"])
         for key in ("DATAMIN", "DATAMAX")

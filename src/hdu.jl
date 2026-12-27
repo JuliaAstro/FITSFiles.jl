@@ -309,6 +309,8 @@ function HDU(type::Type, data::AbstractArray, cards::C = missing; wcs = nothing,
 		popat!(kards, "END")
 	end
 
+	kards = madecards(kards, Standard(type, kards, get(kwds, :standard, nothing)), extensionof(type, kards), data)
+
 	#  The cards of the keywords of the type of HDU, which override the cards that are given
 	kards = keywordcards!(type, kards, data; kwds...)
 
@@ -338,6 +340,8 @@ function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) wh
 	if !ismissing(kards)
 		popat!(kards, "END")
 	end
+
+	kards = madecards(kards, Standard(type, kards, get(kwds, :standard, nothing)), extensionof(type, kards), data)
 
 	#  The cards of the keywords of the type of HDU, which override the cards that are given
 	kards = keywordcards!(type, kards, data; kwds...)
@@ -523,7 +527,12 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	#  (the warnings of the data were given when they were first read)
 	agrees(T, DataFormat(T, missing, mankeys), desc.format) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
 		return hdu
-	HDU{T}(outdate(T, restate(hdu)), data, getfield(hdu, :wcs), getfield(hdu, :compression), getfield(hdu, :standard))
+	cards = outdate(T, restate(hdu))
+	standard = getfield(hdu, :standard)
+	#  (data that were changed and were read with `standard = :lenient` are the values of cards that the standard that they are written with may not use, so
+	#  those are written as every standard reads them)
+	lenientread(desc) && (cards = numbered(cards, rstrip(string(get(cards, "XTENSION", "")))))
+	HDU{T}(cards, data, getfield(hdu, :wcs), getfield(hdu, :compression), standard)
 end
 
 """
@@ -577,6 +586,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 	#  (what of the keywords other readers take is read before the type of HDU is known, which it can name)
 	tolerate!(mankeys, reskeys, Standard(something(standard, STANDARD)))
 	type_  = type === nothing ? typeofhdu(mankeys) : type
+	disuse!(mankeys, reskeys, cards, Standard(type_, cards, standard))
 	cards  = follow(verify!, Standard(type_, cards, standard), type_, cards, mankeys, reskeys)
 	format = DataFormat(type_, missing, mankeys)
 	cards  = verify!(type_, cards, format, mankeys)
@@ -600,8 +610,9 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
 			data = lazyarray(io, format, fields, remembered(reading))
 			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
-		elseif buffered(type_)
-			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed)
+		elseif buffered(type_) || any(card -> !isnothing(oddity(card, "")), cards)
+			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed, as they are too
+			#  if a card of a scale, a zero, or an undefined value is one that not every standard reads)
 			data = lazyarray(read(io, BLOCKLEN*cld(N, BLOCKLEN)), format, fields, remembered(reading))
 			data.cache[] = readlazy(type_, data)
 		else
@@ -804,6 +815,7 @@ function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, stric
 	followed = isnothing(standard) ? getfield(hdu, :standard) : Standard(standard)
 	strict && verifyhierarch(cards, followed)
 	tolerate!(mankeys, reskeys, followed)
+	disuse!(mankeys, reskeys, cards, followed)
 
 	type   = typeofhdu(hdu)
 	cards  = follow(verify!, followed, type, cards, mankeys, reskeys)
@@ -947,6 +959,8 @@ function getreservedkeys(cards::Cards)
 	mankeys = Dict{AbstractString, ValueType}()
 	reskeys = Dict{AbstractString, ValueType}()
 	for (j, card) in enumerate(cards)
+		#  (a record without a value indicator has no value, but `standard = :lenient` reads the number that it has)
+		commentary(card) && !silenced() && continue
 		if isrootkey(MANDATORYKEYS, card.key)
 			mankeys[card.key] = joinvalue(cards, j)
 		end

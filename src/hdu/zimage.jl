@@ -23,7 +23,7 @@ union!(RESERVEDKEYS, ["ZIMAGE", "ZBITPIX", "ZNAXIS", "ZCMPTYPE", "ZTILE", "ZNAME
 
 The dimensions of the image that a ZIMAGE extension holds, which are its ZNAXISn, not the NAXISn of the table of the compressed tiles that are in the file.
 """
-Base.size(hdu::HDU{ZImage}) = Tuple(get(getfield(hdu, :cards), "ZNAXIS$j", 0) for j in 1:get(getfield(hdu, :cards), "ZNAXIS", 0))
+Base.size(hdu::HDU{ZImage}) = Tuple(wholenumber(getfield(hdu, :cards), "ZNAXIS$j", 0) for j in 1:wholenumber(getfield(hdu, :cards), "ZNAXIS", 0))
 
 #  The fill after the data is zeros, as for a binary table (see `verifyfill`)
 fillrule(::Type{ZImage}) = (0x00, "zeros", "Sect. 7.3.3")
@@ -261,7 +261,8 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     parameters = Dict{String, Any}()
     for k in 1:ZPARAMETERS
         haskey(reskeys, "ZNAME$k") || break
-        parameters[word(reskeys, "ZNAME$k")] = numeric(get(reskeys, "ZVAL$k", nothing))
+        #  (cfitsio takes the names of the parameters in either case)
+        parameters[word(reskeys, "ZNAME$k"; anycase = true)] = numeric(get(reskeys, "ZVAL$k", nothing))
     end
     quantization = haskey(reskeys, "ZQUANTIZ") ? word(reskeys, "ZQUANTIZ") : "NO_DITHER"
     message = "ZQUANTIZ is $(repr(quantization)), but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1)."
@@ -281,9 +282,11 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
 end
 
 #  The value of a keyword that names an algorithm or a parameter, which is a string, in upper case and without the spaces around it
-function word(keys::AbstractDict, key::AbstractString)
+function word(keys::AbstractDict, key::AbstractString; anycase::Bool = false)
     value = keys[key]
     value isa AbstractString || throw(ArgumentError("$key must be a character string, but its value is $(repr(value))."))
+    anycase || strip(value) == uppercase(strip(value)) ||
+        @problem "$key is $(repr(value)), but the names of the compression are upper case (Sect. 10). It is read in upper case."
     uppercase(strip(value))
 end
 
@@ -786,7 +789,9 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
 
     followed = Standard(ZImage, cards, standard)
     stored = data isa ScaledArray ? data.parent : data
-    type = storedtype(nonmissingtype(eltype(stored)))
+    #  (the cards of an image that is compressed again have the BITPIX of the image in ZBITPIX)
+    type = data isa ScaledArray ? storedtype(nonmissingtype(eltype(stored))) :
+        storedtype(stored, wholenumber(get(cards, haskey(cards, "ZIMAGE") ? "ZBITPIX" : "BITPIX", nothing)), get(cards, "BSCALE", 1), get(cards, "BZERO", 0))
     shape = size(stored)
     N = length(shape)
     N >= 1 || throw(ArgumentError("The image of a compressed image has at least one axis, but the array has none (Sect. 10.1.1)."))
@@ -1245,12 +1250,18 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
         cards = writewcs(ZImage, getfield(hdu, :cards), getfield(hdu, :wcs))
         mankeys, reskeys = getreservedkeys(cards)
         tolerate!(mankeys, reskeys, target)
+        disuse!(mankeys, reskeys, cards, target)
         cards = follow(verify!, target, ZImage, cards, mankeys, reskeys)
         format = DataFormat(ZImage, missing, mankeys)
         cards = verify!(ZImage, cards, format, mankeys)
         #  (the undefined values of the data are those of the standard of the HDU, whatever that of the write is)
         fields = adopt(getfield(hdu, :standard), FieldFormat(ZImage, format, reskeys, image))
-        stored = image isa ScaledArray ? image.parent : image
+        stored = image
+        if image isa ScaledArray && unscaled(target, cards)
+            @warn "cfitsio does not use the BSCALE and BZERO of a quantized floating-point image, so the physical values are compressed, without them."
+            stored = image.parent
+            cards = Card{<:Any}[card for card in cards if !occursin(SCALEKEYS, card.key)]
+        end
         values = unsetmissing(storedvalues(stored, fields.image.type, fields.image.scale, fields.image.zero, fields.image.miss; check = get(kwds, :check, true)), fields.image.miss, fields.image.type)
         size(values) == fields.shape || throw(ArgumentError("The array has the size $(size(values)), but the image of the header has the size $(fields.shape) (ZNAXISn). Make an HDU of the array to change it."))
         #  (the parameters of an HDU that is made from an image are those that were asked for, which are not changed, as those of a file that was read are)
@@ -1285,7 +1296,8 @@ comments (Sect. 10.1.1 of the standard). The keywords are those of `HDU(ZImage, 
 function HDU(::Type{ZImage}, hdu::HDU{<:Union{Primary, Image}}; kwds...)
     data = hdu.data
     ismissing(data) && throw(ArgumentError("The HDU has no data, but a compressed image has an image."))
-    HDU(ZImage, data, getfield(hdu, :cards); standard = inherited(getfield(hdu, :standard)), kwds...)
+    #  (a compressed image is read with the numbers of a BSCALE and BZERO that are strings, so those that the data were not read with are left out)
+    HDU(ZImage, data, usedcards(hdu); standard = inherited(getfield(hdu, :standard)), kwds...)
 end
 
 #  The keywords of the structure of the original image, which the Z keywords have, of the primary array or of the IMAGE extension, and of both
@@ -1310,7 +1322,11 @@ kept (`ZSIMPLE`, `ZEXTEND`, `ZBLOCKED` for the primary array, `ZTENSION`, `ZPCOU
 it, is not restored with `standard = :cfitsio`. An integer image whose undefined pixels are read from `ZBLANK`, as with `standard = :cfitsio`, has them as its `BLANK`.
 """
 function HDU(type::Type{<:Union{Primary, Image}}, hdu::HDU{ZImage}; kwds...)
-    cards = getfield(hdu, :cards)
+    given = getfield(hdu, :cards)
+    standard = getfield(hdu, :standard)
+    #  (a BSCALE and BZERO that cfitsio does not use of a quantized image are not used by the image that is restored either)
+    cards = lenientread(lazysource(getfield(hdu, :data))) ? numbered(given, "") : adapted(given, standard, "", true)
+    unscaled(standard, given) && (cards = Card{<:Any}[card for card in cards if !occursin(SCALEKEYS, card.key)])
     own = type === Primary ? ZPRIMARYKEYS : ZEXTENSIONKEYS
     kards = Card{<:Any}[]
     sums = Card{<:Any}[]
@@ -1321,7 +1337,7 @@ function HDU(type::Type{<:Union{Primary, Image}}, hdu::HDU{ZImage}; kwds...)
             push!(kards, Card(ZRESTORED[key], card.value, card.comment))
         elseif occursin(ZSHAPEKEYS, key)
             #  (the keyword without its Z, whose value is that of the array)
-            push!(kards, Card(chop(key; head = 1, tail = 0), card.value, card.comment))
+            push!(kards, Card(chop(key; head = 1, tail = 0), something(wholenumber(card.value), card.value), card.comment))
         elseif key in ("ZHECKSUM", "ZDATASUM")
             #  (the checksums are the last cards of a header)
             push!(sums, Card(ZRESTORED[key], card.value, card.comment))
@@ -1331,10 +1347,11 @@ function HDU(type::Type{<:Union{Primary, Image}}, hdu::HDU{ZImage}; kwds...)
     end
     #  (the undefined pixels of an integer image are those of the BLANK of the image that is restored)
     column = any(card -> occursin(r"^TTYPE\d+$", card.key) && uppercase(strip(card.value)) == "ZBLANK", cards)
-    undefine!(kards, sentinel(getfield(hdu, :standard), BITS2TYPE[cards["ZBITPIX"]], get(cards, "BLANK", nothing), get(cards, "ZBLANK", nothing), column))
+    bitpix = wholenumber(cards, "ZBITPIX", 8)
+    undefine!(kards, sentinel(getfield(hdu, :standard), BITS2TYPE[bitpix], get(cards, "BLANK", nothing), get(cards, "ZBLANK", nothing), column))
     data = hdu.data
     #  (an image of no pixels has no data, and an array of its size is the data of the HDU that is made, but an image of no axes has none)
-    ismissing(data) && !isempty(size(hdu)) && (data = zeros(BITS2TYPE[cards["ZBITPIX"]], size(hdu)...))
+    ismissing(data) && !isempty(size(hdu)) && (data = zeros(BITS2TYPE[bitpix], size(hdu)...))
     HDU(type, data, append!(kards, sums); standard = inherited(getfield(hdu, :standard)), kwds...)
 end
 HDU(hdu::HDU{ZImage}; kwds...) = HDU(haskey(getfield(hdu, :cards), "ZSIMPLE") ? Primary : Image, hdu; kwds...)

@@ -6,6 +6,10 @@
 
 - `standard` applies to every HDU, not only to compressed ones (see the table of the standards in the documentation):
   - With `:cfitsio`, the default, what CFITSIO reads is read: cards with a lower case keyword or exponent letter, a tab, a string without a closing quote, or no space after `=`; `XTENSION` of `IUEIMAGE`, `A3DTABLE`, and `3DTABLE`; `TFORMn` in lower case or with spaces before it; `rAw` as strings of w characters; numbers in strings; and spaces in the numbers of an ASCII table. Each is written as it was read, unless it is changed.
+  - With `:cfitsio`, the scales, zeros, and undefined values (`BSCALE`, `BZERO`, `BLANK`, `TSCALn`, `TZEROn`, `TNULLn`) are used as CFITSIO uses them. Of an image or a column, those that are a string, have a lower case keyword or exponent letter d, are followed by a tab, or are a `BLANK` or `TNULLn` such as `2.0`, are not used, with a warning. They were used. CFITSIO uses the strings, lower case keywords, and `2.0` of a compressed image, so they are used there. With `:lenient` every number is used.
+  - With either, a value of these keywords that is not a number is, when it is read, a warning, and is not used. It was an error. It is still an error to make an HDU with cards that have one.
+  - With `:cfitsio`, the `BSCALE` and `BZERO` of a quantized floating-point compressed image are not used, as CFITSIO has it, and are not used to write one.
+  - With `:cfitsio`, a string of an ASCII table ends at its first NUL. Quoted `THEAP`, `ZBITPIX`, `ZNAXISn`, `ZTILEn`, and `ZDITHER0` are read. They were errors. Names of the compression in lower case are a warning.
   - With `:fitsv4`, there are warnings for records that the standard does not have, `CONTINUE` for the keywords that it defines, a short last block, numbers in strings, spaces in the numbers of an ASCII table, and the conventions SIP, TPV, TNX, ZPX, and DSS.
   - With either, there are warnings for repeated mandatory keywords, indices of WCS keywords with leading zeros, arrays longer than the emax of `TFORMn`, set bits after the end of a bit array, `BSCALE` or `BLANK` in a table, compressed or not, `EXTEND` or `BLOCKED` in an extension, an `EXTVER`, `EXTLEVEL`, or `WCSAXES` that is not an integer, and a `BLANK`, `DATAMIN`, or `DATAMAX` that is a word. These are read, and were errors.
   - A real format of an ASCII table without decimals, e.g., `F8`, is read as `F8.0`, as CFITSIO reads it, with a warning with `:fitsv4`.
@@ -58,6 +62,9 @@
 
 ### Fixed
 
+- An image that was read with a `BSCALE` and `BZERO` and made again from its data and cards, compressed, or restored from a compressed image was scaled twice. Floating-point data with cards of an integer `BITPIX` that are scaled are the physical values, which are stored in those integers, as in a binary table. So are those of random groups, which could not be made again.
+- A record without a value indicator, e.g., `BLANK      2`, was taken as the value of its keyword. It is commentary text.
+- With `standard = :fitsv4`, a `BSCALE` or `TSCALn` that the standard does not have, e.g., `2.0e0`, was an error. It is a warning, and is not used.
 - A header whose world coordinates have a problem, e.g., both `CDi_j` and `PCi_j`, or `EQUINOX = 'J2000'`, is no longer written with the keywords of its WCS made again, which lost some of them, when they are not changed. It is written as it was read with `check = false`, and is an error otherwise.
 - A compressed table that was made with cards of `ZTILELEN`, `ZNAXISn`, `ZPCOUNT`, `ZFORMn`, or `ZCTYPn` wrote those keywords twice.
 - A compressed table that has not changed is restored with `HDU(hdu)` byte for byte. It was made again from the values, which, e.g., copied arrays that shared their bytes.

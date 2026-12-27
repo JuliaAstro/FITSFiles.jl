@@ -666,7 +666,7 @@
         image, groups = Int16[1 2 3; 4 5 6], (a = Int16[1, 3], data = Int16[10 11 12; 20 21 22])
         made = [HDU(Primary, image), HDU(Image, image), HDU(Random, groups)]
         datas = (image, image, groups)
-        #  a value that cannot be used is the error that a read gives, and not a MethodError or an InexactError
+        #  a value that cannot be used is an error of an HDU that is made, and not a MethodError or an InexactError
         for (type, data) in zip((Primary, Image, Random), datas)
             @test_throws ArgumentError("BSCALE must be a number, but its value is \"two\".") HDU(type, data,
                 Card{<:Any}[Card("BSCALE", "two")])

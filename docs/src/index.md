@@ -11,6 +11,8 @@ The keyword `standard` of `fits`, `read`, and `HDU` says what of a file is taken
 takes its own behaviour, and warns when a file has something else. Writing something that the standard does not have is an error, unless `check = false`. `:lenient` reads
 whatever can be read, and warns of nothing.
 
+`:lenient` uses every number that can be understood. An HDU that is made from data and the cards of another has only the scales, zeros, and undefined values that the data were read with.
+
 What is read is not changed by being read: a card, a `TFORMn`, or a name of `XTENSION` that is taken as another is written as it was read, unless it is changed, and the data of a
 table that are not changed are written as the bytes that they were read from.
 
@@ -29,7 +31,17 @@ table that are not changed are written as the bytes that they were read from.
 | `XTENSION` of `IUEIMAGE`, `A3DTABLE`, `3DTABLE` | is an image or a binary table | is a conforming extension |
 | `TFORMn` in lower case or with spaces before it | is read | is an error |
 | `TFORMn = 'rAw'` without `TDIMn` | is r÷w strings of w characters | is one string |
-| `BSCALE`, `TZEROn`, and other numbers that are in a string | is that number | is that number, with a warning |
+| Scale, zero, or undefined value (`BSCALE`, `BZERO`, `BLANK`, `TSCALn`, `TZEROn`, `TNULLn`) of an image or a column that is a string, e.g., `'2'` | is a warning, and is not used | is that number, with a warning |
+| The same with a keyword in lower case | is a warning, and is not used | is a warning, and is not used |
+| `BLANK` or `TNULLn` that is not written as an integer, e.g., `2.0` | is a warning, and is not used | is that integer, with a warning |
+| The same three of a compressed image | is used | as above |
+| `BSCALE`, `BZERO`, `BLANK`, `TSCALn`, `TZEROn`, or `TNULLn` with a lower case d, e.g., `2d0`, or followed by a tab | is a warning, and is not used | is a warning, and is not used |
+| The same that is not a number, e.g., `T` or `'two'` | is a warning, and is not used | is a warning, and is not used |
+| Record without `= `, e.g., `BLANK      2` | is commentary text, with a warning | is commentary text, with a warning |
+| `BSCALE` or `BZERO` of a quantized floating-point compressed image | is a warning, and is not used | is used |
+| Other numbers that are in a string, e.g., `ZBITPIX = '16'` | is that number | is that number, with a warning |
+| Names of the compression in lower case, e.g., `ZCMPTYPE = 'rice_1'` | is read, with a warning | is read, with a warning |
+| NUL in a string of an ASCII table | ends the string, with a warning | is kept, with a warning |
 | Spaces in a numeric field of an ASCII table | are not counted | are not counted, with a warning |
 | Format of real numbers of an ASCII table without decimals, e.g., `F8` | is `F8.0` | is `F8.0`, with a warning |
 | Exponent letter in lower case in an ASCII table, e.g., `1.5e02` (`:lenient` reads it) | is an error | is an error |

@@ -40,9 +40,11 @@ union!(MANDATORYKEYS, ["XTENSION", "PCOUNT", "GCOUNT", "TFIELDS", "TFORM", "TBCO
 union!(RESERVEDKEYS, ["INHERIT", "TFIELDS", "TFORM", "TBCOL", "TSCAL", "TZERO", "TNULL", "TTYPE", "TUNIT", "TDISP",
     "TDMAX", "TDMIN", "TLMAX", "TLMIN"])
 
-#  cfitsio takes the spaces out of a numeric field (`blanks`, without a warning), and neither it nor the standard reads an exponent letter in lower case, which
+#  cfitsio ends a string at its first NUL (`nulls`), takes the spaces out of a numeric field (`blanks`, without a warning), and neither it nor the standard reads an exponent letter in lower case, which
 #  `standard = :lenient` does (`anycase`)
-options(::Type{Table}, standard::Standard, kwds) = (; kwds..., blanks = accepting(standard), anycase = silenced())
+options(::Type{Table}, standard::Standard, kwds) = (; kwds..., blanks = accepting(standard), nulls = accepting(standard), anycase = silenced())
+
+extensionof(::Type{Table}, cards::Cards) = "TABLE"
 
 #  The numbers of a table that is written from memory may have other characters than those that they were read from
 buffered(::Type{Table}) = true
@@ -767,7 +769,7 @@ end
 #  The values of a field in the bytes of the rows, which are a column of the matrix `bytes`, each, as a vector, with `missing` for an undefined
 #  entry. The values are scaled by the TSCALn and TZEROn of the field (Eq. 7), unless `scale` is false: the values of an integer field are
 #  floating-point numbers, and those of a floating-point field are a `ScaledArray`.
-function readcolumn(field::TableField, bytes::AbstractMatrix{UInt8}; scale::Bool = true, blanks::Bool = false, anycase::Bool = false)
+function readcolumn(field::TableField, bytes::AbstractMatrix{UInt8}; scale::Bool = true, blanks::Bool = false, nulls::Bool = false, anycase::Bool = false)
     code, _, decimals = tableformat(field.form)
     type, N = field.type, size(bytes, 2)
     if code == "A" && !all(byte -> 0x20 <= byte <= 0x7e, view(bytes, field.slice, :))
@@ -779,7 +781,7 @@ function readcolumn(field::TableField, bytes::AbstractMatrix{UInt8}; scale::Bool
     silent = blanks || code == "A"
     for j = 1:N
         item = String(bytes[field.slice, j])
-        values[j] = isundefined(field, item) ? missing : code == "A" ? rstrip(item) :
+        values[j] = isundefined(field, item) ? missing : code == "A" ? rstrip(nulls ? first(split(item, '\0'; limit = 2)) : item) :
             code == "I" ? parseinteger(field, item, j) : parsereal(field, item, j, decimals; anycase)
         if !silent && !ismissing(values[j]) && spaced(item)
             @warn "The number $(repr(item)) of field $(field.name) in row $j has spaces inside it, which the standard does not allow (Sect. 7.2.5). The " *
@@ -841,12 +843,12 @@ function verifyrange(field::TableField, column::AbstractVector)
 end
 
 function Base.read(io::IO, ::Type{Table}, format::DataFormat, fields::Vector{TableField};
-    record::Bool = false, scale::Bool = true, blanks::Bool = false, anycase::Bool = false, kwds...)
+    record::Bool = false, scale::Bool = true, blanks::Bool = false, nulls::Bool = false, anycase::Bool = false, kwds...)
 
     M, N = format.shape[1], format.shape[2]
     bytes = reshape(readbytes(io, M*N), M, N)
     verifyoutside(bytes, fields)
-    columns = [readcolumn(field, bytes; scale, blanks, anycase) for field in fields]
+    columns = [readcolumn(field, bytes; scale, blanks, nulls, anycase) for field in fields]
     names = Tuple(Symbol(field.name) for field in fields)
     if record
         rows = makerecords(names, columns, N)

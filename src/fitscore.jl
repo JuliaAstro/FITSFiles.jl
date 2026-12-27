@@ -151,7 +151,7 @@ A compressed image or table is written as it was read, however it is read, unles
   standard (BSCALE of 1 and BZERO of 2^15, 2^31, or 2^63 for 16-, 32-, or 64-bit integers, or -128 for bytes) is
   an array of `UInt16`, `UInt32`, `UInt64`, or `Int8`, and so is the array of random groups, and a parameter that has
   the PSCALn of 1 and the PZEROn of the offsets; floating-point data with a scale and a zero that are not 1 and 0 are a `FITSFiles.ScaledArray`,
-  which has them
+  which has them. With `standard = :cfitsio`, a BSCALE or BZERO that is a string is not used, as CFITSIO has it, except that of a compressed image
 - `strict::Bool`: what CFITSIO reads of a card that the standard does not have, e.g., a lower case keyword or exponent letter, a tab, or a string without a closing quote,
   is read if false, which is the default unless `standard = :fitsv4`. Such a card is written as it was read
 - `units::Union{Bool, Module}=true`: the units in the comment of a number are the units of the value (`true` is Unitful, or the module `DynamicQuantities` when it is loaded), unless

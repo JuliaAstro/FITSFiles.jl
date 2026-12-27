@@ -49,7 +49,7 @@ end
 The dimensions of the table that a ZTABLE extension holds, which are its width in bytes and its number of rows, ZNAXIS1 and ZNAXIS2, not the NAXISn of the table of the compressed tiles that is in
 the file.
 """
-Base.size(hdu::HDU{ZTable}) = (get(getfield(hdu, :cards), "ZNAXIS1", 0), get(getfield(hdu, :cards), "ZNAXIS2", 0))
+Base.size(hdu::HDU{ZTable}) = (wholenumber(getfield(hdu, :cards), "ZNAXIS1", 0), wholenumber(getfield(hdu, :cards), "ZNAXIS2", 0))
 
 #  Whether the header has the THEAP of the table that was compressed, which is past the data that PCOUNT counts (see `measure`)
 keptheap(mankeys::AbstractDict, reskeys::AbstractDict) = !haskey(reskeys, "ZTHEAP") && pastdata((get(mankeys, key, 0) for key in ("THEAP", "NAXIS1", "NAXIS2", "PCOUNT"))...)
@@ -773,6 +773,7 @@ function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, standard::Un
         cards = writewcs(ZTable, restate(hdu), getfield(hdu, :wcs))
         mankeys, reskeys = getreservedkeys(cards)
         tolerate!(mankeys, reskeys, target)
+        disuse!(mankeys, reskeys, cards, target)
         cards = follow(verify!, target, ZTable, cards, mankeys, reskeys)
         format = DataFormat(ZTable, missing, mankeys)
         cards = verify!(ZTable, cards, format, mankeys)
