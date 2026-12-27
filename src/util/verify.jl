@@ -228,7 +228,6 @@ end
 
 #  Whether the data are read without the value of a card that has the oddity `what`. cfitsio reads the keywords of an array and of a column only as the
 #  standard has them, but finds those of a compressed image in either case, and reads their numbers from strings
-disused(::Standard, card, ::Nothing, compressed::Bool) = false
 disused(::FITSv4, card, what::Symbol, compressed::Bool) = what in (:commentary, :value)
 disused(::Cfitsio, card, what::Symbol, compressed::Bool) =
 	what in (:commentary, :value) || occursin(CFITSIOKEYS, card.key) && (what in (:exponent, :tab) || !compressed)
@@ -302,7 +301,6 @@ report(::Val{:keyword}, card, writing::Bool) = writing || @warn "The keyword of 
 report(::Val{:exponent}, card, writing::Bool) = writing || @warn "The exponent letter of $(card.key) is a lower case d. As cfitsio does, it is not used."
 report(::Val{:tab}, card, writing::Bool) = writing || @warn "The number of $(card.key) is followed by a tab. As cfitsio does, it is not used."
 report(::Val{:float}, card, writing::Bool) = writing || @warn "$(card.key) is $(repr(card.value)), which is not written as an integer. As cfitsio does, it is not used."
-report(::Val{:commentary}, card, writing::Bool) = nothing
 
 compressedimage(mankeys::AbstractDict, reskeys::AbstractDict) = get(mankeys, "ZIMAGE", get(reskeys, "ZIMAGE", false)) === true
 
@@ -343,7 +341,9 @@ end
 
 #  Whether the data have undefined values, those of the BLANK of an array, or of the TNULLn of the column n
 undefinedin(data, key::AbstractString) = false
+undefinedin(::Missing, key::AbstractString) = true
 undefinedin(data::AbstractArray, key::AbstractString) = Missing <: eltype(data)
+undefinedin(data::AbstractArray{<:NamedTuple}, key::AbstractString) = any(record -> undefinedin(record, key), data)
 function undefinedin(data::Union{Tuple, NamedTuple}, key::AbstractString)
 	m = match(r"\d+$", key)
 	#  (the array of random groups is the last of its values)

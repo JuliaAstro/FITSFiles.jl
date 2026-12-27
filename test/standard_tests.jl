@@ -623,4 +623,34 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			@test logged(written([made]); standard = :fitsv4)[1][1].data == [1, 2, 3]
 		end
 	end
+
+	@testset "a copy keeps the card of the undefined values of the data" begin
+		values = Union{Missing, Int16}[1, missing, 3]
+		records = [(column1 = value,) for value in values]
+		cards = Card{<:Any}[Card("TNULL1", "2")]
+		#  cfitsio does not use a TNULLn that is a string, but the data have undefined values, so it is written as a number
+		for data in ((column1 = values,), records)
+			made = HDU(Bintable, data, cards)
+			again = logged(written([HDU(Primary), made]))[1][2]
+			@test isequal(again.data.column1, values) && again.cards["TNULL1"] == 2
+		end
+		#  and without them it is left out
+		for data in ((column1 = Int16[1, 2, 3],), [(column1 = value,) for value in Int16[1, 2, 3]])
+			made = @test_logs (:warn, r"TNULL1 is the string") HDU(Bintable, data, cards)
+			@test !haskey(made.cards, "TNULL1")
+		end
+		#  random groups, as arrays and as records, whose array is their last value
+		groups = [(a = Int16(1), data = Union{Missing, Int16}[1, missing]), (a = Int16(2), data = Union{Missing, Int16}[3, 4])]
+		made = HDU(Random, groups, Card{<:Any}[Card("BLANK", "-99")])
+		@test made.cards["BLANK"] == -99
+		#  the standard reads the string, so it is written as a number, with a warning
+		made = @test_logs (:warn, r"TNULL1 is \"2\", which is written as a number") HDU(Bintable, (column1 = values,), cards;
+			standard = :fitsv4)
+		@test made.cards["TNULL1"] == 2
+		#  and a compressed image of the data of an HDU that has it has the number
+		bytes = short(str("BLANK", "2"))
+		source = logged(bytes; standard = :fitsv4)[1][1]
+		compressed = with_logger(() -> HDU(ZImage, source; standard = :fitsv4), NullLogger())
+		@test isequal(logged(written([HDU(Primary), compressed]); standard = :fitsv4)[1][2].data, [1, missing, 3])
+	end
 end
