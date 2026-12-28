@@ -325,13 +325,16 @@ function restorearrays!(buffer::Vector{UInt8}, ::Type{P}, descriptors::Vector{UI
 
     n, pair = length(rows), 2 * sizeof(P)
     originals, compressed = descriptorstarts(standard, n, pair)
+    absent = 0
     for (i, row) in enumerate(rows)
         at = originals + pair * (i - 1)
         ocount, ooffset = integerat(descriptors, P, at), integerat(descriptors, P, at + sizeof(P))
         ccount, coffset = integerat(descriptors, Int64, compressed + 16 * (i - 1)), integerat(descriptors, Int64, compressed + 16 * (i - 1) + 8)
         #  (the compressed array of every row is in the heap, which the descriptors of the other standard are not)
         packed = heapbytes(bytes, heap, coffset, ccount)
-        if ocount != 0
+        lost = ocount != 0 && isempty(packed)
+        absent += lost
+        if ocount != 0 && !lost
             original = arraybytes(bits, ocount)
             asis = isasis(standard, length(packed), original)
             nbytes = asis ? original : decompressedsize(algorithm, packed, size, original ÷ size)
@@ -343,7 +346,9 @@ function restorearrays!(buffer::Vector{UInt8}, ::Type{P}, descriptors::Vector{UI
             end
         end
         copyto!(buffer, (row - 1) * width + place, descriptors, at + 1, pair)
+        lost && fill!(view(buffer, (row - 1) * width + place .+ (0:sizeof(P) - 1)), 0x00)
     end
+    absent == 0 || @warn "Arrays of the column $j of the tile $tile have elements, but no compressed bytes (Sect. 10.3.6), so they are not in the file. They are read as empty arrays ($absent of $n)."
     buffer
 end
 

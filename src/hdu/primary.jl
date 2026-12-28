@@ -91,6 +91,8 @@ end
 function createcards!(::Type{Primary}, format::DataFormat,
     fields::AbstractField, cards::Cards; kwds...)
 
+    #  The cards of an extension have keywords of its structure, which the primary array does not have
+    haskey(cards, "XTENSION") && filter!(card -> !(card.key in ("XTENSION", "PCOUNT", "GCOUNT", "INHERIT")), cards)
     offsetcards!(arrangecards!(cards, ["SIMPLE" => true; shapekeys(Primary, format)]), fields)
 end
 

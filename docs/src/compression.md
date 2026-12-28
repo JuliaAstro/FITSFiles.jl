@@ -110,6 +110,10 @@ julia> open("image.fits", "w") do io
        end;
 ```
 
+An HDU that is made with the cards of a compressed image, e.g., `HDU(ZImage, hdu.data, hdu.cards)`, takes the settings that are not given as keywords from those cards: the compression and its
+parameters (`ZCMPTYPE`, `ZNAMEi`, `ZVALi`), the level of the quantization (`FZQVALUE`, or none if the floating-point values are not quantized), the dither and its seed, and the masks. The tiles are
+taken for an image of the same size. An algorithm of the cards that cannot compress the data, e.g., `PLIO_1` for floating-point values, is replaced by the default.
+
 The keywords of the HDU that is made are:
 
 - `compression`: the compression type, whose parameters are those of the header (`BLOCKSIZE` and `BYTEPIX` of `Rice{T}`, `GZIP_2` for `Gzip{T}(; shuffle = true)`). The default is `RICE_1` with blocks of
@@ -249,6 +253,7 @@ For compressed images:
 | Random numbers of a tile are started again at | 10000 | 500 |
 | `dither = 2` with `HCompress` | is not written | is written without loss (a scale of 0) |
 | `RICE_1` of 64-bit integers (`Rice{Int64}`) | is not written | is written |
+| Image of 64-bit integers (`ZBITPIX = 64`), which CFITSIO does not have | is written and read, with a warning | is written and read |
 | `ZQUANTIZ = 'NONE'` of a file of CFITSIO | is read, and kept when it is written again | is a warning, and removed. With `ZSCALE`, the image is not read |
 | Blocks of `RICE_1` other than 16 or 32 pixels (`BLOCKSIZE`) | are written | are not written (Table 37) |
 | Tiles of `HCompress` of fewer than 4 pixels on an axis | are not written | are written (Sect. 10.4.4) |
@@ -313,6 +318,9 @@ is not recorded.
 CFITSIO reads the files of `:cfitsio`, and those of `:fitsv4` that do not differ. It cannot read 64-bit compressed images. CFITSIO writes
 `GZIP_2` for the complex numbers of the columns of a fixed size, and cannot decompress it, so a table that has such a column is written again with `GZIP_1`. An image with `RICE_1` of 64-bit integers
 that is written for `:cfitsio` has `BYTEPIX = 4`, or `GZIP_2` for 64-bit images.
+
+An array of a compressed table that has elements, but no compressed bytes, is read as an empty array, with a warning. CFITSIO writes the variable-length arrays of bits (`PX`) so, and their bits are
+not in the file.
 
 ## Threads
 
