@@ -174,6 +174,8 @@ function verify(::Type{ZImage}, cards::Cards, fields::ZImageField, standard::Cfi
         @warn "BYTEPIX is $bytepix, but cfitsio has no Rice of 64-bit integers. It is read as the standard has it (Table 37)."
     type, zblank = fields.image.type, fields.blank
     type <: Integer || return nothing
+    type === Int64 && @warn "The image has 64-bit integers (ZBITPIX = 64), but cfitsio has no compressed images of them, so it may not read this one. " *
+        "Use standard = :fitsv4 for no warning."
     isnothing(zblank) || typemin(type) <= zblank <= typemax(type) ||
         @warn "ZBLANK is $zblank, which is not a value of the type $type of the image, so it is not used for its undefined pixels (Sect. 10.1.3)."
     hascolumn(fields, "ZBLANK") || sentinel(standard, fields) != fields.image.miss || return nothing
@@ -749,6 +751,8 @@ isshort(n::Integer, size::Integer) = 0 < n % size < HCOMPRESSLEAST
 
 istilesize(::Cfitsio, shape::Tuple, tile::Tuple) = length(shape) >= 2 && all(d -> tile[d] >= HCOMPRESSLEAST && !isshort(shape[d], tile[d]), 1:2)
 
+istilesize(::FITSv4, shape::Tuple, tile::Tuple) = true
+
 checktilesize(::FITSv4, shape::Tuple, tile::Tuple) = nothing
 function checktilesize(::Cfitsio, shape::Tuple, tile::Tuple)
     hint = "Use standard = :fitsv4, which has any size."
@@ -784,8 +788,8 @@ quantizelevel(::NoCompression) = nothing
 #  done if nothing or 0, `dither` is the dither of the quantization, 0 for none, 1 and 2 for the subtractive dithers, and `seed` is the seed of the dither, which is the keyword ZDITHER0 and is from the values of the image if it is nothing, and `mask`
 #  is the algorithm of the masks of the undefined pixels of a lossy compression (H-compress with a scale), which is ZMASKCMP, or nothing for no masks, and `standard` is `:cfitsio` or `:fitsv4`)
 function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compression::Union{CompressionType, Nothing} = nothing, tile = nothing,
-    quantize::Union{Real, Nothing} = quantizelevel(compression), dither::Integer = 1, seed::Union{Integer, Nothing} = nothing, mask::Union{AbstractString, Nothing} = "PLIO_1",
-    standard::Union{Symbol, Nothing} = nothing, kwds...)
+    quantize::Union{Real, Nothing, Missing} = missing, dither::Union{Integer, Nothing} = nothing, seed::Union{Integer, Nothing} = nothing,
+    mask::Union{AbstractString, Nothing, Missing} = missing, standard::Union{Symbol, Nothing} = nothing, kwds...)
 
     followed = Standard(ZImage, cards, standard)
     stored = data isa ScaledArray ? data.parent : data
@@ -796,15 +800,30 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     N = length(shape)
     N >= 1 || throw(ArgumentError("The image of a compressed image has at least one axis, but the array has none (Sect. 10.1.1)."))
     haskey(TYPE2BITS, type) || throw(ArgumentError("The array has the type $(eltype(stored)), whose stored values are of the type $type, which is not one of the types of an image (Table 8)."))
+    #  The settings that are not given are those of the cards of a compressed image, if they can compress this one
+    floating = type <: AbstractFloat
+    if ismissing(quantize)
+        level = headerquantize(cards)
+        lossless = isnothing(compression) ? headeralgorithm(followed, cards) in ZLOSSLESSFLOATS : compression isa Union{Gzip, NoCompression}
+        quantize = !floating || ismissing(level) || iszero(level) && !lossless ? quantizelevel(compression) : level
+        !ismissing(level) && !iszero(level) && isnothing(dither) && (dither = headerdither(cards))
+    end
+    if isnothing(compression)
+        headed = isnothing(tile) ? headertile(cards, shape) : tile
+        compression = headercompression(followed, cards, type, nonmissingtype(eltype(data)), floating && !isnothing(quantize) && !iszero(quantize), shape, headed)
+        isnothing(compression) || (tile = headed)
+    end
     compression = isnothing(compression) ? defaultcompression(followed, type) : compression
     checkparameters(followed, compression)
+    isnothing(dither) && (dither = 1)
+    isnothing(seed) && (seed = headerseed(cards))
+    ismissing(mask) && (mask = headermask(cards))
     #  The size of the tiles is the first axis whole, and one of the others if it is not given (Sect. 10.1.1), but the tiles of H-compress are of rows, as cfitsio makes them
     tile = isnothing(tile) ? (compression isa HCompress ? hcompresstile(shape) : (max(shape[1], 1), ntuple(_ -> 1, N - 1)...)) : tile
     length(tile) <= N || throw(ArgumentError("The tile has $(length(tile)) axes, but the image has $N."))
     tile = ntuple(d -> d <= length(tile) ? Int(tile[d]) : 1, N)
     all(>=(1), tile) || throw(ArgumentError("The tile has axes of 1 or more pixels, but its size is $tile."))
     tile = min.(tile, max.(shape, 1))
-    floating = type <: AbstractFloat
     isnothing(quantize) || isfinite(quantize) || throw(ArgumentError("The quantization is a number of the units of the noise, a negative number of the units of the values, or 0 or nothing for none, but it is $quantize."))
     #  A level of 0 is no quantization, as `fits_set_quantize_level` of cfitsio has it
     quantize = isnothing(quantize) || iszero(Float32(quantize)) ? nothing : quantize
@@ -875,6 +894,83 @@ function keywordcards!(::Type{ZImage}, cards::Cards, data::AbstractArray; compre
     pushfirst!(kards, front...)
     record!(kards, followed)
 end
+
+####    The settings of the cards of a compressed image
+
+#  The algorithms that compress floating-point values that are not quantized
+const ZLOSSLESSFLOATS = ("GZIP_1", "GZIP_2", "NOCOMPRESS")
+
+compressedcards(cards::Cards) = haskey(cards, "ZIMAGE") && haskey(cards, "ZCMPTYPE")
+
+headerword(cards::Cards, key::AbstractString, default::AbstractString) = uppercase(strip(string(get(cards, key, default))))
+
+headeralgorithm(standard::Standard, cards::Cards) = compressedcards(cards) ? canonical(standard, headerword(cards, "ZCMPTYPE", "")) : nothing
+
+#  The level of the quantization of a floating-point image, 0 if its values are not quantized, or missing if the cards do not say
+function headerquantize(cards::Cards)
+    compressedcards(cards) && haskey(cards, "TTYPE1") && wholenumber(cards, "ZBITPIX", 0) < 0 || return missing
+    scaled = any(card -> occursin(r"^TTYPE\d+$", card.key) && uppercase(strip(string(card.value))) == "ZSCALE", cards)
+    scaled && headerword(cards, "ZQUANTIZ", first(ZIMAGEQUANTIZATIONS)) != ZUNQUANTIZED || return 0
+    level = get(cards, "FZQVALUE", 0)
+    level isa Real && !iszero(level) ? level : ZQUANTIZELEVEL
+end
+
+function headerdither(cards::Cards)
+    k = findfirst(==(headerword(cards, "ZQUANTIZ", first(ZIMAGEQUANTIZATIONS))), ZIMAGEQUANTIZATIONS)
+    isnothing(k) ? nothing : k - 1
+end
+
+function headerseed(cards::Cards)
+    seed = compressedcards(cards) ? wholenumber(get(cards, "ZDITHER0", nothing)) : nothing
+    !isnothing(seed) && seed in 1:ZRANDOMLENGTH ? seed : nothing
+end
+
+function headermask(cards::Cards)
+    mask = compressedcards(cards) ? headerword(cards, "ZMASKCMP", "") : ""
+    mask in ZMASKWRITTEN ? mask : first(ZMASKWRITTEN)
+end
+
+#  The tiles of the cards, which are those of an image of the same size
+function headertile(cards::Cards, shape::Tuple)
+    compressedcards(cards) && wholenumber(cards, "ZNAXIS", 0) == length(shape) || return nothing
+    all(d -> wholenumber(cards, "ZNAXIS$d", -1) == shape[d], eachindex(shape)) || return nothing
+    tile = ntuple(d -> wholenumber(cards, "ZTILE$d", d == 1 ? max(shape[1], 1) : 1), length(shape))
+    all(>(0), tile) ? tile : nothing
+end
+
+#  The compression of the cards of a compressed image, or nothing if it cannot compress an image of the type `type` with the standard
+function headercompression(standard::Standard, cards::Cards, type::Type, values::Type, quantized::Bool, shape::Tuple, tile)
+    algorithm = headeralgorithm(standard, cards)
+    isnothing(algorithm) && return nothing
+    parameters = Dict{String, Any}()
+    for k in 1:ZPARAMETERS
+        haskey(cards, "ZNAME$k") || break
+        parameters[headerword(cards, "ZNAME$k", "")] = numeric(get(cards, "ZVAL$k", nothing))
+    end
+    parameter(key, default) = (value = get(parameters, key, default); value isa Real ? value : default)
+    integer = quantized ? Int32 : type
+    if algorithm == "RICE_1"
+        bytepix, blocksize = parameter("BYTEPIX", 4), parameter("BLOCKSIZE", 32)
+        integer <: Integer && wholenumber(cards, "ZBITPIX", 0) == TYPE2BITS[type] && bytepix in map(sizeof, RICETYPES) &&
+            sizeof(integer) <= bytepix <= ricelimit(standard) || return nothing
+        Rice{integertype(Int(bytepix))}(; blocksize = isblocksize(standard, blocksize) ? Int(blocksize) : last(RICEBLOCKSIZES), npix = 1)
+    elseif algorithm in ("GZIP_1", "GZIP_2")
+        Gzip{integer}(; shuffle = algorithm == "GZIP_2")
+    elseif algorithm == "PLIO_1"
+        #  (the unsigned integers of 32 and 64 bits are stored with an offset, so they have negative integers, which PLIO does not have)
+        type <: Integer && !(values <: Union{UInt32, UInt64}) ? PLIO(; npix = 1) : nothing
+    elseif algorithm == "HCOMPRESS_1"
+        integer <: Integer && sizeof(integer) <= sizeof(Int32) && length(shape) >= 2 &&
+            istilesize(standard, shape, isnothing(tile) ? hcompresstile(shape) : tile) || return nothing
+        scale = parameter("SCALE", 0)
+        headerhcompress(standard, max(scale, 0), trunc(Int, min(max(-scale, 0) + 0.5, typemax(Int32))), parameter("SMOOTH", 0) != 0)
+    elseif algorithm == "NOCOMPRESS"
+        NoCompression{integer}()
+    end
+end
+
+headerhcompress(::Cfitsio, scale::Real, divisor::Integer, smooth::Bool) = HCompress(; scale, divisor, smooth)
+headerhcompress(::FITSv4, scale::Real, divisor::Integer, smooth::Bool) = divisor > 0 ? HCompress() : HCompress(; scale)
 
 #  The most bytes of the integers of Rice: BYTEPIX is 1, 2, 4, or 8 (Table 37), and cfitsio has no 8
 ricelimit(::Cfitsio) = sizeof(Int32)

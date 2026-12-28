@@ -60,7 +60,8 @@ another type, so `HDU(Conform)` is an error.
   descriptor, `'P'` (32-bit) or `'Q'` (64-bit), as a `NamedTuple` or a `Dict` of the name of the field, or its number, e.g.,
   `variable = (events = 'P', spectra = 'Q')`. The keyword has priority over the TFORMn card of the field, which has priority over the data, whose
   arrays are variable-length if their lengths differ, so that arrays of the same length are variable-length with the keyword or a TFORMn that
-  has a `P` or a `Q` (Sect. 7.3.5). The arrays of the field are arrays, strings, or bit arrays, a number is an array of one element, and
+  has a `P` or a `Q` (Sect. 7.3.5). Bit arrays of different lengths are not: without the keyword or such a TFORMn they are a field of `X` of the
+  length of the longest, with zeros after the end of each. The arrays of the field are arrays, strings, or bit arrays, a number is an array of one element, and
   the rows of a matrix are its arrays. The data are the fields of the table, so a TFORMn or a TFIELDS card that is not the format or the number of the
   fields of the data is set to it, with a warning, as it is for a table. A `THEAP` card that is past the table leaves a gap of zeros before the heap, whose bytes
   are in `PCOUNT` with those of the arrays (Sect. 7.3.5), which is set when the table is written.

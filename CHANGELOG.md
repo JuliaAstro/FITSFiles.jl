@@ -62,6 +62,10 @@
 
 ### Fixed
 
+- `HDU(ZImage, data, cards)` with the cards of a compressed image takes the compression, the tiles, the quantization, the dither, and the masks from them, unless they are given. They were the defaults, so, e.g., floating-point values that were compressed without loss were quantized.
+- A compressed image of 64-bit integers, which CFITSIO does not have, is a warning with `:cfitsio` when it is made and when it is read.
+- `HDU(Primary, data, cards)` with the cards of an extension leaves out `XTENSION`, `PCOUNT`, `GCOUNT`, and `INHERIT`. The primary header that was written had both `SIMPLE` and `XTENSION`.
+- An array of a compressed table that has elements but no compressed bytes, as CFITSIO writes arrays of bits of variable length, is read as empty, with a warning. It was an error of a gzip stream.
 - An image that was read with a `BSCALE` and `BZERO` and made again from its data and cards, compressed, or restored from a compressed image was scaled twice. Floating-point data with cards of an integer `BITPIX` that are scaled are the physical values, which are stored in those integers, as in a binary table. So are those of random groups, which could not be made again.
 - A record without a value indicator, e.g., `BLANK      2`, was taken as the value of its keyword. It is commentary text.
 - With `standard = :fitsv4`, a `BSCALE` or `TSCALn` that the standard does not have, e.g., `2.0e0`, was an error. It is a warning, and is not used.

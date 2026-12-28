@@ -116,7 +116,7 @@ end
         (PLIO(; npix = 1), image(Int16), (;)), (PLIO(; npix = 1), image(Int32), (;)),
         (HCompress(), image(Int16), (;)), (HCompress(), image(Int32), (;)), (HCompress(; scale = 2), image(Int16), (;)), (HCompress(), wavy(Float32), quantized),
         (HCompress(), undefined(Float32), quantized)]
-    @compile_workload begin
+    @compile_workload Logging.with_logger(Logging.NullLogger()) do
         for (compression, data, options) in images
             hdus = [HDU(Primary), HDU(ZImage, data; compression, tile = compression isa HCompress ? (nx, 4) : (nx, 1), options...)]
             io = IOBuffer()

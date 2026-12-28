@@ -653,4 +653,95 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		compressed = with_logger(() -> HDU(ZImage, source; standard = :fitsv4), NullLogger())
 		@test isequal(logged(written([HDU(Primary), compressed]); standard = :fitsv4)[1][2].data, [1, missing, 3])
 	end
+
+	@testset "a primary array that is made with the cards of an extension" begin
+		data = Int16[1 2; 3 4]
+		image = logged(written([HDU(Primary), HDU(Image, data, Card{<:Any}[Card("OBJECT", "x"), Card("INHERIT", true)])]))[1][2]
+		for standard in (:cfitsio, :fitsv4)
+			made = HDU(Primary, image.data, image.cards; standard)
+			@test !any(key -> haskey(made.cards, key), ("XTENSION", "PCOUNT", "GCOUNT", "INHERIT"))
+			hdus, log = logged(written([made]); standard)
+			@test hdus[1] isa HDU{Primary} && hdus[1].data == data && hdus[1].cards["OBJECT"] == "x" && isempty(log)
+		end
+	end
+
+	@testset "compressed images of 64-bit integers, which cfitsio does not have" begin
+		values = Int64[10i + j for i in 1:4, j in 1:3]
+		for data in (values, UInt64.(values))
+			made = @test_logs (:warn, r"cfitsio has no compressed images of them") HDU(ZImage, data)
+			bytes = with_logger(() -> written([HDU(Primary), made]), NullLogger())
+			hdus, log = logged(bytes)
+			@test hdus[2].data == data && occursin("cfitsio has no compressed images of them", log)
+			made = @test_logs HDU(ZImage, data; standard = :fitsv4)
+			hdus, log = logged(written([HDU(Primary), made]); standard = :fitsv4)
+			@test hdus[2].data == data && isempty(log)
+		end
+		@test_logs HDU(ZImage, Int32.(values))
+	end
+
+	@testset "a compressed image that is made with the cards of another" begin
+		compressed(image) = logged(written([HDU(Primary), image]))[1][2]
+		kept(hdu) = [(card.key, card.value) for card in hdu.cards if occursin(r"^Z(CMPTYPE|TILE\d|QUANTIZ|DITHER0|NAME\d|VAL\d)$|^FZQVALUE$", card.key)]
+		values = Float32[sin(i) + j for i in 1:12, j in 1:8]
+		integers = Int16[mod(3i + 5j, 100) for i in 1:12, j in 1:8]
+		for (data, keywords) in ((values, (compression = FITSFiles.Gzip{Float32}(; shuffle = true), quantize = 0, tile = (12, 4))),
+				(values, (compression = FITSFiles.NoCompression{Float32}(),)),
+				(values, (compression = FITSFiles.Gzip{Float32}(), quantize = 16.0, dither = 2, seed = 7)),
+				(integers, (compression = FITSFiles.PLIO(; npix = 1), tile = (6, 2))),
+				(integers, (compression = FITSFiles.HCompress(),)),
+				(integers, (compression = FITSFiles.Rice{Int16}(; blocksize = 16, npix = 1),)))
+			source = compressed(HDU(ZImage, data; keywords...))
+			copied = compressed(HDU(ZImage, source.data, source.cards))
+			#  (quantized values are quantized again, so they are not the same)
+			@test kept(copied) == kept(source)
+			@test maximum(abs, copied.data .- source.data) <= (haskey(source.cards, "ZQUANTIZ") ? 0.05 : 0)
+		end
+
+		lossless = compressed(HDU(ZImage, values; compression = FITSFiles.Gzip{Float32}(), quantize = 0, tile = (12, 4)))
+		@test lossless.data == values
+		#  keywords that are given are followed
+		@test haskey(compressed(HDU(ZImage, values, lossless.cards; quantize = 8)).cards, "ZQUANTIZ")
+		#  a compression that cannot keep the values without loss quantizes them
+		copied = compressed(HDU(ZImage, values, lossless.cards; compression = FITSFiles.Rice{Int32}(; npix = 1)))
+		@test copied.cards["ZCMPTYPE"] == "RICE_1" && haskey(copied.cards, "ZQUANTIZ")
+		#  the tiles are those of an image of the same size
+		@test compressed(HDU(ZImage, values[1:6, :], lossless.cards)).cards["ZTILE2"] == 1
+		#  an algorithm that cannot compress the data is replaced by the default
+		source = compressed(HDU(ZImage, integers; compression = FITSFiles.PLIO(; npix = 1)))
+		@test compressed(HDU(ZImage, values, source.cards)).cards["ZCMPTYPE"] == "RICE_1"
+		@test compressed(HDU(ZImage, UInt32.(integers), source.cards)).cards["ZCMPTYPE"] == "RICE_1"
+		source = compressed(HDU(ZImage, integers; compression = FITSFiles.HCompress()))
+		for shape in ((3, 32), (96,))
+			copied = compressed(HDU(ZImage, reshape(integers, shape), source.cards))
+			@test copied.cards["ZCMPTYPE"] == "RICE_1" && copied.data == reshape(integers, shape)
+		end
+		#  with :fitsv4, the tiles of H-compress have any size, and a divisor, which it does not have, is left out, so the copy is without loss
+		source = logged(written([HDU(Primary), HDU(ZImage, integers; compression = FITSFiles.HCompress(), tile = (12, 2), standard = :fitsv4)]); standard = :fitsv4)[1][2]
+		copied = logged(written([HDU(Primary), HDU(ZImage, integers, source.cards; standard = :fitsv4)]); standard = :fitsv4)[1][2]
+		@test copied.cards["ZCMPTYPE"] == "HCOMPRESS_1" && copied.cards["ZTILE2"] == 2 && copied.data == integers
+		source = compressed(HDU(ZImage, integers; compression = FITSFiles.HCompress(; divisor = 4)))
+		made = with_logger(() -> HDU(ZImage, integers, source.cards; standard = :fitsv4), NullLogger())
+		copied = logged(written([HDU(Primary), made]); standard = :fitsv4)[1][2]
+		@test source.cards["ZVAL1"] == -4 && copied.cards["ZCMPTYPE"] == "HCOMPRESS_1" && copied.cards["ZVAL1"] == 0 && copied.data == integers
+		#  the Rice of 64-bit integers, which cfitsio does not have
+		long = Int64.(integers)
+		source = logged(written([HDU(Primary), HDU(ZImage, long; standard = :fitsv4)]); standard = :fitsv4)[1][2]
+		made = with_logger(() -> HDU(ZImage, long, source.cards; standard = :cfitsio), NullLogger())
+		@test made.cards["ZCMPTYPE"] == "GZIP_2"
+	end
+
+	@testset "arrays of a compressed table that are not in the file" begin
+		#  the descriptors of two arrays of 11 and 0 bits, of which the first has no compressed bytes, as cfitsio writes them
+		big(T, values...) = collect(reinterpret(UInt8, hton.(T[values...])))
+		descriptors = vcat(big(Int32, 11, 0, 0, 0), big(Int64, 0, 0, 0, 0))
+		heap = FITSFiles.encode(FITSFiles.Gzip{UInt8}(), descriptors)
+		n = length(heap)
+		header = bintable(("1QB($n)",), 16, 1, str("TTYPE1", "bits"), val("ZTABLE", "T"), val("ZTILELEN", 2), val("ZNAXIS1", 8), val("ZNAXIS2", 2),
+			val("ZPCOUNT", 2), str("ZFORM1", "1PX(11)"), str("ZCTYP1", "GZIP_1"); pcount = n)
+		bytes = file(header, vcat(big(Int64, n, 0), heap))
+		hdus, log = logged(bytes)
+		@test hdus[2].data.bits == [BitVector(), BitVector()]
+		@test occursin("Arrays of the column 1 of the tile 1 have elements, but no compressed bytes", log) && occursin("(1 of 2)", log)
+		@test written(hdus) == bytes
+	end
 end
