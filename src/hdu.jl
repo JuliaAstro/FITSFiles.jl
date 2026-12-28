@@ -163,6 +163,9 @@ const RESERVEDKEYS = String["DATE", "DATE-OBS", "DATE-BEG", "DATE-AVG", "DATE-EN
 	#  World-coordinate and time keys that are integers
 	"WCSAXES", "MJDREFI", "JDREFI"]
 
+#  The keywords of the checksums of the data and of the HDU (Sect. 4.4.2.7)
+const CHECKSUMKEYS = ("CHECKSUM", "DATASUM")
+
 #  Check for header missing END card
 
 #  The scale and the zero cards of data that are the physical values of floating-point stored values, which a type of HDU defines
@@ -255,6 +258,9 @@ buffered(::Type{<:AbstractHDU}) = false
 #  The format and the fields of the data that are in the file, which a type of HDU whose files of another program have more data than their header says measures from `io`, which is at their first
 #  byte and is left there, for the standard that is followed
 measure(::Type{<:AbstractHDU}, io::IO, cards::Cards, format::DataFormat, fields, standard::Standard) = (format, fields)
+
+#  Whether the file, which `io` is at the data of, can have the parameters that the header says, which only random groups have
+verifyparamcount(::Type{<:AbstractHDU}, io::IO, mankeys::AbstractDict) = nothing
 
 #  Whether the data format of a header is that of the data that were read from the file, which was measured (see `measure`)
 agrees(::Type{<:AbstractHDU}, format::DataFormat, read::DataFormat) = format == read
@@ -517,6 +523,12 @@ function Base.getproperty(hdu::HDU, name::Symbol)
 	field
 end
 
+#  Whether the data are the physical values of a scale and a zero that are not those of the cards, which were changed, so that the bytes that
+#  were read cannot be written (a card that not every standard reads may not be that of the data)
+rescaled(::Type, data, desc, cards::Cards) = false
+rescaled(::Type, data::ScaledArray, desc, cards::Cards) = plain(cards) && (data.scale, data.zero) != (get(cards, "BSCALE", 1), get(cards, "BZERO", 0))
+plain(cards::Cards) = all(card -> isnothing(oddity(card, "")), cards)
+
 """
 	changeddata(hdu::HDU)
 
@@ -531,7 +543,7 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	isnothing(data) && return hdu
 	mankeys, _ = getreservedkeys(getfield(hdu, :cards))
 	#  (the warnings of the data were given when they were first read)
-	agrees(T, DataFormat(T, missing, mankeys), desc.format) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
+	agrees(T, DataFormat(T, missing, mankeys), desc.format) && !rescaled(T, data, desc, getfield(hdu, :cards)) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
 		return hdu
 	cards = outdate(T, restate(hdu))
 	standard = getfield(hdu, :standard)
@@ -593,6 +605,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 	tolerate!(mankeys, reskeys, Standard(something(standard, STANDARD)))
 	type_  = type === nothing ? typeofhdu(mankeys) : type
 	disuse!(mankeys, reskeys, cards, Standard(type_, cards, standard))
+	verifyparamcount(type_, io, mankeys)
 	cards  = follow(verify!, Standard(type_, cards, standard), type_, cards, mankeys, reskeys)
 	format = DataFormat(type_, missing, mankeys)
 	cards  = verify!(type_, cards, format, mankeys)
@@ -616,9 +629,10 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
 			data = lazyarray(io, format, fields, remembered(reading))
 			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
-		elseif buffered(type_) || any(card -> !isnothing(oddity(card, "")), cards)
+		elseif buffered(type_) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS, cards)
 			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed, as they are too
-			#  if a card of a scale, a zero, or an undefined value is one that not every standard reads)
+			#  if a card of a scale, a zero, or an undefined value is one that not every standard reads, if the stored values of the scaled
+			#  data may not be computed from their values, or if a change of the data is to be seen to make their checksums again)
 			data = lazyarray(read(io, BLOCKLEN*cld(N, BLOCKLEN)), format, fields, remembered(reading))
 			data.cache[] = readlazy(type_, data)
 		else
@@ -632,6 +646,16 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 	end
 	checksum && heed(() -> verifychecksum(io, cards, firstpos, datapos, position(io)))
 	HDU{type_}(cards, data, (), nothing, followed)
+end
+
+#  Whether the card is a scale or a zero of data whose stored values may not be computed from their values: a scale of 0, or one that rounds the
+#  floating-point or 64-bit values
+function rounded(type::Type, card::Card)
+	value = card.value
+	value isa Number || return false
+	inexact = type <: AbstractFloat || sizeof(type) == 8
+	occursin(r"^(BSCALE|PSCAL\d+)$", card.key) && return iszero(value) || inexact && !isone(value)
+	inexact && !iszero(value) && occursin(r"^(BZERO|PZERO\d+)$", card.key)
 end
 
 #  Verify the keywords of a header that its type of HDU does not use. A type of HDU that has such keywords defines its own
@@ -800,7 +824,9 @@ is what the changed data are compared with.
 function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwds...)
 	#  (a keyword that names no standard is an error before anything is written)
 	isnothing(get(kwds, :standard, nothing)) || Standard(kwds[:standard])
-	hdu = changeddata(hdu)
+	#  (the checksums of data that were changed are made of the data that are written)
+	source, hdu = hdu, changeddata(hdu)
+	checksum |= hdu !== source && any(key -> haskey(getfield(source, :cards), key), CHECKSUMKEYS)
 	check = get(kwds, :check, true)
 	mode = check ? (isnothing(lazysource(getfield(hdu, :data))) ? :eager : :raw) : nothing
 	task_local_storage(STRICTWRITE, mode) do
@@ -863,9 +889,13 @@ function Base.read(io::IO, ::Type{Card}; strict::Bool = true, units::Union{Bool,
         isempty(block) && throw(ArgumentError("The header has no END keyword: the file ends after $(nblocks - 1) header " *
             "block$(nblocks == 2 ? "" : "s"), and the last header block must have it (Sect. 3.3.1)."))
         for j=1:min(N, length(block)÷M)
-            card = parse(Card, String(block[M*(j-1)+1:M*j]),
-                         isempty(cards) ? nothing : cards[end]; strict, units, lenient = !strict && silenced(), keep = true)
-            if typename(card) == End
+            image = String(block[M*(j-1)+1:M*j])
+            card = parse(Card, image, isempty(cards) ? nothing : cards[end]; strict, units, lenient = !strict && silenced(), keep = true)
+            #  An END keyword that is followed by text is the END of the header, as cfitsio reads it
+            ending = typename(card) == End
+            if ending || startswith(image, "END     ")
+                ending || @warn "The END keyword has text in bytes 9 to 80, which are ASCII spaces (Sect. 4.4.1). It is not read, " *
+                    "and is written as spaces."
                 lastblok = true
                 #  The records after END are filled with ASCII spaces (Sect. 3.3.1)
                 all(==(0x20), @view block[M*j+1:end]) || @warn "The header has bytes after the END keyword that are not " *

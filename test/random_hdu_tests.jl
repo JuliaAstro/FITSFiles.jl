@@ -774,6 +774,8 @@
         @test_throws ArgumentError written(scaledhdu; check = false)
         #  a PSCALn of 0 cannot be inverted
         zero_ = reading(filebytes(grouphdr(extra = [kw("PSCAL2", "0.0")]), bytesof(stored)))
+        @test written(zero_) == filebytes(grouphdr(extra = [kw("PSCAL2", "0.0")]), bytesof(stored))
+        zero_.data.param1[1] += 1
         @test_throws ArgumentError("The parameter param2 of group 1 cannot be written as a stored value, since its " *
             "PSCAL2 is 0.") written(zero_)
         @test written(reading(filebytes(grouphdr(extra = [kw("PSCAL2", "0.0")]), bytesof(stored)); scale = false)) ==
@@ -1189,24 +1191,17 @@
         withkeys(extra...) = filebytes(grouphdr(extra = collect(extra)), bytesof(stored))
         #  the scale, zero, and limits of the array are numbers. The array is read without a scale or zero that is not, and not without a limit
         for key in ("BSCALE", "BZERO", "DATAMIN", "DATAMAX"), value in ("'two'", "T")
-            #  (a word for a limit of the data is a warning, since they are read without it)
-            startswith(key, "DATA") && value != "T" && continue
             #  (cfitsio does not use a BSCALE or BZERO that is a string)
             standard = key in ("BSCALE", "BZERO") && value != "T" ? :fitsv4 : :cfitsio
-            if startswith(key, "DATA")
-                @test_throws ArgumentError reading(withkeys(kw(key, value)); standard)
-            else
-                @test_logs (:warn, Regex("$key must be a number, but its value is .*, so it is not used")) reading(
-                    withkeys(kw(key, value)); standard)
-            end
+            @test_logs (:warn, Regex("$key must be a number, but its value is .*, so it is not used")) reading(
+                withkeys(kw(key, value)); standard)
         end
         @test_logs (:warn, "BSCALE must be a number, but its value is \"two\", so it is not used.") reading(
             withkeys(kw("BSCALE", "'two'")); standard = :fitsv4)
-        @test_throws ArgumentError("DATAMAX must be a number, but its value is true.") reading(withkeys(kw("DATAMAX", "T")))
-        #  and DATAMIN and DATAMAX are floating-point numbers, which an integer is read as
+        @test_logs (:warn, "DATAMAX must be a number, but its value is true, so it is not used.") reading(withkeys(kw("DATAMAX", "T")))
+        #  and an integer is a floating-point number without its decimal point (Sect. 4.2.4)
         for key in ("DATAMIN", "DATAMAX")
-            @test_logs (:warn, "$key must be a floating-point number, but its value is the integer 3. It is read as it is.") reading(
-                withkeys(kw(key, "3")))
+            @test_logs reading(withkeys(kw(key, "3")))
         end
         #  the units of the array are a units string
         @test_logs (:warn, "BUNIT must be a character string, but its value is 3. It is read as it is.") reading(

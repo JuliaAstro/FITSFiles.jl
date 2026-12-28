@@ -165,15 +165,24 @@
         @test value("F6.0", "   123") === 123.0
         #  cfitsio does not count the spaces in a number
         @test value("I5", "1 2  ") === 12 && value("E8.1", "1 .5    ") === 1.5
-        #  a value that is not a number of the standard is an error that names the value, the field, the row, and the format, whatever Julia reads
+        #  a value that is not a number is an error that names the value, the field, the row, and the format, whatever Julia reads
         #  the standard does not have them, so they are a warning with :fitsv4
         for (form, text, number) in (("I5", "1 2  ", 12), ("E8.1", "1 .5    ", 1.5))
             @test_logs (:warn, r"has spaces inside it") match_mode = :any @test value(form, text; standard = :fitsv4) === number
         end
-        for (form, text) in ["I5" => "0x1F ", "I5" => "1.5  ", "I5" => "1e2  ", "I5" => "+    ", "I5" => "-    ",
-            "I5" => "1_0  ", "I5" => "NaN  ", "E8.1" => "NaN     ", "E8.1" => "Inf     ",
-            "E8.1" => "1.5.2   ", "E8.1" => "1.5E    ", "E8.1" => "1.5E+   ", "E8.1" => "-       ", "E8.1" => ".       ",
-            "E8.1" => "0x1F    ", "E8.1" => "1,5     ", "E8.1" => "1.5E3.2 ", "E8.1" => "1.5+3-2 "]
+        #  what cfitsio reads and the standard does not have is read with :fitsv4 too, with a warning, and without one by :cfitsio
+        for (form, text, number) in (("I5", "+    ", 0), ("I5", "-    ", 0), ("E8.1", "1.5E    ", 1.5), ("E8.1", "1.5E+   ", 1.5),
+            ("E8.1", "-       ", -0.0), ("E8.1", ".       ", 0.0), ("E8.1", "1,5     ", 1.5))
+            @test_logs (:warn, r"is not a number of the standard") match_mode = :any @test value(form, text; standard = :fitsv4) === number
+            @test @test_logs(value(form, text; standard = :cfitsio)) === number
+        end
+        #  the fraction of a number of an integer field is not read, as cfitsio does, with a warning
+        for standard in (:cfitsio, :fitsv4)
+            @test_logs (:warn, r"has a fraction, which an integer field does not have") match_mode = :any @test value(
+                "I5", "1.5  "; standard) === 1
+        end
+        for (form, text) in ["I5" => "0x1F ", "I5" => "1e2  ", "I5" => "1_0  ", "I5" => "NaN  ", "E8.1" => "NaN     ",
+            "E8.1" => "Inf     ", "E8.1" => "1.5.2   ", "E8.1" => "0x1F    ", "E8.1" => "1.5E3.2 ", "E8.1" => "1.5+3-2 "]
             kind = startswith(form, "I") ? "an integer" : "a real number"
             @test_throws ArgumentError("The value $(repr(text)) of field column1 in row 1 is not $kind of the format $form (Sect. 7.2.5).") value(
                 form, text; standard = :fitsv4)
@@ -660,7 +669,8 @@
         @test propertynames(read1([sk("TTYPE1", "velocity")]).data) == (:velocity,)
         #  TSCALn, TZEROn, TDMINn, TDMAXn, TLMINn, and TLMAXn are numbers, which the values are made of
         for key in ("TDMIN", "TDMAX", "TLMIN", "TLMAX")
-            @test_throws ArgumentError("$(key)1 must be a number, but its value is \"a\".") read1([sk("$(key)1", "a")])
+            @test_logs (:warn, "$(key)1 must be a number, but its value is \"a\", so it is not used.") @test read1(
+                [sk("$(key)1", "a")]).data.column1 == [1]
         end
         #  (cfitsio does not use a TSCALn or TZEROn that is not a number, and the field is read without it)
         for key in ("TSCAL", "TZERO")
@@ -738,8 +748,8 @@
         @test_logs read1([kw("TDMIN1", 5)]; forms = ["A4"], rows = ["abcd"])
         @test_logs (:warn, r"TDMIN1, 5, is more than TDMAX1, 1") read1([sk("TNULL1", "  -9"), kw("TDMIN1", 5), kw("TDMAX1", 1)]; rows = ["  -9"])
         @test_logs reread(tablebytes(fieldcards(["I4"], [1]; extra = [kw("TDMIN1", 5), kw("TDMAX1", 7)]), String[]; rowlen = 4, nrows = 0))
-        #  a BigInt column has the minimum and maximum of its integers
-        @test_logs reread(tablebytes(fieldcards(["I25"], [1]; extra = [kw("TDMIN1", "12"), kw("TDMAX1", "12345678901234567890")]),
+        #  a BigInt column has the minimum and maximum of its integers, of which those that an Int64 does not hold are beyond the integers of a header
+        @test_logs (:warn, r"\"TDMAX1\" is beyond those of an Int64") reread(tablebytes(fieldcards(["I25"], [1]; extra = [kw("TDMIN1", "12"), kw("TDMAX1", "12345678901234567890")]),
             [lpad("12", 25), lpad("12345678901234567890", 25)]))
         #  the minimum is not more than the maximum, and the minimum valid value is not more than the maximum valid value
         @test_logs (:warn, r"TDMIN1, 5, is more than TDMAX1, 1, but TDMIN1 is the minimum and TDMAX1 is the maximum \(Sect. 7.2.2\)") (:warn, r"TDMIN of field column1, 5") read1(

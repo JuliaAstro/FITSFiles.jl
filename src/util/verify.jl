@@ -9,29 +9,20 @@ Verify the values of the mandatory and reserved keywords of a header, `mankeys` 
 the data format is created from them. Return the cards. A verify! method of an HDU type corrects the cards and the
 mandatory keywords, `mankeys`, when it is possible, and otherwise raises an error that names
 the keyword and its value. The generic method raises an error if the value of a keyword that
-must be an integer is not (see [`verifyinteger`](@ref)), warns about the time keywords (Sect. 9), and warns if
+does not have the type that `keywords(type)` lists for it, or warns, warns about the time keywords (Sect. 9), and warns if
 the XTENSION value is not padded.
 
 The verify! methods that also have a data format argument are for the HDU types that create
 the format from data and then correct the header to match the data.
 """
 function verify!(type::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-	#  The integer keywords that are common to all HDUs: BITPIX, NAXIS, NAXISn, PCOUNT, and GCOUNT (Sects. 4.4.1.1,
-	#  4.4.1.2, and 6.1.1) are mandatory, and EXTVER and EXTLEVEL (Sect. 4.4.2.6), WCSAXES, with an optional alternate
-	#  version letter (Sect. 8.2), and MJDREFI and JDREFI (Sect. 9.2.2) are reserved. The integer keywords of one
-	#  type of HDU, e.g., TFIELDS or BLANK, are verified by the verify! method of that type.
-	verifyinteger(mankeys, r"^(BITPIX|NAXIS\d*|PCOUNT|GCOUNT)$")
-	verifycount!(reskeys, r"^(EXTVER|EXTLEVEL|WCSAXES[A-Z]?)$")
-	#  Sect. 9.2.2 requires an integer, so a whole floating-point value is a warning
-	verifyinteger(reskeys, r"^(MJDREFI|JDREFI)$"; whole = true)
-	#  The descriptive keywords of Sects. 4.4.2.1 to 4.4.2.3 are character strings, and the dates are dates.
+	verifytypes!(keywords(type), mankeys, reskeys)
+	verifyrange(cards)
 	#  The level of an extension is 1 for the highest level, and the levels of the extensions below it have higher values
 	#  (Sect. 4.4.2.6)
 	level = get(reskeys, "EXTLEVEL", 1)
 	level isa Integer && level < 1 && @problem "EXTLEVEL must be 1 or more, with 1 the highest level (Sect. 4.4.2.6), " *
 		"but its value is $level. It is read as it is."
-	verifystring(reskeys, r"^(ORIGIN|TELESCOP|INSTRUME|OBSERVER|OBJECT|AUTHOR|REFERENC|EXTNAME|CHECKSUM|DATASUM)$")
-	verifydate(reskeys, r"^DATE")
 	verifytime(type, cards)
 	verifyindexes(cards)
 	verifyxtension!(cards)
@@ -40,36 +31,49 @@ end
 #  The integer of a value that is one, or a whole floating-point number, or a string of either, or nothing
 wholenumber(value::Bool) = nothing
 wholenumber(value::Integer) = value
-wholenumber(value::Real) = isinteger(value) ? Int(value) : nothing
+wholenumber(value::Real) = isinteger(value) && typemin(Int) <= value <= typemax(Int) ? Int(value) : nothing
 function wholenumber(value::AbstractString)
 	number = quotednumber(value)
 	isnothing(number) ? nothing : wholenumber(number)
 end
 wholenumber(value) = nothing
+#  Whether a value is an integer that an Int holds, as the sizes, the offsets, and the undefined values of the data are
+isint(value) = false
+isint(value::Integer) = typemin(Int) <= value <= typemax(Int)
+isint(::Bool) = false
 #  That of the keyword of a header that is read, or the default
 wholenumber(cards::Cards, key::AbstractString, default::Integer) = something(wholenumber(get(cards, key, default)), default)
 
-#  The keywords of integers that the data are read without, which cfitsio does not verify: a value that is not an integer is a problem, and is read as the integer
-#  that it is (see `wholenumber`), or is not used
-function verifycount!(keys::AbstractDict, pattern::Regex)
-	for (key, value) in collect(keys)
-		occursin(pattern, key) || continue
-		value isa Integer && !(value isa Bool) && continue
-		number = wholenumber(value)
-		@problem "$key must be an integer, but its value is $(repr(value))" * (isnothing(number) ? ", so it is not used." : ". It is read as $number.")
-		isnothing(number) ? delete!(keys, key) : (keys[key] = number)
-	end
+#  The integers of a header are those of an Int64, a limit that the standard allows (Sect. 4.2.3), except for the offsets, which are 2^63 for the
+#  unsigned 64-bit integers (Tables 11 and 19)
+const OFFSETKEYS = r"^(BZERO|[TP]ZERO[1-9]\d{0,2})$"
+
+oversized(value) = false
+oversized(value::Integer) = !(typemin(Int64) <= value <= typemax(Int64))
+oversized(value::Complex{<:Integer}) = oversized(real(value)) || oversized(imag(value))
+
+function verifyrange(cards::Cards)
+	large = unique(card.key for card in cards if oversized(card.value) && !occursin(OFFSETKEYS, card.key))
+	isempty(large) || @problem "The integer value$(length(large) == 1 ? "" : "s") of $(listed(large)) $(length(large) == 1 ? "is" : "are") beyond " *
+		"those of an Int64, which the integers of a header are limited to (Sect. 4.2.3). It is read as it is."
 	nothing
 end
 
-#  An array is read without BLANK, DATAMIN, and DATAMAX, as cfitsio reads it, so a word that is a value of them is a problem, and is not used
-function disregard!(reskeys::AbstractDict)
-	for (key, what) in (("BLANK", "an integer"), ("DATAMIN", "a number"), ("DATAMAX", "a number"))
-		value = get(reskeys, key, nothing)
-		value isa AbstractString || continue
-		@problem "$key must be $what, but its value is $(repr(value)), so it is not used."
-		delete!(reskeys, key)
-	end
+#  BLANK is for integer data, and is a value of the integers of BITPIX (Sect. 4.4.2.5)
+function verifyblank(mankeys::AbstractDict, reskeys::AbstractDict)
+	#  (a header that is being made has no BITPIX yet)
+	bitpix = get(mankeys, "BITPIX", nothing)
+	haskey(reskeys, "BLANK") && bitpix isa Integer && bitpix < 0 && @problem "BLANK is for integer data (a positive BITPIX) only (Sect. 4.4.2.5), so it is not used."
+	verifysentinel(reskeys, bitpix)
+end
+
+#  BLANK is the stored value of the undefined pixels, so it is a value of the integers of BITPIX
+function verifysentinel(reskeys::AbstractDict, bitpix)
+	blank = get(reskeys, "BLANK", nothing)
+	blank isa Integer && bitpix isa Integer && bitpix in (8, 16, 32, 64) || return nothing
+	type = BITS2TYPE[bitpix]
+	typemin(type) <= blank <= typemax(type) || @problem "BLANK, $blank, is not a value of the $type of the array, from $(typemin(type)) to " *
+		"$(typemax(type)) (Sect. 4.4.2.5), so no value is undefined. It is read as it is."
 	nothing
 end
 
@@ -209,7 +213,7 @@ function datanumber(key::AbstractString, value)
 	number = value isa AbstractString ? quotednumber(value) : value
 	number isa Real && !(number isa Bool) || return nothing
 	occursin(UNDEFINEDKEYS, key) || return number
-	isinteger(number) ? Int(number) : nothing
+	number isa Integer ? number : wholenumber(number)
 end
 
 #  What a card of those keywords has that not every standard reads it with, or nothing
@@ -460,90 +464,6 @@ function quotednumber(text::AbstractString)
 end
 const NUMBERTEXT = Regex("^" * NUMBER_LOWER_STR * "\$")
 
-"""
-	verifyinteger(keys, pattern)
-
-Raise an `ArgumentError` that names the keyword and its value if the value of a keyword of the dictionary
-`keys` that matches the regular expression `pattern` is not an integer, e.g., NAXIS1 = 2.0 or PCOUNT = 'two'.
-`keys` is the dictionary of the mandatory keywords, `mankeys`, or of the reserved keywords, `reskeys`, of a
-header (see `MANDATORYKEYS` and `RESERVEDKEYS`), and a verify! method calls `verifyinteger` once for each. A
-floating-point value, even of a whole number, is not an integer, and the size of the data cannot be determined
-from it, so the HDU cannot be read. The values of other keywords are not checked. With `whole = true`, a whole
-floating-point value is a warning, and is read as it is.
-"""
-function verifyinteger(keys::AbstractDict, pattern::Regex; whole::Bool = false)
-	for (key, value) in keys
-		occursin(pattern, key) || continue
-		value isa Integer && !(value isa Bool) && continue
-		if whole && value isa AbstractFloat && isinteger(value)
-			@problem "$key must be an integer, but its value is $(repr(value)). It is read as it is."
-			continue
-		end
-		throw(ArgumentError("$key must be an integer, but its value is $(repr(value))."))
-	end
-	nothing
-end
-
-"""
-	verifynumber(keys, pattern)
-
-Raise an `ArgumentError` that names the keyword and its value if the value of a keyword of the dictionary
-`keys` that matches `pattern` is not a real number, e.g., BSCALE = 'two'. A value of an integer type is a
-number, since a keyword of a floating-point number can be written without a decimal point. The array cannot
-be scaled by a value that is not a number, so the HDU cannot be read.
-"""
-function verifynumber(keys::AbstractDict, pattern::Regex)
-	for (key, value) in keys
-		occursin(pattern, key) || continue
-		value isa Real && !(value isa Bool) && continue
-		throw(ArgumentError("$key must be a number, but its value is $(repr(value))."))
-	end
-	nothing
-end
-
-"""
-	verifyfloat(keys, pattern)
-
-Warn if the value of a keyword of the dictionary `keys` that matches `pattern` is an integer, when the
-standard requires a floating-point number, e.g., DATAMIN = 0. A value that is not a number is not checked
-(see [`verifynumber`](@ref)). The value is read as it is.
-"""
-function verifyfloat(keys::AbstractDict, pattern::Regex)
-	for (key, value) in keys
-		occursin(pattern, key) && value isa Integer && !(value isa Bool) &&
-			@problem "$key must be a floating-point number, but its value is the integer $value. It is read as it is."
-	end
-	nothing
-end
-
-"""
-	verifystring(keys, pattern)
-
-Warn if the value of a keyword of the dictionary `keys` that matches `pattern` is not a character string.
-The value is read and written as it is.
-"""
-function verifystring(keys::AbstractDict, pattern::Regex)
-	for (key, value) in keys
-		occursin(pattern, key) && !(value isa AbstractString) &&
-			@problem "$key must be a character string, but its value is $(repr(value)). It is read as it is."
-	end
-	nothing
-end
-
-"""
-	verifylogical(keys, pattern)
-
-Warn if the value of a keyword of the dictionary `keys` that matches `pattern` is not a logical, T or F.
-The value is read and written as it is.
-"""
-function verifylogical(keys::AbstractDict, pattern::Regex)
-	for (key, value) in keys
-		occursin(pattern, key) && !(value isa Bool) &&
-			@problem "$key must be a logical, T or F, but its value is $(repr(value)). It is read as it is."
-	end
-	nothing
-end
-
 #  Is `text` a date of the form YYYY-MM-DD, YYYY-MM-DDThh:mm:ss[.sss...], or, before 2000, DD/MM/YY (Sect. 4.4.2.1)?
 function isdatestring(text::AbstractString)
 	m = match(r"^(\d{4}|[+-]\d{5})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?)?$", text)
@@ -563,50 +483,13 @@ function isdate(year::Integer, month::Integer, day::Integer)
 end
 
 """
-	verifydate(keys, pattern)
-
-Warn if the value of a keyword of the dictionary `keys` that matches `pattern` is not a date of the form
-`YYYY-MM-DD` or `YYYY-MM-DDThh:mm:ss[.sss...]`, or `DD/MM/YY` for a date before 2000 (Sect. 4.4.2.1 of the
-standard). The value is read and written as it is.
-"""
-function verifydate(keys::AbstractDict, pattern::Regex)
-	for (key, value) in keys
-		occursin(pattern, key) || continue
-		value isa AbstractString && isdatestring(strip(value)) && continue
-		@problem "$key must be a date of the form YYYY-MM-DD[Thh:mm:ss[.sss]] (Sect. 4.4.2.1), but its value is " *
-			"$(repr(value)). It is read as it is."
-	end
-	nothing
-end
-
-"""
-	verifyunit(keys, pattern)
-
-Warn if the value of a keyword of the dictionary `keys` that matches `pattern` is a character string that is
-not a units string (Sect. 4.3 of the standard). An empty string is not checked, nor, with `standard = :cfitsio`,
-a unit as AIPS writes it (see `AIPSUNITS`). The value is read and written as it is.
-"""
-function verifyunit(keys::AbstractDict, pattern::Regex)
-	units = aipsunits(governing())
-	for (key, value) in keys
-		occursin(pattern, key) && value isa AbstractString && !isempty(strip(value)) || continue
-		haskey(units, strip(value)) && continue
-		#  exp(x) is a units string (Table 6), although it has no unit
-		argument = match(r"^exp *\((.*)\)$", strip(value))
-		isnothing(standardunit(Val(:Unitful), isnothing(argument) ? value : argument[1])) &&
-			@problem "$key must be a units string (Sect. 4.3), but its value is $(repr(value)). It is read as it is."
-	end
-	nothing
-end
-
-"""
 	verifyvalue(keys, key, allowed, requirement)
 
 Raise an `ArgumentError` that names the keyword and its value if the keyword `key` is in the dictionary
 `keys`, of the mandatory keywords, and its value is not in `allowed`, e.g., a range or a tuple of values.
 `requirement` describes the allowed values for the message, e.g., "the integer 0". A keyword that is not in
 `keys` is not verified, since the header of an HDU that is created without cards has no keywords. The
-value is an integer, which `verifyinteger` verifies first.
+value is an integer, which `verifytypes!` verifies first.
 """
 function verifyvalue(keys::AbstractDict, key::AbstractString, allowed, requirement::AbstractString)
 	haskey(keys, key) && !(keys[key] in allowed) &&

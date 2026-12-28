@@ -523,24 +523,16 @@
         warned(header(-32, 3, kw("BLANK", -1)), r"BLANK is for integer data", floats)
         silent(header(-32, 3), floats)
         for key in ("BSCALE", "BZERO", "DATAMIN", "DATAMAX"), (value, shown) in (("'two'", "\"two\""), ("T", "true"))
-            #  (a word for a limit of the data is a warning, since they are read without it)
-            startswith(key, "DATA") && shown != "true" && continue
             #  (cfitsio does not use a BSCALE or BZERO that is a string)
             standard = key in ("BSCALE", "BZERO") && shown != "true" ? :fitsv4 : :cfitsio
-            if startswith(key, "DATA")
-                @test_throws ArgumentError("$key must be a number, but its value is $shown.") reading(
-                    filebytes(header(16, 3, "$(rpad(key, 8))= $value"), stored); standard)
-            else
-                #  (the data are read without a BSCALE or BZERO that is not a number)
-                @test_logs (:warn, "$key must be a number, but its value is $shown, so it is not used.") reading(
-                    filebytes(header(16, 3, "$(rpad(key, 8))= $value"), stored); standard)
-            end
+            #  (the data are read without a value that is not a number)
+            @test_logs (:warn, "$key must be a number, but its value is $shown, so it is not used.") reading(
+                filebytes(header(16, 3, "$(rpad(key, 8))= $value"), stored); standard)
         end
         warned(header(16, 3, kw("BLANK", 2.5)), r"BLANK must be an integer, but its value is 2.5f0, so it is not used")
         silent(header(16, 3, "BSCALE  = 2", "BZERO   = 1.5", "DATAMIN =                  0.5", "DATAMAX = 3.0"))
-        for key in ("DATAMIN", "DATAMAX")
-            warned(header(16, 3, kw(key, 3)), Regex("$key must be a floating-point number, but its value is the integer 3"))
-        end
+        #  an integer is a floating-point number without its decimal point (Sect. 4.2.4)
+        silent(header(16, 3, kw("DATAMIN", 3), kw("DATAMAX", 3)))
         #  BUNIT is a units string
         for unit in ("adu", "km/s", "Jy/beam", "")
             silent(header(16, 3, "BUNIT   = '$unit'"))
@@ -645,8 +637,9 @@
         hdu = reading(filebytes(header(16, 3, kw("BSCALE", 2.5), kw("BZERO", 10)), stored))
         hdu.data[2] = 1.0f9
         @test_throws r"The value 1.0e9 is not in the range of the Int16 data" written(hdu)
-        @test_throws ArgumentError("The values cannot be written as stored values, since BSCALE is 0.") written(
-            reading(filebytes(header(16, 3, kw("BSCALE", 0)), stored)))
+        unscalable = reading(filebytes(header(16, 3, kw("BSCALE", 0)), stored))
+        unscalable.data[1] = 5
+        @test_throws ArgumentError("The values cannot be written as stored values, since BSCALE is 0.") written(unscalable)
         #  an array that has no axes has a value that the HDU would lose, since an HDU that has no axes has no data
         @test_throws ArgumentError("The data are an array that has no axes, which has a value, but the data of an HDU that has no axes (NAXIS 0) are " *
             "missing (Sect. 4.4.1.1). Use an array that has an axis, e.g., `[value]`, or `missing`.") HDU(Image, fill(Int16(3)))
@@ -658,6 +651,9 @@
             hdu = HDU(Image, stored, Card{<:Any}[Card("BSCALE", 0.1), Card("BZERO", 3.3)])
             bytes = @test_logs written(hdu; check = true)
             read_ = read(IOBuffer(bytes), HDU)
+            #  (data that are not changed are written as they were read)
+            @test @test_logs(written(read_; check = true)) == bytes
+            read_.data[1] = read_.data[2]
             @test_logs (:warn, inexact) written(read_; check = true)
             @test_logs written(read_; check = false)
         end

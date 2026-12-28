@@ -62,6 +62,18 @@
 
 ### Fixed
 
+- The integers of a header are limited to those of an `Int64` (Sect. 4.2.3), except `BZERO`, `TZEROn`, and `PZEROn`, which are 2^63 for unsigned 64-bit integers. A larger one is a warning when read or made, and an error when written, unless `check = false`. `standard = :lenient` takes it. The integer fields of an ASCII table are not limited.
+- Random groups whose `PCOUNT` is more than 999, and more parameters than the bytes of the file hold, are an `ArgumentError`. Reading a header such as `PCOUNT = 999999999` hung.
+- A `DATAMIN`, `DATAMAX`, `TDMINn`, `TDMAXn`, `TLMINn`, or `TLMAXn` that is not a number, e.g., one without a value, is a warning when it is read, and is not used. The file could not be read.
+- A `THEAP` that is not an integer is a warning, and is not used, if `PCOUNT` is 0, since there is no heap. The file could not be read.
+- A `PCOUNT`, `GCOUNT`, or `NAXIS1` without a value is an error that names it. It was a `TypeError`. A `THEAP` in random groups, an image, or a conforming extension, which have no heap, is not used. It could be an error.
+- An `XTENSION`, `ZIMAGE`, `ZTABLE`, `ZSIMPLE`, `ZEXTEND`, `ZBLOCKED`, `ZTENSION`, `ZHECKSUM`, `ZDATASUM`, or `INHERIT` of a table that has another type than the standard gives it is a warning. It was not checked.
+- A header whose `END` keyword is followed by text is read, with a warning, as CFITSIO reads it. It had no `END`.
+- A `BLANK` that is not a value of the type of `BITPIX` is a warning. An HDU that has missing values and such a `BLANK` is an error that names it.
+- Data of a stream that are not changed are written as they were read if their stored values may not be computed from their values: a `BSCALE` or `PSCALn` of 0, and a scale or zero of floating-point or 64-bit data. A `BSCALE` of 0 was an error to write, and the others could be written with other stored values.
+- The numbers of an ASCII table that CFITSIO reads are read, e.g., `1,5`, `1.5E`, a lone sign, and `1.5` in an integer field, whose fraction is not read, with a warning. With `:fitsv4`, what the Standard does not have is a warning. They were errors.
+- `CHECKSUM` and `DATASUM` are made again when the data of an HDU that has them are changed. They were those of the data before the change. The bytes of the data of such an HDU that is read from a stream are kept in memory to see the change.
+- A `BSCALE`, `BZERO`, `PSCALn`, or `PZEROn` card that is changed on floating-point data that were read from a file, and are not changed, is an error when written. The stored values were written as they were, under the new scale.
 - `HDU(ZImage, data, cards)` with the cards of a compressed image takes the compression, the tiles, the quantization, the dither, and the masks from them, unless they are given. They were the defaults, so, e.g., floating-point values that were compressed without loss were quantized.
 - A compressed image of 64-bit integers, which CFITSIO does not have, is a warning with `:cfitsio` when it is made and when it is read.
 - `HDU(Primary, data, cards)` with the cards of an extension leaves out `XTENSION`, `PCOUNT`, `GCOUNT`, and `INHERIT`. The primary header that was written had both `SIMPLE` and `XTENSION`.
@@ -125,6 +137,13 @@
 - The `NAXISn` of cards that are beyond the axes of the data are left out, and those of a header of no axes are set, so an HDU can be made from data of other dimensions than its cards. It was an error.
 - With `standard = :fitsv4`, a `TFORMn` in lower case or with spaces before it is read, with a warning, and written only with `check = false`. The file could not be read.
 - With `standard = :cfitsio`, there is a warning when a compressed image or table of `NOCOMPRESS`, or an image of unsigned 16-bit integers with undefined pixels compressed by `PLIO_1`, is made or read, since CFITSIO cannot read them as they are.
+- A card that is not changed is written as it is read, including the form of its numbers. `.5` was written as `0.5`, `56.53E+13` as `5.653E+14`, `E+007` as `E+07`, `-0` as `0`, and digits beyond those of a `Float64` were lost.
+- An integer `DATAMIN` or `DATAMAX` is not a warning, since a floating-point number may be written without its decimal point (Sect. 4.2.4). It was, and the HDU was written only with `check = false`.
+- A header integer that is too large for an `Int`, e.g., of `BLANK`, `TNULLn`, `THEAP`, `WCSAXES`, or a size of a compressed HDU, or a float such as `EXTVER = 1E300`, was an `InexactError`. It is a warning, and is not used, or, for a size or an offset that the data need, an `ArgumentError`.
+- A compressed table whose `ZNAXIS1` is more than the bytes of its fields is a warning when read and an error when written, unless `check = false`, as `NAXIS1` of a binary table is. It was not checked.
+- A `WCSAXES` that is more than 999, the most axes of an array, is a warning, and the axes are those of the keywords.
+- A `ZNAXIS` that is not from 0 to 999 is an `ArgumentError`, as `NAXIS` is.
+- An image made with a negative `BLANK` no longer warns that `BLANK` is for integer data only.
 - A control character in commentary text, e.g., `COMMENT`, is a warning, and is written only with `check = false`; a tab is one with `standard = :fitsv4` only. A tab at the end of commentary text is kept, and was lost when the header was written again.
 
 ## v0.4.0 (2026-12-09)

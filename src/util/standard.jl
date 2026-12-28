@@ -34,7 +34,7 @@ named(value) = nothing
 isstandard(card) = card.key == STANDARDKEY && !isnothing(named(card.value))
 
 #  The standard that is followed while the cards of a header are read and verified and a WCS is made, for the functions that differ with it but whose arguments do not have it,
-#  e.g., `parseunit` and `verifyunit`, which is `STANDARD` if none is followed, as for a card that is made on its own
+#  e.g., `parseunit` and `isunits`, which is `STANDARD` if none is followed, as for a card that is made on its own
 const FOLLOWED = :fitsfiles_standard
 follow(f, standard::Standard, args...) = task_local_storage(() -> f(args...), FOLLOWED, standard)
 governing() = get(task_local_storage(), FOLLOWED, Standard(STANDARD))

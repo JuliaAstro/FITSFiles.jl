@@ -79,7 +79,7 @@ function isgrouptype(R::Type)
 end
 function frommandatory(::Type{Random}, mankeys)
     !haskey(mankeys, "XTENSION") && get(mankeys, "SIMPLE", nothing) === true &&
-        get(mankeys, "GROUPS", false) === true && haskey(mankeys, "NAXIS1") && mankeys["NAXIS1"] == 0
+        get(mankeys, "GROUPS", false) === true && isequal(get(mankeys, "NAXIS1", nothing), 0)
 end
 registerhdu!(Random)
 
@@ -129,6 +129,19 @@ verifycards!(::Type{Random}, cards::Cards, mankeys::AbstractDict, reskeys::Abstr
 #  The fill after the data (see `verifyfill`)
 fillrule(::Type{Random}) = (0x00, "zeros", "Sect. 6.2")
 
+#  A PTYPEn names at most 999 parameters (Sect. 4.1.2.1)
+const MAXPTYPES = 999
+
+#  The parameters are verified, and their fields are made, one for each of PCOUNT, so more parameters than can be named are read only if the
+#  file has the bytes of a group of them
+function verifyparamcount(::Type{Random}, io::IO, mankeys::AbstractDict)
+    params = something(wholenumber(get(mankeys, "PCOUNT", 0)), 0)
+    bytes = max(abs(something(wholenumber(get(mankeys, "BITPIX", 8)), 8)) ÷ 8, 1)
+    params > MAXPTYPES && params > unreadbytes(io) ÷ bytes && throw(ArgumentError("PCOUNT is $params, but the " *
+        "$(unreadbytes(io)) bytes after the header do not hold a group of that many parameters (Sect. 6.1)."))
+    nothing
+end
+
 #  The names of the parameters, which are the PTYPEn keywords, or param1, param2, ... for those that are absent. The
 #  array of a group is named data, so a parameter whose name is data is named param<n>, where n is the number of the first
 #  such parameter, or param_<n>, param__<n>, ... if that is the name of another parameter. The header is not changed.
@@ -143,6 +156,10 @@ function paramnames(reskeys::AbstractDict, P::Integer)
     end
     replace(names, "data" => "param" * "_"^k * string(n))
 end
+
+#  The header of random groups is a primary header, and the keywords of its parameters (Sect. 6.1.2)
+keywords(::Type{Random}) = PRIMARYTYPES
+const PARAMETERTYPES = Dict{String, Tuple}("PTYPEn" => (AbstractString => Required(),), "PSCALn" => SCALING, "PZEROn" => SCALING)
 
 #  The keywords of the parameters, PTYPEn, PSCALn, and PZEROn (Sect. 6.1.2): the name of a parameter is a character string, and
 #  its scale and zero are numbers, since the parameters cannot be read otherwise, so it is an error if they are not. A keyword
@@ -160,16 +177,9 @@ function verifyparamkeys(reskeys::AbstractDict, P::Integer)
             @problem "$key is not the keyword of a parameter, which is numbered from 1, and is not used."
             continue
         end
-        value = reskeys[key]
-        if m[1] == "PTYPE"
-            value isa AbstractString || throw(ArgumentError(
-                "$key must be a character string, but its value is $(repr(value))."))
-        else
-            value isa Real && !(value isa Bool) || throw(ArgumentError(
-                "$key must be a number, but its value is $(repr(value))."))
-            m[1] == "PSCAL" && value == 0 && @warn "$key is 0, so every physical value of the parameter is its " *
-                "PZERO$n, and its stored values cannot be written from them. It is read as it is."
-        end
+        verifytype!(PARAMETERTYPES, reskeys, key)
+        m[1] == "PSCAL" && reskeys[key] == 0 && @warn "$key is 0, so every physical value of the parameter is its " *
+            "PZERO$n, and its stored values cannot be written from them. It is read as it is."
     end
 end
 
@@ -443,8 +453,7 @@ function Base.write(io::IO, ::Type{Random}, data::Union{AbstractArray, NamedTupl
     if N > 0
         #  The stored values of the physical values (Eqs. 3 and 5), which are the values that are of the type of BITPIX
         #  The parameters of a name are one value of the data, which is found by its position, whatever its name is
-        names = unique(field.name for field in fields[1:format.param])
-        positions = [findfirst(==(field.name), names) for field in fields[1:format.param]]
+        positions = positionsof(fields, format.param)
         #  The values that are the physical values of floating-point stored values are written as the stored values: the records of a
         #  ScaledRecords, and the vectors and the array of columns that are ScaledArrays
         scaled = scaledfields(data, fields, positions)
@@ -680,6 +689,22 @@ function storearray!(buffer::Matrix, i::Integer, array::AbstractArray, P::Intege
 end
 storearray!(buffer::Matrix, i::Integer, value, P::Integer, store) = @inbounds buffer[P + 1, i] = hton(storearrayvalue(store, value))
 
+#  (see `rescaled` of hdu.jl: random groups have the scale and the zero of each parameter and of the array)
+function rescaled(::Type{Random}, data, desc, cards::Cards)
+    P = desc.format.param
+    scaled = scaledfields(data, desc.fields, positionsof(desc.fields, P))
+    plain(cards) && any(enumerate(scaled)) do (k, sz)
+        keys = k <= P ? ("PSCAL$k", "PZERO$k") : ("BSCALE", "BZERO")
+        !isnothing(sz) && sz != (get(cards, keys[1], 1), get(cards, keys[2], 0))
+    end
+end
+
+#  The position in the data of the value of each parameter: the parameters of a name are one value
+function positionsof(fields, P::Integer)
+    names = unique(field.name for field in fields[1:P])
+    [findfirst(==(field.name), names) for field in fields[1:P]]
+end
+
 #  The scale and the zero of the values of each parameter, and of the array, if they are the physical values of floating-point stored
 #  values, which are a ScaledArray or ScaledRecords, and nothing if they are not
 scaledfields(records::ScaledRecords, fields, positions) = [(records.scales[k], records.zeros[k]) for k in eachindex(fields)]
@@ -760,9 +785,8 @@ function verify!(::Type{Random}, cards::Cards, mankeys::AbstractDict, reskeys::A
         mankeys, reskeys)
     #  The keywords that describe the array of a group (Sect. 4.4.2.5), and the keywords of the primary header, which is the
     #  header of random groups
-    verifyarraykeys(Random, mankeys, reskeys)
+    verifyblank(mankeys, reskeys)
     verifyrandomkeys(reskeys)
-    verifylogical(mankeys, r"^GROUPS$")
     #  BITPIX, NAXIS, PCOUNT, and GCOUNT give the size of the data (Eq. 4 of the standard), which cannot be read
     #  without them, and they are mandatory (Sect. 6.1.1). A header that is being created does not have the keywords
     #  yet, and is arranged when it is created.
@@ -995,7 +1019,9 @@ function DataFormat(::Type{Random}, data::Missing, mankeys::Dict{S, V}) where
     param = get(mankeys, "PCOUNT", 0)
     group = get(mankeys, "GCOUNT", 0)
     leng  = get(mankeys, "NAXIS", 0) > 0 ? group * (param + prod(shape)) : 0
-    heap  = param > 0 ? get(mankeys, "THEAP", 0) : 0
+    #  (THEAP is a keyword of a binary table, so one that is not an integer is not used)
+    theap = get(mankeys, "THEAP", 0)
+    heap  = param > 0 && isint(theap) ? theap : 0
     DataFormat(type, leng, shape, param, group, heap)
 end
 
@@ -1277,25 +1303,7 @@ end
 #  The keywords that are in the primary header only (Sects. 4.4.2.1 and 4.4.2.6, and App. K), which the header of random groups is:
 #  EXTEND and BLOCKED are logicals, and INHERIT must not appear.
 function verifyrandomkeys(reskeys::AbstractDict)
-    verifylogical(reskeys, r"^(EXTEND|BLOCKED)$")
     haskey(reskeys, "INHERIT") && @problem "INHERIT must not appear in the primary header (Appendix K). It is read as it is."
-end
-
-#  The keywords that describe the array of a group (Sect. 4.4.2.5): BLANK, BSCALE, BZERO, DATAMIN, DATAMAX, and BUNIT.
-function verifyarraykeys(::Type{Random}, mankeys::AbstractDict, reskeys::AbstractDict)
-    disregard!(reskeys)
-    verifyblank(Random, mankeys, reskeys)
-    verifynumber(reskeys, r"^(BSCALE|BZERO|DATAMIN|DATAMAX)$")
-    verifyfloat(reskeys, r"^(DATAMIN|DATAMAX)$")
-    verifystring(reskeys, r"^BUNIT$")
-    verifyunit(reskeys, r"^BUNIT$")
-end
-
-#  The BLANK keyword of the array of a group is an integer, and is for integer data only (Sect. 4.4.2.5).
-function verifyblank(::Type{Random}, mankeys::AbstractDict, reskeys::AbstractDict)
-    verifyinteger(reskeys, r"^BLANK$")
-    haskey(reskeys, "BLANK") && get(mankeys, "BITPIX", 8) < 0 && @problem "BLANK is for integer data " *
-        "(a positive BITPIX) only (Sect. 4.4.2.5), so it is not used."
 end
 
 #  The keywords BITPIX and NAXIS, and NAXISn of the shape of the data of random groups, whose NAXIS1 is 0, and whose axes begin at NAXIS2

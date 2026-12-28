@@ -158,7 +158,7 @@ end
 function naxis(cards::Cards)
     key = get(cards, "ZIMAGE", false) === true ? "ZNAXIS" : "NAXIS"
     value = something(wholenumber(get(cards, key, 0)), get(cards, key, 0))
-    value isa Integer && !(value isa Bool) ? Int(value) : 0
+    isint(value) ? Int(value) : 0
 end
 
 #  The keywords of a version of a WCS, as a `NamedTuple` of the fields of a `WCS`, with the default values of the standard. The form of the keywords is `ImageForm()`, for an image array,
@@ -208,8 +208,9 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::WCSForm = ImageFor
     end
     function integer(k, default)
         value = values[k]
-        value isa Integer && !(value isa Bool) && return Int(value)
-        whole = something(wholenumber(value), default)
+        isint(value) && return Int(value)
+        whole = wholenumber(value)
+        isint(whole) || (whole = default)
         @problem "$(keyword(found[k])) must be an integer, but its value is $(repr(value)). It is read as $whole."
         whole
     end
@@ -229,6 +230,9 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::WCSForm = ImageFor
     declared = isnothing(k) ? nothing : integer(k, 0)
     if !isnothing(declared) && declared < 1
         @problem "WCSAXES$(version == ' ' ? "" : version) must be a positive integer (Sect. 8.2), but its value is $declared. It is read as the number of axes of the keywords."
+        declared = nothing
+    elseif !isnothing(declared) && declared > MAXAXES
+        @problem "WCSAXES$(version == ' ' ? "" : version) must be at most $MAXAXES, the most axes that an array has, but its value is $declared. It is read as the number of axes of the keywords."
         declared = nothing
     end
     dimensions = if form isa ImageForm

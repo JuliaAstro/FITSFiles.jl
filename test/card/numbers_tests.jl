@@ -154,4 +154,23 @@
         @test FITSFiles.keepfmt("%x", 255) == "" && FITSFiles.keepfmt("%d", 255) == "%d"
     end
 
+    #  A card that is not changed is written as it is read, whatever the form of its number is
+    @testset "numbers are written as they are read" begin
+        texts = (".5", "-.5", "+.5", "5.", "+5", "-0", "+0", "007", "-007", "0.50", "00.5", "-0.0", "1E5", "1E+5", "1E05", "1E005",
+            "1.0E+005", "56.53E+13", "10.E3", "0.5E1", ".5E3", "0.05E1", "1.D5", "3.14159265358979323846", "1.0000000000000000000001",
+            "(.5, 1.)", "(1, 007)", "(-0, +5)", "(1.0E5, -.5)", "( 3.14159265358979323846 , 1E05 )")
+        for text in texts, image in ("MYKEY   = " * lpad(text, 20), "MYKEY   = " * text * " / [m] c", "HIERARCH ESO A = " * text)
+            image = rpad(image, 80)
+            @test repr(parse(Card, image)) == image
+            @test repr(copy(parse(Card, image))) == image
+        end
+        #  a changed value has the printf format of the number, if it is written with it without a loss of digits
+        changed(text, value) = strip(repr(FITSFiles.setvalue!(parse(Card, rpad("MYKEY   = " * lpad(text, 20), 80)), value))[11:end])
+        @test changed("56.53E+13", 1.5e3) == "1.500E+03"
+        @test changed(".5", 0.7) == "0.7"
+        @test changed("007", 12) == "012"
+        @test changed("3.14159265358979323846", 2.5) == "2.50000000000000000000"
+        @test changed("-0", 0) == "-0" && changed("-0", 1) == "1"
+        @test changed("-0.0", 0.0) == "0.0"
+    end
 end

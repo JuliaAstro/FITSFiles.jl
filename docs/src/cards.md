@@ -565,17 +565,9 @@ Card{Comment}
 ## Reading and writing a card
 
 A card is written as it was read, and the image of a parsed card is the image that was read,
-including the format of the numbers, the position of the values, the units, and the comment. The
-exceptions are those of the reading, where the value is not changed:
-
-- a number without an integer digit has a zero, e.g., `.5` is `0.5`;
-- an exponent has at least two digits, and a mantissa has one integer digit, e.g., `E+007` is
-  `E+07` and `56.53E+13` is `5.653E+14`;
-- the sign of an integer zero is lost;
-- a number that is longer than before takes the spaces before the comment, but may move the
-  comment, and the end of the comment of a full card is lost.
-
-Trailing spaces of a string are not significant, and are restored in the written card.
+including the form of the numbers, e.g., `.5` or `56.53E+13`, the position of the values, the units,
+and the comment. Trailing spaces of a string are not significant, and are restored in the written
+card.
 
 ## Changing the value
 

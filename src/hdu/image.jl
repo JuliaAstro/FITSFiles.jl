@@ -14,7 +14,7 @@ frommandatory(::Type{Image}, mankeys) = isequal(xtensionvalue(mankeys), "IMAGE")
 
 #  An IMAGE extension has a PCOUNT of 0 and a GCOUNT of 1, if it has them (Sect. 7.1.1), and a header that has the XTENSION of one and other values is not
 #  one: it is read as a Conform HDU, so that the data, which are not the array of the NAXISn only, are read and written as they are
-imagecounts(mankeys) = get(mankeys, "PCOUNT", 0) == 0 && get(mankeys, "GCOUNT", 1) == 1
+imagecounts(mankeys) = isequal(get(mankeys, "PCOUNT", 0), 0) && isequal(get(mankeys, "GCOUNT", 1), 1)
 misfit(::Type{Image}, mankeys) = isequal(xtensionvalue(mankeys), "IMAGE") && !imagecounts(mankeys) ?
     "XTENSION is IMAGE, but PCOUNT is $(repr(get(mankeys, "PCOUNT", 0))) and GCOUNT is $(repr(get(mankeys, "GCOUNT", 1))), and an IMAGE extension has " *
     "PCOUNT 0 and GCOUNT 1 (Sect. 7.1.1). It is read as a Conform HDU, and its data are not scaled." : nothing
@@ -70,8 +70,7 @@ function verify!(::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::Ab
             "It is read as it is."
     end
     #  INHERIT is a logical that is immediately after the mandatory keywords (Sect. 4.4.2.6 and Appendix K)
-    verifylogical(reskeys, r"^INHERIT$")
-    j = Base.findfirst("INHERIT", cards)
+        j = Base.findfirst("INHERIT", cards)
     if !ismissing(j) && j != length(required) + 1
         @problem "INHERIT must be the keyword immediately after the mandatory keywords, keyword $(length(required) + 1) " *
             "of this header (Sect. 4.4.2.6 and Appendix K), but it is keyword $j. It is read as it is."
@@ -121,24 +120,12 @@ function verifyarray(::Type{Image}, mankeys::AbstractDict, reskeys::AbstractDict
     verifyvalue(mankeys, "NAXIS", 0:MAXAXES, "an integer from 0 to $MAXAXES")
     verifyaxes(mankeys)
     verifysize(Image, mankeys)
-    verifyarraykeys(Image, mankeys, reskeys)
+    verifyblank(mankeys, reskeys)
 end
 
-function verifyarraykeys(::Type{Image}, mankeys::AbstractDict, reskeys::AbstractDict)
-    disregard!(reskeys)
-    verifyblank(Image, mankeys, reskeys)
-    verifynumber(reskeys, r"^(BSCALE|BZERO|DATAMIN|DATAMAX)$")
-    verifyfloat(reskeys, r"^(DATAMIN|DATAMAX)$")
-    verifystring(reskeys, r"^BUNIT$")
-    verifyunit(reskeys, r"^BUNIT$")
-end
-
-#  The BLANK keyword of an array is an integer, and is for integer data only (Sect. 4.4.2.5).
-function verifyblank(::Type{Image}, mankeys::AbstractDict, reskeys::AbstractDict)
-    verifyinteger(reskeys, r"^BLANK$")
-    haskey(reskeys, "BLANK") && get(mankeys, "BITPIX", 8) < 0 && @problem "BLANK is for integer data " *
-        "(a positive BITPIX) only (Sect. 4.4.2.5), so it is not used."
-end
+#  The keywords of an IMAGE extension (Sects. 4.4.2.5 and 7.1)
+const IMAGETYPES = merge(COMMONTYPES, ARRAYTYPES, Dict{String, Tuple}("INHERIT" => LOGICAL))
+keywords(::Type{Image}) = IMAGETYPES
 
 #  The size of the data array, |BITPIX|/8 × NAXIS1 × ... × NAXISm bytes, is at most the largest integer, so
 #  that the array can be read and indexed (Eq. 1 of the standard).
@@ -168,7 +155,9 @@ function DataFormat(::Type{Image}, data::Missing, mankeys::Dict{S, V}) where
     param = get(mankeys, "PCOUNT", 0)
     group = get(mankeys, "GCOUNT", 1)
     leng  = get(mankeys, "NAXIS", 0) > 0 ? group * (param + prod(shape)) : 0
-    heap  = param > 0 ? get(mankeys, "THEAP", 0) : 0
+    #  (THEAP is a keyword of a binary table, so one that is not an integer is not used)
+    theap = get(mankeys, "THEAP", 0)
+    heap  = param > 0 && isint(theap) ? theap : 0
     DataFormat(type, leng, shape, param, group, heap)
 end
 

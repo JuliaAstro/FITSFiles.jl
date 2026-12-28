@@ -93,6 +93,8 @@ undefinedvalue(type::Type{<:Complex}, miss) = type(NaN, NaN)
 function undefinedvalue(type::Type, miss)
 	isnothing(miss) && throw(ArgumentError(
 		"missing values cannot be written without a BLANK or TNULLn keyword"))
+	typemin(type) <= miss <= typemax(type) || throw(ArgumentError("missing values cannot be written, since the BLANK or " *
+		"TNULLn, $miss, is not a value of the $type data, from $(typemin(type)) to $(typemax(type))"))
 	type(miss)
 end
 

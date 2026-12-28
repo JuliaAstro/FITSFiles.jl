@@ -85,23 +85,19 @@ end
 #  The keywords that describe the compressed image are integers (Sect. 10.1), and the header is that of a binary table
 function verify!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     cards = verify!(Bintable, cards, mankeys, reskeys)
-    verifyinteger(mankeys, r"^(ZBITPIX|ZNAXIS\d*|ZPCOUNT)$")
-    verifyinteger(reskeys, r"^(ZTILE\d+|ZDITHER0|ZGCOUNT|ZBLANK)$")
+    verifytypes!(keywords(ZImage), mankeys, reskeys)
     verifyaxes(mankeys, reskeys)
     verifyseed(mankeys, reskeys)
     verifyorigin(mankeys, reskeys)
-    verifyarraykeys(ZImage, mankeys, reskeys)
+    verifysentinel(reskeys, get(mankeys, "ZBITPIX", nothing))
     cards
 end
 
-#  The keywords of the values are those of the image, so they are verified as those of an image that is not compressed are
-function verifyarraykeys(::Type{ZImage}, mankeys::AbstractDict, reskeys::AbstractDict)
-    disregard!(reskeys)
-    verifyinteger(reskeys, r"^BLANK$")
-    verifynumber(reskeys, r"^(BSCALE|BZERO|DATAMIN|DATAMAX)$")
-    verifystring(reskeys, r"^BUNIT$")
-    verifyunit(reskeys, r"^BUNIT$")
-end
+#  The keywords of a compressed image, which are those of the image and of its tiles (Sect. 10.1), besides those of the binary table that holds them
+const ZIMAGETYPES = merge(ARRAYTYPES, Dict{String, Tuple}("ZBITPIX" => INTEGER, "ZNAXIS" => SIZE, "ZNAXISn" => SIZE, "ZPCOUNT" => SIZE,
+    "ZGCOUNT" => SIZE, "ZTILEn" => SIZE, "ZDITHER0" => INTEGER, "ZBLANK" => INTEGER,
+    "ZSIMPLE" => LOGICAL, "ZEXTEND" => LOGICAL, "ZBLOCKED" => LOGICAL, "ZTENSION" => TEXT, "ZHECKSUM" => TEXT, "ZDATASUM" => TEXT))
+keywords(::Type{ZImage}) = ZIMAGETYPES
 
 #  The keywords of the structure of the original image are those of a primary array, or those of an IMAGE extension, so a header does not have both (Sect. 10.1.2)
 function verifyorigin(mankeys::AbstractDict, reskeys::AbstractDict)
@@ -112,12 +108,14 @@ end
 
 #  The sizes of the axes of the image are positive (Sect. 10.1.1). This is verified too when an HDU is made from an image (see `verifycards!`)
 function verifyaxes(mankeys::AbstractDict, reskeys::AbstractDict)
+    #  (ZNAXIS is the NAXIS of the image, which has its limits)
+    verifyvalue(mankeys, "ZNAXIS", 0:MAXAXES, "an integer from 0 to $MAXAXES")
     for d in 1:get(mankeys, "ZNAXIS", 0)
         value = get(() -> get(reskeys, "ZNAXIS$d", nothing), mankeys, "ZNAXIS$d")
         value isa Integer && value == 0 && @problem "ZNAXIS$d is 0, but the sizes of the axes of a compressed image are positive (Sect. 10.1.1). It is read as it is."
     end
 end
-verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); verifyseed(mankeys, reskeys); verifyorigin(mankeys, reskeys); verifyarraykeys(ZImage, mankeys, reskeys); cards)
+verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); verifyseed(mankeys, reskeys); verifyorigin(mankeys, reskeys); verifytypes!(keywords(ZImage), mankeys, reskeys); verifysentinel(reskeys, get(mankeys, "ZBITPIX", nothing)); cards)
 
 #  The values of a floating-point image that are dithered have the seed of the dither, ZDITHER0, without which they are not those that were quantized (Sect. 10.2.1)
 function verifyseed(mankeys::AbstractDict, reskeys::AbstractDict)
@@ -287,7 +285,7 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     maskcompression = haskey(reskeys, "ZMASKCMP") ? word(reskeys, "ZMASKCMP") : nothing
     isnothing(maskcompression) || maskcompression in ZMASKALGORITHMS ||
         @problem "ZMASKCMP is $(repr(maskcompression)), but it is one of $(join(ZMASKALGORITHMS, ", ", " or ")), the algorithms without loss (Sect. 10.2.2). It is read as it is, but an image that has masks cannot be decompressed."
-    ZImageField(table, image, shape, tile, algorithm, parameters, quantization, Int(get(reskeys, "ZDITHER0", ZSEED)), isnothing(blank) ? nothing : Int(blank), maskcompression)
+    ZImageField(table, image, shape, tile, algorithm, parameters, quantization, isint(get(reskeys, "ZDITHER0", ZSEED)) ? Int(get(reskeys, "ZDITHER0", ZSEED)) : ZSEED, isint(blank) ? Int(blank) : nothing, maskcompression)
 end
 
 #  The value of a keyword that names an algorithm or a parameter, which is a string, in upper case and without the spaces around it
