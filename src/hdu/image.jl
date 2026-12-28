@@ -7,6 +7,8 @@ An Image HDU consists of a vector of cards and optionally a multidimensional arr
 (<=999 dimensions).
 """
 struct Image <: AbstractHDU end
+layout(::Type{Image}) = :image
+otherkind(::Type{Image}, key::AbstractString) = key in ("SIMPLE", "EXTEND", "BLOCKED")
 
 frommandatory(::Type{Image}, mankeys) = isequal(xtensionvalue(mankeys), "IMAGE") && imagecounts(mankeys)
 

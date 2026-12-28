@@ -4,6 +4,8 @@
 #  algorithm of ZCTYPn, as a variable-length array of bytes (TFORMn = '1QB'). The header of the table that was compressed is the header of the compressed table, except for the keywords of its
 #  structure (NAXIS1, NAXIS2, PCOUNT, THEAP, and TFORMn), which are ZNAXIS1, ZNAXIS2, ZPCOUNT, ZTHEAP, and ZFORMn. The data of the HDU are the data of the table that was compressed.
 struct ZTable <: AbstractHDU end
+layout(::Type{ZTable}) = :bintable
+restored(::Type{ZTable}, cards::Cards) = cards
 
 #  A compressed table is a binary table, so it is tried before the Bintable HDU
 detectpriority(::Type{ZTable}) = 1
@@ -179,7 +181,15 @@ function verify(::Type{ZTable}, cards::Cards, fields::ZTableField, standard::Sta
         algorithm == "RICE_1" && !(isnothing(field.pntr) && isempty(field.slice)) && !isrice(field.type, standard) &&
             @warn "ZCTYP$j is 'RICE_1', but the column $j has the type $(field.type), and $(ricetypes(standard)). It is read as it is."
     end
+    verifyalgorithms(standard, fields.algorithms)
     unnamed(standard, cards, fields)
+end
+
+#  A column that is not compressed, which the standard has (Sect. 10.3.5), is not read by cfitsio
+verifyalgorithms(::Standard, algorithms) = nothing
+function verifyalgorithms(::Cfitsio, algorithms)
+    j = findfirst(==("NOCOMPRESS"), algorithms)
+    isnothing(j) || @warn "ZCTYP$j is 'NOCOMPRESS', but cfitsio has no columns that are not compressed, so it cannot read this table. Use standard = :fitsv4 for no warning."
 end
 ricetypes(::Cfitsio) = "cfitsio compresses by RICE_1 the integers of 1, 2, and 4 bytes"
 ricetypes(::FITSv4) = "RICE_1 is for integers (Sect. 10.4.1)"
@@ -518,6 +528,7 @@ function pack(header::Cards, cards::Cards, followed::Standard; compression = not
         algorithm in ZTABLEALGORITHMS || throw(ArgumentError("The algorithm of the column $j is $(repr(algorithm)), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5)."))
         push!(algorithms, algorithm)
     end
+    verifyalgorithms(followed, algorithms)
     nrows, width = format.shape[2], format.shape[1]
     len = !isnothing(tilelen) ? tilelen : haskey(given, "ZTILELEN") ? given["ZTILELEN"] : something(tiledirective(given, followed), max(1, min(nrows, ZTABLETILEBYTES ÷ max(width, 1))))
     len isa Integer && len >= 1 || throw(ArgumentError("The number of rows of a tile is 1 or more, but it is $len."))

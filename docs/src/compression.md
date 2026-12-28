@@ -122,7 +122,7 @@ The keywords of the HDU that is made are:
   The `level` of `Gzip{T}`, from 1 (the default, as in cfitsio) to 9 (the smallest), is not a keyword of the header, so the HDU keeps the compression that it is made with (`hdu.compression`); an HDU that is
   read has none, and its data are compressed again with the level 1.
   The `npix` is set to that of each tile when it is written. A Rice integer has at least the bits of the type of the values of the image, and of the quantized integers (32 bits) of a floating-point
-  image, and at most 32 (64 with `standard = :fitsv4`); use `Gzip` for 64-bit integers otherwise. `NoCompression` (`NOCOMPRESS`) writes the bytes of the values of each tile; floating-point values are not quantized with it unless `quantize` is given, and cfitsio cannot read such tiles. `HCompress` is of the tiles of two dimensions (the axes of the tile after
+  image, and at most 32 (64 with `standard = :fitsv4`); use `Gzip` for 64-bit integers otherwise. `NoCompression` (`NOCOMPRESS`) writes the bytes of the values of each tile; floating-point values are not quantized with it unless `quantize` is given, and cfitsio cannot read such tiles, which is a warning with `standard = :cfitsio`. `HCompress` is of the tiles of two dimensions (the axes of the tile after
   the second have one pixel) of integers of 32 bits or less, or of the quantized values of a floating-point image: its `scale` and `divisor` are exclusive, and are `ZVAL` of `SCALE` as cfitsio has it: both are 0 for a lossless compression; a `scale` is a floating-point multiple of the RMS noise of each tile (the least of the 2nd, 3rd, and 5th order estimates of
   its background noise that cfitsio makes, `FITSFiles.hnoise`; the pixels that are `BLANK` are not counted), so the coefficients are divided by the integer that is the scale times the noise of the tile, rounded
   (`scale = 1.5`); and a `divisor` is the integer factor itself (`divisor = 4` divides by 4 in every tile). The factor of each tile is in its bytes, and `ZVAL1` is the `scale`, or minus the `divisor`,
@@ -130,7 +130,7 @@ The keywords of the HDU that is made are:
   unsigned image, which are read as the limit of the range, as CFITSIO reads those of 8 and 16 bits.
   `PLIO` has no negative integers, so with `standard = :cfitsio` the unsigned 16-bit integers (`UInt16`, stored as `Int16` with `BZERO = 32768`) are stored 32768 higher in its tiles, as cfitsio does,
   and are lowered when the tiles are read: the tiles are those of cfitsio, and the files of each are read by the other. An undefined pixel (`BLANK`) of such an image is kept by this package, but
-  cfitsio compares `BLANK` with the raised integers, so it does not see it. The standard has no such shift, so with `standard = :fitsv4` only the unsigned integers of 32768 and more are compressed by `PLIO`.
+  cfitsio compares `BLANK` with the raised integers, so it does not see it, which is a warning. The standard has no such shift, so with `standard = :fitsv4` only the unsigned integers of 32768 and more are compressed by `PLIO`.
 - `tile`: the size of the tiles, the first axis whole and one of the others if it is `nothing`; a shorter tuple has 1 for the other axes.
   The tiles of `HCompress` are of two dimensions of 4 pixels or more with `standard = :cfitsio`, and so is the last tile of each axis, as cfitsio has it (it refuses a smaller tile, and cannot read a tile of one pixel); the error
   of a tile that is too small says the size that cfitsio would use. With `standard = :fitsv4` they have any size, since the standard does not limit it. The default tile of `HCompress` is cfitsio's: the whole first axis, and all of the rows if there are 30 or fewer, or 16 (14 to 30 if the
@@ -199,7 +199,7 @@ The keywords of the HDU that is made are:
 - `compression`: the algorithm of the columns, a string of one of them for all, or the columns that a named tuple, a dictionary, or a vector of pairs names (by name or by number) with their algorithms;
   the others have that of the keywords `FZALGn` and `FZALGOR` of the header (Sect. 10.3.3), or the algorithm that cfitsio chooses: `RICE_1` for the 32-bit integers, `GZIP_2` for the other numbers, and
   `GZIP_1` for the others. `RICE_1` is for the integers of 1, 2, or 4 bytes (and 8 with `standard = :fitsv4`), so the other numbers have `GZIP_2`, and the columns of one byte, of strings, of logicals,
-  of bits, and of complex numbers (but with `standard = :fitsv4`) have `GZIP_1`. CFITSIO cannot read `NOCOMPRESS`, which is written as the standard says.
+  of bits, and of complex numbers (but with `standard = :fitsv4`) have `GZIP_1`. CFITSIO cannot read `NOCOMPRESS`, which is written as the standard says, with a warning with `standard = :cfitsio`.
 - `tilelen`: the number of rows of a tile, which is `ZTILELEN` of the cards, or `FZTILELN` of the header, or all of the rows (up to 10 MB, as cfitsio has it). It is no more than the number of rows.
 - `standard`: `:cfitsio` or `:fitsv4` (see [CFITSIO and the FITS Standard](@ref)).
 

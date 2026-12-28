@@ -103,7 +103,7 @@ function parsecard(image::AbstractString; strict::Bool, units::Union{Bool, Modul
 				card = Card(Invalid, key, comment, "", CardFormat())
 			else
 				card = Card(m[:key] == "HISTORY " ? History : Comment, rstrip(m[:key]),
-					rstrip(comment), "", CardFormat(true, 1, length(comment)))
+					rstrip(==(' '), comment), "", CardFormat(true, 1, length(comment)))
 			end
 		elseif (m = match(CONTINUE_CARD_RE, image[1:TOKENLEN])) !== nothing
 			parsed = parsevaluecomment(Value, image[(TOKENLEN+1):end]; strict, units = false)
@@ -111,14 +111,14 @@ function parsecard(image::AbstractString; strict::Bool, units::Union{Bool, Modul
 				card = Card(Continue, m[:key], parsed...)
 			else
 				#  A CONTINUE card without a string is commentary text.
-				card = Card(Comment, "CONTINUE", rstrip(image[(KEYLENGTH+1):end]), "",
+				card = Card(Comment, "CONTINUE", rstrip(==(' '), image[(KEYLENGTH+1):end]), "",
 					CardFormat(true, 1, CARDLENGTH - KEYLENGTH))
 			end
 		elseif image[(KEYLENGTH+1):TOKENLEN] != EQUAL_TOKEN && key != "END" &&
 			!isempty(key) && !occursin(NON_KEY_TEXT, key)
 			#  A record without a value indicator is commentary text (Sect. 4.1.2.3).
 			comment = image[(KEYLENGTH+1):end]
-			card = Card(Comment, key, rstrip(comment), "", CardFormat(true, 1, length(comment)))
+			card = Card(Comment, key, rstrip(==(' '), comment), "", CardFormat(true, 1, length(comment)))
 		else
 			card = Card(Invalid, rstrip(image[1:8]), image[(KEYLENGTH+1):end],
 				"", CardFormat())
@@ -143,7 +143,7 @@ function Base.parse(::Type{Card}, image::AbstractString, previous; strict::Bool 
 	units::Union{Bool, Module} = true, lenient::Bool = false, keep::Bool = false)
 	card = parse(Card, image; strict, units, lenient, keep)
 	if typename(card) == Continue && !(!isnothing(previous) && continued(previous))
-		card = Card(Comment, "CONTINUE", rstrip(image[(KEYLENGTH+1):end]), "",
+		card = Card(Comment, "CONTINUE", rstrip(==(' '), image[(KEYLENGTH+1):end]), "",
 			CardFormat(true, 1, length(image) - KEYLENGTH))
 	end
 	card

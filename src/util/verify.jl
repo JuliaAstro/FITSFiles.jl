@@ -114,7 +114,11 @@ end
 
 #  Whether the standard that is followed has the card as it is: not an invalid card, nor one that is read in a form that other readers take (see `repair`) and
 #  that it does not take
-readable(card::Card, standard::Standard) = typename(card) != Invalid && (isempty(card.format.image) || tolerated(standard, card.format.image))
+readable(card::Card, standard::Standard) = typename(card) != Invalid && (isempty(card.format.image) || tolerated(standard, card.format.image)) && textual(card, standard)
+#  Commentary text is printable ASCII (Sect. 4.1.2.3), in which cfitsio takes tabs too
+textual(card::Card, standard::Standard) = !(typename(card) <: Union{Comment, History}) || printable(standard, card.value)
+printable(::Cfitsio, text) = all(c -> ' ' <= c <= '~' || c == '\t', text)
+printable(::FITSv4, text) = all(c -> ' ' <= c <= '~', text)
 #  cfitsio takes what is repaired without `lenient`, and the standard takes a record that is commentary text as it says
 tolerated(::Cfitsio, image::AbstractString) = typename(parse(Card, image; strict = false, keep = true)) != Invalid
 tolerated(::FITSv4, image::AbstractString) = typename(parse(Card, image)) != Invalid && all(c -> ' ' <= c <= '~', image)
@@ -403,7 +407,9 @@ function tolerate!(mankeys::AbstractDict, reskeys::AbstractDict, standard::Stand
 		#  a keyword of both is a problem once
 		once = keys === reskeys || !haskey(reskeys, key)
 		if occursin(r"^TFORM\d+$", key)
-			accepting(standard) && (keys[key] = plainform(Val(Symbol(extension)), value))
+			keys[key] = plainform(Val(Symbol(extension)), value)
+			accepting(standard) || !once || rstrip(keys[key]) == rstrip(value) || @problem "$key is $(repr(value)), but the format codes are upper case, " *
+				"with no spaces before them (Sects. 7.2.1 and 7.3.1). It is read as $(repr(String(rstrip(keys[key]))))."
 			extension == "TABLE" && decimals!(keys, key, standard; report = once)
 		#  (a header that is read in lower case is written too, where it is a problem)
 		elseif occursin(r"^ZFORM\d+$", key) && (silenced() || haskey(task_local_storage(), STRICTWRITE))
@@ -716,9 +722,11 @@ function verifyshape!(cards::Cards, mankeys::AbstractDict, format::DataFormat)
 		@warn "BITPIX set to $(TYPE2BITS[format.type])."
 	end
 	N = length(format.shape)
-	if haskey(mankeys, "NAXIS1") && (get(mankeys, "NAXIS", nothing) != N ||
+	if (haskey(mankeys, "NAXIS") || haskey(mankeys, "NAXIS1")) && (get(mankeys, "NAXIS", nothing) != N ||
 		any(j -> get(mankeys, "NAXIS$j", nothing) != format.shape[j], 1:N))
 
+		#  (the NAXISn of the axes that the data do not have are left out)
+		filter!(card -> (m = match(r"^NAXIS(\d+)$", card.key); isnothing(m) || Base.parse(Int, m[1]) <= N), cards)
 		putcard!(cards, "NAXIS", N)
 		for j = 1:N putcard!(cards, "NAXIS$j", format.shape[j]) end
 		@warn "NAXIS$(1:N) set to $(format.shape)"

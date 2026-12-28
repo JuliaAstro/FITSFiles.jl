@@ -158,11 +158,112 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, log = logged(bytes)
 			@test hdus[2].data[1] == [9] && isempty(log)
 			@test written(hdus) == bytes
-			@test_throws ArgumentError logged(bytes; standard = :fitsv4)
+			#  the standard reads them with a warning, and does not write them
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test hdus[2].data[1] == [9] && occursin("the format codes are upper case", log)
+			@test_throws ArgumentError written(hdus)
+			@test written(hdus; check = false) == bytes
 		end
 		bytes = file(asciitable(["i4"], [1], 4, 1), codeunits("  12"); byte = 0x20)
 		@test logged(bytes)[1][2].data[1] == [12]
-		@test_throws ArgumentError logged(bytes; standard = :fitsv4)
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test hdus[2].data[1] == [12] && occursin("It is read as \"I4\"", log)
+		@test_throws ArgumentError written(hdus)
+	end
+
+	@testset "control characters in commentary" begin
+		#  cfitsio takes a tab, which the standard does not, and neither takes another control character
+		for image in ("COMMENT a\tb", "COMMENT ends in a tab\t", "HISTORY a tab\t", "MYKEY   no indicator\t")
+			bytes = primary(image)
+			hdus, log = logged(bytes)
+			@test isempty(log) && written(hdus) == bytes
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test occursin("not of the form of a keyword record", log)
+			@test_throws ArgumentError written(hdus)
+			@test written(hdus; check = false) == bytes
+		end
+		for image in ("HISTORY nul\0", "        bell\a", "MYKEY   no indicator\x01", "CONTINUE  delete\x7f", "COMMENT escape\e[0m")
+			bytes = primary(image)
+			for standard in (:cfitsio, :fitsv4)
+				hdus, log = logged(bytes; standard)
+				@test occursin("not of the form of a keyword record", log)
+				@test_throws ArgumentError written(hdus)
+				@test written(hdus; check = false) == bytes
+			end
+			@test isempty(logged(bytes; standard = :lenient)[2])
+		end
+	end
+
+	@testset "cards of another type of HDU" begin
+		image = HDU(Image, zeros(Int16, 2, 3), Card{<:Any}[Card("BSCALE", 2.0), Card("BUNIT", "m"), Card("OBJECT", "M31")])
+		columns = (a = Int32[1, 2],)
+		#  the keywords of the structure and of the data of the cards are left out, and the others are kept
+		for type in (Bintable, Table, ZTable), standard in (:cfitsio, :fitsv4)
+			hdu = HDU(type, columns, image.cards; standard)
+			back, log = logged(written([HDU(Primary), hdu]); standard)
+			@test back[2] isa HDU{type} && back[2].data.a == columns.a && isempty(log)
+			@test back[2].cards["OBJECT"] == "M31" && !haskey(back[2].cards, "BSCALE") && !haskey(back[2].cards, "BUNIT")
+		end
+		table = HDU(Table, columns, Card{<:Any}[Card("EXTNAME", "A")])
+		binary = HDU(Bintable, columns, table.cards)
+		@test binary.cards["XTENSION"] == "BINTABLE" && binary.cards["EXTNAME"] == "A" && binary.cards["TTYPE1"] == "a" && !haskey(binary.cards, "TBCOL1")
+		for source in (binary, table, HDU(Random, (data = Int16[1 2; 3 4],)), HDU(ZImage, zeros(Int16, 8, 8)), HDU(ZTable, columns)), type in (Primary, Image)
+			hdu = HDU(type, Int16[1, 2], source.cards)
+			back = logged(written(type == Primary ? [hdu] : [HDU(Primary), hdu]))[1][end]
+			@test back isa HDU{type} && back.data == [1, 2]
+			@test !any(key -> haskey(back.cards, key), ("TFIELDS", "TFORM1", "TTYPE1", "ZIMAGE", "ZTABLE", "ZCMPTYPE", "GROUPS"))
+		end
+		#  a primary array does not have the keywords of an extension, nor an IMAGE extension those of a primary array, and the axes are those of the data
+		primaryhdu = HDU(Primary, zeros(Int16, 2, 2))
+		made = with_logger(() -> HDU(Image, Int16[1, 2], primaryhdu.cards), NullLogger())
+		@test !haskey(made.cards, "SIMPLE") && !haskey(made.cards, "NAXIS2")
+		made = with_logger(() -> HDU(Primary, Int16[1, 2], image.cards), NullLogger())
+		@test !haskey(made.cards, "XTENSION") && !haskey(made.cards, "NAXIS2") && made.cards["BUNIT"] == "m"
+		@test logged(written([made]))[1][1].data == 2.0f0 .* [1, 2]
+		#  the keywords of a compressed table are those of the table that was compressed
+		compressed = HDU(ZTable, (a = Int32.(1:200),))
+		made = HDU(Bintable, columns, compressed.cards)
+		@test !haskey(made.cards, "ZTABLE") && made.cards["TFORM1"] == "1J"
+		@test logged(written([HDU(Primary), made]))[1][2].data.a == columns.a
+		#  without data, the cards say what the data are
+		for (type, source) in ((Image, binary), (Primary, table), (Bintable, image), (Table, binary), (ZTable, image))
+			@test_throws ArgumentError HDU(type, missing, source.cards)
+		end
+		@test HDU(Image, missing, primaryhdu.cards).cards["XTENSION"] == "IMAGE   "
+		other = Card{<:Any}[Card("XTENSION", "FOREIGN"), Card("BITPIX", 8), Card("NAXIS", 0)]
+		for (cards, name) in ((HDU(ZImage, zeros(Int16, 8, 8)).cards, "a compressed image"), (HDU(Random, (data = Int16[1 2; 3 4],)).cards, "random groups"),
+			(other, "another extension"))
+			@test_throws "The cards are those of $name" HDU(Bintable, missing, cards)
+		end
+		#  random groups that are made with the cards of others have the BITPIX of their data
+		groups = HDU(Random, (data = Int16[1 2; 3 4],))
+		made = @test_logs (:warn, "BITPIX set to -32.") match_mode=:any HDU(Random, (data = Float32[1 2; 3 4],), groups.cards)
+		@test made.cards["BITPIX"] == -32
+	end
+
+	@testset "what cfitsio cannot read" begin
+		saw(f) = (logger = Test.TestLogger(min_level = Logging.Warn); with_logger(f, logger); join((string(log.message) for log in logger.logs), "\n"))
+		image = zeros(Int16, 8, 8)
+		for (type, data) in ((ZImage, image), (ZTable, (a = Int32.(1:200),)))
+			options = (; compression = "NOCOMPRESS")
+			options = type === ZImage ? (; compression = FITSFiles.NoCompression{Int16}()) : options
+			@test occursin("cfitsio", saw(() -> HDU(type, data; options...)))
+			@test isempty(saw(() -> HDU(type, data; options..., standard = :fitsv4)))
+			bytes = written([HDU(Primary), with_logger(() -> HDU(type, data; options...), NullLogger())])
+			@test occursin("cannot read", logged(bytes)[2])
+			bytes = written([HDU(Primary), HDU(type, data; options..., standard = :fitsv4)])
+			@test isempty(logged(bytes; standard = :fitsv4)[2])
+		end
+		#  the unsigned integers of 16 bits with undefined pixels that PLIO_1 compresses
+		unsigned = Union{Missing, UInt16}[1 2; 3 missing]
+		cards = Card{<:Any}[Card("BLANK", 32767)]
+		plio, rice = FITSFiles.PLIO(; npix = 1), FITSFiles.Rice{Int16}(; npix = 1)
+		made = with_logger(() -> HDU(ZImage, unsigned, cards; compression = plio), NullLogger())
+		@test occursin("cfitsio reads as numbers", saw(() -> HDU(ZImage, unsigned, cards; compression = plio)))
+		@test occursin("cfitsio reads as numbers", logged(written([HDU(Primary), made]))[2])
+		for (data, compression) in ((UInt16[1 2; 3 4], plio), (unsigned, rice), (Union{Missing, Int16}[1 2; 3 missing], plio))
+			@test isempty(saw(() -> HDU(ZImage, data, eltype(data) >: Missing ? cards : Card{<:Any}[]; compression)))
+		end
 	end
 
 	@testset "strings of a fixed width" begin

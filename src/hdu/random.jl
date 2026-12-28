@@ -36,6 +36,7 @@ The elements of the array of integers that are the stored value of BLANK are `mi
 `scale = false`, and are written as BLANK. The parameters do not have undefined values.
 """
 struct Random <: AbstractHDU end
+layout(::Type{Random}) = :random
 
 #  The scale and the zero of the `j`th column of the array, which are those of the array if they are numbers
 scaleof(array::ScaledArray, j::Integer = 1) = array.scale isa AbstractVector ? array.scale[j] : array.scale
