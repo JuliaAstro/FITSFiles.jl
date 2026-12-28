@@ -25,6 +25,7 @@ The data are matched to the fields by name: a named tuple of columns and the rec
 TTYPEn, in any order. The fields without a TTYPEn are named `column1`, `column2`, and so on.
 """
 struct Table <: AbstractHDU end
+layout(::Type{Table}) = :table
 
 #  The data of a Table HDU are strings
 fromdata(::Type{Table}, data) = eltype(data) !== Union{} && eltype(data) <: AbstractString

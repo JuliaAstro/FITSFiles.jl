@@ -7,6 +7,8 @@ A Primary HDU consists of a vector of cards and optionally a multidimensional
 array (<=999 dimensions). The Primary HDU is the first HDU in a vector of HDUs.
 """
 struct Primary <: AbstractHDU end
+layout(::Type{Primary}) = :image
+otherkind(::Type{Primary}, key::AbstractString) = key in ("XTENSION", "PCOUNT", "GCOUNT", "INHERIT")
 
 #  The data of a Primary HDU are an array of numbers, or are missing, and its header begins with SIMPLE = T
 fromdata(::Type{Primary}, data) = ismissing(data) || (data isa AbstractArray && nonmissingtype(eltype(data)) <: Real)
@@ -91,8 +93,6 @@ end
 function createcards!(::Type{Primary}, format::DataFormat,
     fields::AbstractField, cards::Cards; kwds...)
 
-    #  The cards of an extension have keywords of its structure, which the primary array does not have
-    haskey(cards, "XTENSION") && filter!(card -> !(card.key in ("XTENSION", "PCOUNT", "GCOUNT", "INHERIT")), cards)
     offsetcards!(arrangecards!(cards, ["SIMPLE" => true; shapekeys(Primary, format)]), fields)
 end
 

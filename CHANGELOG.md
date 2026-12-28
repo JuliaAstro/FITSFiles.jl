@@ -120,6 +120,12 @@
 - An HDU that is made from the data of a scaled variable-length floating-point field, without its cards, has the `TSCALn` and `TZEROn` of the field, and is not an error.
 - A `HIERARCH` card with more than one space after `HIERARCH` is written as it is read.
 - The units in the comment of a card are written as they are read or made, while the units are the same, e.g., `[a]` is not written as `[yr]`, nor `[photon]` as `[ph]`. Units that are read but have no FITS name of their own, e.g., `GsolMass`, are written without an error.
+- An HDU that is made from data and the cards of an HDU of another type has the `XTENSION` of its type, and, if the cards are of another layout, e.g., those of an image for a table, does not have the keywords of the structure and of the data of that layout. A `Bintable` made from the cards of an image was written, without an error, as an image, and one from those of a compressed table as a table that could not be read. An HDU that is made without data from the cards of another layout is an `ArgumentError`.
+- `HDU(Image, data, cards)` with the cards of a primary HDU leaves out `SIMPLE`, `EXTEND`, and `BLOCKED`. Writing it was an error.
+- The `NAXISn` of cards that are beyond the axes of the data are left out, and those of a header of no axes are set, so an HDU can be made from data of other dimensions than its cards. It was an error.
+- With `standard = :fitsv4`, a `TFORMn` in lower case or with spaces before it is read, with a warning, and written only with `check = false`. The file could not be read.
+- With `standard = :cfitsio`, there is a warning when a compressed image or table of `NOCOMPRESS`, or an image of unsigned 16-bit integers with undefined pixels compressed by `PLIO_1`, is made or read, since CFITSIO cannot read them as they are.
+- A control character in commentary text, e.g., `COMMENT`, is a warning, and is written only with `check = false`; a tab is one with `standard = :fitsv4` only. A tab at the end of commentary text is kept, and was lost when the header was written again.
 
 ## v0.4.0 (2026-12-09)
 

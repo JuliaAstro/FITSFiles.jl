@@ -12,6 +12,9 @@ takes its own behaviour, and warns when a file has something else. Writing somet
 whatever can be read, and warns of nothing.
 
 `:lenient` uses every number that can be understood. An HDU that is made from data and the cards of another has only the scales, zeros, and undefined values that the data were read with.
+It does not have the keywords of those cards that its type of HDU does not have: `XTENSION` is that of its type, and if the cards are of another layout, e.g., those of an image for a
+table, the keywords of the structure and of the data of that layout, e.g., `BSCALE`, `TTYPEn`, or `ZCMPTYPE`, are left out. An HDU cannot be made without data (`missing`) from the cards
+of another layout.
 
 What is read is not changed by being read: a card, a `TFORMn`, or a name of `XTENSION` that is taken as another is written as it was read, unless it is changed, and the data of a
 table that are not changed are written as the bytes that they were read from.
@@ -29,7 +32,9 @@ table that are not changed are written as the bytes that they were read from.
 | `CONTINUE` for a keyword that the Standard defines, e.g., `OBJECT` | is read | is a warning |
 | Last block that is short | is read | is a warning |
 | `XTENSION` of `IUEIMAGE`, `A3DTABLE`, `3DTABLE` | is an image or a binary table | is a conforming extension |
-| `TFORMn` in lower case or with spaces before it | is read | is an error |
+| `TFORMn` in lower case or with spaces before it | is read | is read, with a warning |
+| Tab in commentary text, e.g., of `COMMENT` | is read | is a warning |
+| Other control character in commentary text | is a warning | is a warning |
 | `TFORMn = 'rAw'` without `TDIMn` | is r÷w strings of w characters | is one string |
 | Scale, zero, or undefined value (`BSCALE`, `BZERO`, `BLANK`, `TSCALn`, `TZEROn`, `TNULLn`) of an image or a column that is a string, e.g., `'2'` | is a warning, and is not used | is that number, with a warning |
 | The same with a keyword in lower case | is a warning, and is not used | is a warning, and is not used |

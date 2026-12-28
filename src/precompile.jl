@@ -141,10 +141,13 @@ end
     variable = (V = [Int32[i * k for k in 1:(1 + i % 5)] for i in 1:rows], T = [Vector{UInt8}(codeunits("text of row $i")) for i in 1:rows],
         W = [Float64[k / i for k in 1:(i % 4)] for i in 1:rows], J = Int32[7i for i in 1:rows])
     algorithms = (nothing, "RICE_1", "GZIP_1", "GZIP_2", "NOCOMPRESS")
-    ztables = vec([HDU(ZTable, data; compression, tilelen = 3) for data in (table, variable), compression in algorithms])
+    #  (cfitsio cannot read NOCOMPRESS, which is warned about)
+    ztables = Logging.with_logger(Logging.NullLogger()) do
+        vec([HDU(ZTable, data; compression, tilelen = 3) for data in (table, variable), compression in algorithms])
+    end
     append!(ztables, (HDU(ZTable, table), HDU(ZTable, variable), HDU(ZTable, (a = ComplexF32[i + 1im for i in 1:rows],)), HDU(ZTable, (a = ComplexF64[i - 1im for i in 1:rows],)),
         HDU(ZTable, [(A = Int32(i), B = "r$i") for i in 1:rows]; tilelen = 3)))
-    @compile_workload begin
+    @compile_workload Logging.with_logger(Logging.NullLogger()) do
         for hdu in ztables
             hdus = [HDU(Primary), hdu]
             io = IOBuffer()

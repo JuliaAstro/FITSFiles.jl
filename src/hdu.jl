@@ -211,9 +211,12 @@ function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing,
 		popat!(kards, "END")
 	end
 
+	given = Standard(type, kards, get(kwds, :standard, nothing))
+	verifylayout(type, kards, given)
+	kards = recast(type, kards, given)
+
 	#  Create dictionaries of mandatory and reserved keywords
 	mankeys, reskeys = getreservedkeys(kards)
-	given = Standard(type, kards, get(kwds, :standard, nothing))
 	verifyhierarch(kards, given)
 	tolerate!(mankeys, reskeys, given)
 
@@ -310,6 +313,7 @@ function HDU(type::Type, data::AbstractArray, cards::C = missing; wcs = nothing,
 		popat!(kards, "END")
 	end
 
+	kards = recast(type, restored(type, kards), Standard(type, kards, get(kwds, :standard, nothing)))
 	kards = madecards(kards, Standard(type, kards, get(kwds, :standard, nothing)), extensionof(type, kards), data)
 
 	#  The cards of the keywords of the type of HDU, which override the cards that are given
@@ -342,6 +346,7 @@ function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) wh
 		popat!(kards, "END")
 	end
 
+	kards = recast(type, restored(type, kards), Standard(type, kards, get(kwds, :standard, nothing)))
 	kards = madecards(kards, Standard(type, kards, get(kwds, :standard, nothing)), extensionof(type, kards), data)
 
 	#  The cards of the keywords of the type of HDU, which override the cards that are given
@@ -916,6 +921,81 @@ function arrangecards!(cards::Cards, required)
 	popat!(cards, "END")
 	append!(kards, cards)
 end
+
+#  The layout of the header of a type of HDU, whose keywords of the structure and of the data an HDU of another layout does not have, and which a type of HDU defines.
+#  A Conform HDU, which has none, takes the cards as they are
+layout(::Type) = nothing
+
+#  The layout of the cards, or nothing if they have neither SIMPLE nor XTENSION, which say what they are
+function layout(cards::Cards, standard::Standard)
+	if haskey(cards, "XTENSION")
+		name = rstrip(string(cards["XTENSION"]))
+		accepting(standard) && (name = get(XTENSIONALIASES, name, name))
+		name == "IMAGE" && return :image
+		name == "TABLE" && return :table
+		name == "BINTABLE" || return :other
+		haskey(cards, "ZIMAGE") ? :compressed : :bintable
+	elseif haskey(cards, "SIMPLE")
+		get(cards, "GROUPS", false) === true && get(cards, "NAXIS1", nothing) == 0 ? :random : :image
+	end
+end
+
+#  The keywords of the kind of a header and of the shape of its data, and those of the data of the layouts. The keywords of the names, the units, and the display of
+#  fields are those of both kinds of table, and the others of a field are of the kind of table that they are written for
+const LAYOUTKEYS = r"^(SIMPLE|XTENSION|EXTEND|BLOCKED|PCOUNT|GCOUNT|GROUPS|BITPIX|NAXIS\d*|TFIELDS|THEAP|CHECKSUM|DATASUM)$"
+const IMAGEDATAKEYS = r"^(BSCALE|BZERO|BLANK|BUNIT|DATAMIN|DATAMAX)$"
+const RANDOMDATAKEYS = r"^((PTYPE|PSCAL|PZERO)\d+|BSCALE|BZERO|BLANK|BUNIT|DATAMIN|DATAMAX)$"
+const FIELDKEYS = r"^(TTYPE|TFORM|TBCOL|TUNIT|TSCAL|TZERO|TNULL|TDISP|TDIM|TLMIN|TLMAX|TDMIN|TDMAX)\d+$"
+const FORMKEYS = r"^(TFORM|TBCOL|TSCAL|TZERO|TNULL|TDIM)\d+$"
+
+#  Whether a keyword of cards of the layout `source` is not taken by an HDU of the layout `target`
+function foreign(key::AbstractString, source::Symbol, target::Symbol)
+	occursin(LAYOUTKEYS, key) && return true
+	source == :image && return occursin(IMAGEDATAKEYS, key)
+	source == :random && return occursin(RANDOMDATAKEYS, key)
+	source in (:table, :bintable) && return occursin(target in (:table, :bintable) ? FORMKEYS : FIELDKEYS, key)
+	source == :compressed || return false
+	occursin(ZCOMPRESSIONKEYS, key) || occursin(ZTABLEKEYS, key) || haskey(ZRESTORED, key) || key == "ZBLANK" ||
+		target != :image && occursin(IMAGEDATAKEYS, key)
+end
+
+#  The keywords of cards of the same layout that are of another kind of header: of an extension for a primary array, and of a primary array for an IMAGE extension
+otherkind(::Type, key::AbstractString) = false
+
+#  Whether the HDU of the type takes all the cards of the layout `source`, which a compressed image does of those of another compressed image
+takes(type::Type, source::Symbol) = layout(type) == source
+
+#  The cards that an HDU of the type is made from, which are those that are given, without the keywords of another kind of header, and, if the cards are those of
+#  another layout, e.g., an image's for a table, without the keywords of the structure and of the data of that layout, which are made from the data
+function recast(type::Type, cards::Cards, standard::Standard)
+	target, source = layout(type), layout(cards, standard)
+	(isnothing(target) || isnothing(source)) && return cards
+	unwanted = takes(type, source) ? key -> otherkind(type, key) : key -> foreign(key, source, target)
+	kards, j = Card{<:Any}[], 1
+	while j <= length(cards)
+		last = lastcard(cards, j)
+		unwanted(cards[j].key) || append!(kards, @view cards[j:last])
+		j = last + 1
+	end
+	kards
+end
+
+#  The keywords of a table that was compressed are restored for the data that are given, except for a compressed table, whose settings they give
+restored(::Type, cards::Cards) = haskey(cards, "ZTABLE") ? originalcards(cards) : cards
+
+#  The data of an HDU that is made without data are those that its cards describe, so they cannot be of another layout
+function verifylayout(type::Type, cards::Cards, standard::Standard)
+	target, source = layout(type), layout(cards, standard)
+	isnothing(target) || isnothing(source) || takes(type, source) || throw(ArgumentError("The cards are those of $(describe(Val(source))), " *
+		"which cannot make an HDU of the type $(nameof(type)) without data."))
+	nothing
+end
+describe(::Val{:image}) = "an image"
+describe(::Val{:table}) = "an ASCII table"
+describe(::Val{:bintable}) = "a binary table"
+describe(::Val{:compressed}) = "a compressed image"
+describe(::Val{:random}) = "random groups"
+describe(::Val{:other}) = "another extension"
 
 #  The INHERIT of an extension that is made is immediately after the mandatory keywords, the last of which is TFIELDS of a table and GCOUNT of another extension
 #  (Sect. 4.4.2.6). The primary header, which has no INHERIT, is left as it is

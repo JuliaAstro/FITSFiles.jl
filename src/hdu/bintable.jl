@@ -11,6 +11,7 @@ TZEROn and a small stored value is not a `Float32`. The column is a `FITSFiles.S
 that is made from it has the format of the field.
 """
 struct Bintable <: AbstractHDU end
+layout(::Type{Bintable}) = :bintable
 
 #  The data of a Bintable HDU are tuples, or named tuples, of the fields
 fromdata(::Type{Bintable}, data) = data isa Union{Tuple, NamedTuple} || isrecords(data)

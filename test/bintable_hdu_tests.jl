@@ -1644,11 +1644,12 @@
 
         #  TFORMn is of the form rTa, with a data type of Table 18 in upper case
         strictly(bytes) = read(IOBuffer(bytes), HDU; standard = :fitsv4)
-        for value in ("e", "5i", "1pj(3)", "5Z", "", "x", "3")
+        for value in ("5Z", "", "3")
             @test_throws ArgumentError strictly(tablebytes([kw("TFORM1", value)], stored))
         end
-        err = try strictly(tablebytes([kw("TFORM1", "e")], stored)) catch e e end
-        @test occursin("must be upper case", err.msg) && occursin("Sect. 7.3.1", err.msg)
+        #  a format code in lower case is read with a warning
+        @test_logs (:warn, r"TFORM1 is \"i\", but the format codes are upper case.*Sects. 7.2.1 and 7.3.1.*It is read as \"I\"") match_mode=:any strictly(
+            tablebytes([kw("TFORM1", "i")], stored))
         err = try reading(tablebytes([kw("TFORM1", "5Z")], stored)) catch e e end
         @test occursin("data type of Table 18", err.msg) && !occursin("upper case", err.msg)
         @test_throws ArgumentError reading(tablebytes([kw("TFORM1", 5)], stored))

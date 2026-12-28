@@ -609,10 +609,15 @@
     @testset "formats and columns" begin
         header(form; column = 1) = [kw("TFIELDS", 1), sk("TFORM1", form), kw("TBCOL1", column)]
         #  a format that is not one of Table 15 is an error, since the field cannot be read, which names TFORMn
-        for form in ["i4", "Z4", "I", "A", "A4.2", "I4.1", "F4.1x", " I4", "I0", "A0", "F4.0.1", "E8.1.2", "I4.", "L1", "B8",
+        for form in ["Z4", "I", "A", "A4.2", "I4.1", "F4.1x", "I0", "A0", "F4.0.1", "E8.1.2", "I4.", "L1", "B8",
             "X1", "G8.3", "I-4", "F6.-2", "4I", "F.2", "AI4", "", "I99999999999999999999"]
             @testthrows ArgumentError r"TFORM1 must be a format of Table 15, Aw, Iw, Fw.d, Ew.d, or Dw.d, in upper case, with a width of at least 1 \(Sect. 7.2.1\)" reread(
                 tablebytes(header(form), ["   1"]); standard = :fitsv4)
+        end
+        #  a format in lower case, or with spaces before it, is read with a warning
+        for form in ["i4", " I4"]
+            data = @test_logs (:warn, r"the format codes are upper case.*It is read as \"I4\"") reread(tablebytes(header(form), ["   1"]); standard = :fitsv4).data
+            @test data.column1 == [1]
         end
         @test_throws ArgumentError("TFORM1 must be a character string, but its value is 5.") reread(tablebytes(
             [kw("TFIELDS", 1), kw("TFORM1", 5), kw("TBCOL1", 1)], ["   1"]))

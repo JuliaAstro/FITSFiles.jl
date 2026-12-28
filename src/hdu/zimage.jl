@@ -5,6 +5,8 @@
 #  column COMPRESSED_DATA of arrays of the heap. The data of the HDU are the image, whose tiles are decompressed by the compression type of the algorithm of ZCMPTYPE (see
 #  `CompressionType`), with the keywords as its parameters, as the stored values of an image whose BSCALE, BZERO, and BLANK are those of the header.
 struct ZImage <: AbstractHDU end
+layout(::Type{ZImage}) = :image
+takes(::Type{ZImage}, source::Symbol) = source in (:image, :compressed)
 
 #  A compressed image is a binary table, so it is tried before the Bintable HDU
 detectpriority(::Type{ZImage}) = 1
@@ -172,7 +174,12 @@ function verify(::Type{ZImage}, cards::Cards, fields::ZImageField, standard::Cfi
     bytepix = get(fields.parameters, "BYTEPIX", nothing)
     canonical(standard, fields.algorithm) == "RICE_1" && bytepix isa Integer && bytepix > ricelimit(standard) &&
         @warn "BYTEPIX is $bytepix, but cfitsio has no Rice of 64-bit integers. It is read as the standard has it (Table 37)."
+    canonical(standard, fields.algorithm) == "NOCOMPRESS" &&
+        @warn "ZCMPTYPE is 'NOCOMPRESS', but cfitsio has no images that are not compressed, so it cannot read this one. Use standard = :fitsv4 for no warning."
     type, zblank = fields.image.type, fields.blank
+    #  (cfitsio writes unsigned integers by PLIO_1 as their values, and takes none of them as undefined)
+    fields.algorithm == "PLIO_1" && offsettype(type, fields.image.scale, fields.image.zero) === UInt16 && !(isnothing(fields.image.miss) && isnothing(zblank)) &&
+        @warn "The image has unsigned 16-bit integers that are compressed by PLIO_1, whose undefined pixels cfitsio reads as numbers. Use another compression for no warning."
     type <: Integer || return nothing
     type === Int64 && @warn "The image has 64-bit integers (ZBITPIX = 64), but cfitsio has no compressed images of them, so it may not read this one. " *
         "Use standard = :fitsv4 for no warning."
