@@ -715,6 +715,14 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			copied = compressed(HDU(ZImage, reshape(integers, shape), source.cards))
 			@test copied.cards["ZCMPTYPE"] == "RICE_1" && copied.data == reshape(integers, shape)
 		end
+		#  with :fitsv4, the tiles of H-compress have any size, and a divisor, which it does not have, is left out, so the copy is without loss
+		source = logged(written([HDU(Primary), HDU(ZImage, integers; compression = FITSFiles.HCompress(), tile = (12, 2), standard = :fitsv4)]); standard = :fitsv4)[1][2]
+		copied = logged(written([HDU(Primary), HDU(ZImage, integers, source.cards; standard = :fitsv4)]); standard = :fitsv4)[1][2]
+		@test copied.cards["ZCMPTYPE"] == "HCOMPRESS_1" && copied.cards["ZTILE2"] == 2 && copied.data == integers
+		source = compressed(HDU(ZImage, integers; compression = FITSFiles.HCompress(; divisor = 4)))
+		made = with_logger(() -> HDU(ZImage, integers, source.cards; standard = :fitsv4), NullLogger())
+		copied = logged(written([HDU(Primary), made]); standard = :fitsv4)[1][2]
+		@test source.cards["ZVAL1"] == -4 && copied.cards["ZCMPTYPE"] == "HCOMPRESS_1" && copied.cards["ZVAL1"] == 0 && copied.data == integers
 		#  the Rice of 64-bit integers, which cfitsio does not have
 		long = Int64.(integers)
 		source = logged(written([HDU(Primary), HDU(ZImage, long; standard = :fitsv4)]); standard = :fitsv4)[1][2]
