@@ -1712,7 +1712,7 @@
         end
         #  the numbers
         @test_logs (:warn,) match_mode = :any reading(tablebytes([tform, kw("TSCAL1", "two")], stored))
-        @test_throws ArgumentError reading(tablebytes([tform, kw("TDMIN1", "low")], stored))
+        @test_logs (:warn, r"TDMIN1 must be a number.*so it is not used") reading(tablebytes([tform, kw("TDMIN1", "low")], stored))
         @test @test_logs(reading(tablebytes([tform, kw("TDMIN1", 1), kw("TDMAX1", 2), kw("TLMIN1", -1), kw("TLMAX1", 3)], stored))).data.column1 == Int16[1, 2]
 
         #  the names of the fields are unique without regard to the case

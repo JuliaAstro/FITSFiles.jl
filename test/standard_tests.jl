@@ -845,4 +845,210 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		@test occursin("Arrays of the column 1 of the tile 1 have elements, but no compressed bytes", log) && occursin("(1 of 2)", log)
 		@test written(hdus) == bytes
 	end
+
+	@testset "limits of the data of a column that are not numbers are not used" begin
+		for header in (asciitable(("I4",), (1,), 4, 1, str("TDMIN1", "abc")), bintable(("1J",), 4, 1, str("TLMAX1", "abc")))
+			key = occursin("TDMIN1", String(copy(header))) ? "TDMIN1" : "TLMAX1"
+			hdus, log = logged(file(header, Vector{UInt8}("  12"); byte = key == "TDMIN1" ? 0x20 : 0x00))
+			@test occursin("$key must be a number, but its value is \"abc\", so it is not used.", log)
+		end
+	end
+
+	@testset "a THEAP that is not an integer and has no heap" begin
+		for theap in (str("THEAP", "abc"), val("THEAP", 2.5), val("THEAP", "T"), val("THEAP", "(1, 2)"))
+			bytes = file(bintable(("1J",), 4, 1, theap), UInt8[0, 0, 0, 7])
+			hdus, log = logged(bytes)
+			@test occursin("THEAP must be an integer", log) && hdus[2].data[1] == [7]
+			@test_throws ArgumentError written(hdus)
+			@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+			hdus[2].data[1][1] = 8
+			changed = with_logger(() -> written(hdus; check = false), NullLogger())
+			@test logged(changed)[1][2].data[1] == [8]
+		end
+	end
+
+	@testset "text after the END keyword" begin
+		for image in ("END     junk", "END     = 1")
+			bytes = fill_(Vector{UInt8}(join(card.((val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 0), image)))), 0x20)
+			hdus, log = logged(bytes)
+			@test occursin("The END keyword has text in bytes 9 to 80", log)
+			@test written(hdus) == primary()
+		end
+	end
+
+	@testset "a BLANK that is not a value of the data" begin
+		bytes = vcat(block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 1), val("NAXIS1", 2), val("BLANK", 300)), fill_(UInt8[1, 2]))
+		hdus, log = logged(bytes)
+		@test occursin("BLANK, 300, is not a value of the UInt8", log) && hdus[1].data == [1, 2]
+		@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+		made = with_logger(() -> HDU(Primary, Union{UInt8, Missing}[1, missing], [Card("BLANK", 300)]), NullLogger())
+		@test_throws ArgumentError with_logger(() -> written([made]; check = false), NullLogger())
+	end
+
+	@testset "scaled data of a stream that are not changed are written as they were read" begin
+		be(values...) = reduce(vcat, [collect(reinterpret(UInt8, [hton(v)])) for v in values])
+		for (bitpix, data) in ((-32, be(1f0, 2f0, 3f0)), (64, be(1, 2, typemax(Int64))), (16, be(Int16(1), Int16(2), Int16(3)))),
+			(scale, zero) in ((0.0, 1.0), (0.1, 0.3), (1.0, 0.1))
+			bytes = vcat(block(val("SIMPLE", "T"), val("BITPIX", bitpix), val("NAXIS", 1), val("NAXIS1", 3), val("BSCALE", scale),
+				val("BZERO", zero)), fill_(data))
+			hdus, _ = logged(bytes)
+			@test with_logger(() -> written(hdus), NullLogger()) == bytes
+		end
+	end
+
+	@testset "a scale card that is changed is not that of the data" begin
+		values = reduce(vcat, [collect(reinterpret(UInt8, [hton(v)])) for v in (1f0, 2f0, 3f0)])
+		bytes = vcat(block(val("SIMPLE", "T"), val("BITPIX", -32), val("NAXIS", 1), val("NAXIS1", 3), val("BSCALE", 2.0)), fill_(values))
+		mktemp() do path, io
+			write(io, bytes); close(io)
+			for source in (path, IOBuffer(bytes))
+				hdus = fits(source)
+				@test hdus[1].data == [2, 4, 6]
+				getfield(hdus[1], :cards)["BSCALE"] = 3.0
+				@test_throws ArgumentError written(hdus)
+			end
+		end
+	end
+
+	@testset "numbers of an ASCII table that cfitsio reads" begin
+		bytes = file(asciitable(("I4", "F6.1", "E8.2", "F4.1"), (1, 5, 11, 19), 22, 1), Vector{UInt8}(" 1.51,5   1.5E       -"); byte = 0x20)
+		for standard in (nothing, :fitsv4)
+			hdus, log = logged(bytes; standard)
+			@test [only(column) for column in hdus[2].data] == [1, 1.5, 1.5, 0]
+			@test occursin("has a fraction, which an integer field does not have", log)
+			@test occursin("is not a number of the standard", log) == (standard == :fitsv4)
+			@test written(hdus) == bytes
+		end
+	end
+
+	@testset "checksums of data that are changed" begin
+		for (hdus, change!) in (([HDU(Primary, Int16[1, 2, 3])], hdus -> hdus[1].data[1] = 9),
+				([HDU(Random, (a = Int16[1, 2], data = Int16[1 2; 3 4]))], hdus -> hdus[1].data.a[1] = 9),
+				([HDU(Primary), HDU(Image, Float32[1 2])], hdus -> hdus[2].data[1] = 9),
+				([HDU(Primary), HDU(Bintable, (a = Int32[1, 2],))], hdus -> hdus[2].data.a[1] = 9),
+				([HDU(Primary), HDU(ZImage, Int16[1 2; 3 4])], hdus -> hdus[2].data[1] = 9))
+			mktemp() do path, io
+				close(io)
+				write(path, hdus; checksum = true)
+				for source in (path, IOBuffer(read(path)))
+					made = fits(source)
+					foreach(hdu -> hdu.data, made)
+					@test written(made) == read(path)
+					change!(made)
+					bytes = written(made)
+					@test_logs min_level = Logging.Warn foreach(hdu -> hdu.data, fits(IOBuffer(bytes); checksum = true))
+				end
+			end
+		end
+	end
+
+	@testset "keywords without a value that give the type of the HDU" begin
+		for key in ("PCOUNT", "GCOUNT")
+			counts = (val("PCOUNT", key == "PCOUNT" ? "" : 0), val("GCOUNT", key == "GCOUNT" ? "" : 1))
+			header = block(str("XTENSION", "IMAGE"), val("BITPIX", 8), val("NAXIS", 1), val("NAXIS1", 2), counts...)
+			@test_throws ArgumentError logged(file(header, UInt8[1, 2]))
+		end
+		header = block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 2), val("NAXIS1", ""), val("NAXIS2", 2), val("GROUPS", "T"),
+			val("PCOUNT", 1), val("GCOUNT", 1))
+		@test_throws ArgumentError logged(vcat(header, fill_(UInt8[1, 2, 3])))
+	end
+
+	@testset "a THEAP of random groups is not used" begin
+		for theap in (val("THEAP", 1.5), str("THEAP", "abc"), val("THEAP", ""), val("THEAP", -1))
+			header = block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 2), val("NAXIS1", 0), val("NAXIS2", 2), val("GROUPS", "T"),
+				val("PCOUNT", 1), val("GCOUNT", 1), theap)
+			bytes = vcat(header, fill_(UInt8[1, 2, 3]))
+			hdus, _ = logged(bytes)
+			@test hdus[1].data.param1 == [1] && written(hdus) == bytes
+		end
+	end
+
+	@testset "reserved keywords of another type" begin
+		for (bytes, message) in ((file(bintable(("1J",), 4, 1, val("ZIMAGE", 1.5)), zeros(UInt8, 4)), "ZIMAGE must be a logical"),
+				(file(asciitable(("I4",), (1,), 4, 1, val("INHERIT", 1.5)), Vector{UInt8}("  12"); byte = 0x20), "INHERIT must be a logical"),
+				(file(extension("IMAGE", (2,), val("XTENSION", 1.5)), UInt8[1, 2]), "XTENSION must be a character string"))
+			hdus, log = logged(bytes)
+			@test occursin(message, log)
+			@test_throws ArgumentError written(hdus)
+		end
+	end
+
+	@testset "integers that an Int does not hold" begin
+		huge = "99999999999999999999"
+		for image in (val("BLANK", huge), val("EXTVER", "1E300"), val("WCSAXES", huge), val("THEAP", huge))
+			header = block(str("XTENSION", "IMAGE"), val("BITPIX", 16), val("NAXIS", 1), val("NAXIS1", 1), val("PCOUNT", 0), val("GCOUNT", 1), image)
+			bytes = file(header, UInt8[0, 1])
+			hdus, _ = logged(bytes)
+			@test hdus[2].data == [1] && with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+			@test with_logger(() -> hdus[2].wcs, NullLogger()) isa Any
+		end
+		#  an undefined value that is not one of the column is not used, and the heap is after the rows if PCOUNT is 0
+		for image in (val("TNULL1", huge), val("THEAP", huge))
+			bytes = file(bintable(("1J",), 4, 1, image), UInt8[0, 0, 0, 7])
+			hdus, _ = logged(bytes)
+			@test hdus[2].data[1] == [7] && with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+		end
+		bytes = file(bintable(("1J",), 4, 1, val("THEAP", huge); pcount = 4), zeros(UInt8, 8))
+		@test_throws ArgumentError logged(bytes)
+	end
+
+	@testset "the sizes of compressed HDUs are integers that an Int holds" begin
+		image = written([HDU(Primary), HDU(FITSFiles.ZImage, Int16[1 2; 3 4])])
+		table = written([HDU(Primary), HDU(FITSFiles.ZTable, (a = Int32[1:4;],))])
+		change(bytes, key, value) = (at = first(findfirst(codeunits(rpad(key, 8) * "="), bytes));
+			[bytes[1:at-1]; codeunits(card(val(key, value))); bytes[at+80:end]])
+		for (bytes, keys) in ((image, ("ZNAXIS", "ZNAXIS1", "ZTILE1")), (table, ("ZNAXIS1", "ZNAXIS2", "ZTILELEN", "ZPCOUNT")))
+			for key in keys
+				@test_throws ArgumentError logged(change(bytes, key, "99999999999999999999"))
+			end
+		end
+		#  a row of the table has the bytes of its fields
+		hdus, log = logged(change(table, "ZNAXIS1", 6))
+		@test occursin("ZNAXIS1 is 6, but the fields ZFORMn of the table have 4 bytes", log)
+		@test_throws ArgumentError written(hdus)
+	end
+
+	@testset "an HDU that is made with BLANK has no warning" begin
+		for type in (Primary, Image, FITSFiles.ZImage)
+			@test_logs min_level = Logging.Warn HDU(type, Int16[1 2; 3 4], [Card("BLANK", -1)])
+		end
+	end
+
+	@testset "the integers of a header are those of an Int64" begin
+		huge = "99999999999999999999"
+		for (image, named) in ((val("BIG", huge), "\"BIG\""), (val("BIG", "-" * huge), "\"BIG\""),
+				(rpad("BIG", 8) * "= (1, $huge)", "\"BIG\""), ("HIERARCH ESO A = $huge", "\"ESO A\""))
+			hdus, log = logged(primary(image))
+			@test occursin("The integer value of $named is beyond those of an Int64", log)
+			@test_throws ArgumentError written(hdus)
+			@test with_logger(() -> written(hdus; check = false), NullLogger()) == primary(image)
+			@test isempty(logged(primary(image); standard = :lenient)[2])
+		end
+		@test_logs (:warn, r"\"BIG\" is beyond those of an Int64") HDU(Primary, Int16[1], [Card("BIG", big(10)^20)])
+		#  the limits of an Int64 are integers of a header
+		@test isempty(logged(primary(val("A", typemax(Int64)), val("B", typemin(Int64))))[2])
+		#  the offsets of the unsigned 64-bit integers are 2^63
+		made = [HDU(Primary, UInt64[1, typemax(UInt64)]), HDU(Bintable, (a = UInt64[1, typemax(UInt64)],))]
+		hdus, log = logged(written(made))
+		@test isempty(log) && hdus[1].data == [1, typemax(UInt64)] && hdus[2].data.a == [1, typemax(UInt64)]
+		hdus, log = logged(written([HDU(Random, (UInt64[1, 2], UInt64[5 6; 7 8]))]))
+		@test isempty(log) && hdus[1].data.param1 == [1, 2]
+	end
+
+	@testset "more parameters of random groups than the file holds" begin
+		groups(pcount, gcount, bytes) = vcat(block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 2), val("NAXIS1", 0), val("NAXIS2", 2),
+			val("GROUPS", "T"), val("PCOUNT", pcount), val("GCOUNT", gcount)), zeros(UInt8, bytes))
+		for bytes in (groups(999999999, 1, 2880), groups(999999999, 0, 0), groups("999999999.0", 1, 2880), groups(typemax(Int64), 1, 2880))
+			for standard in (nothing, :lenient)
+				@test_throws ArgumentError logged(bytes; standard)
+			end
+			mktemp() do path, io
+				write(io, bytes); close(io)
+				@test_throws ArgumentError fits(path)
+			end
+		end
+		#  as many as the file holds are read
+		hdus, log = logged(groups(1500, 1, 2880))
+		@test length(hdus[1].data) == 1501 && isempty(log)
+	end
 end

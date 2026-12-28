@@ -423,23 +423,15 @@
         ####    BSCALE, BZERO, DATAMIN, and DATAMAX are numbers, and DATAMIN and DATAMAX are floating-point
 
         for key in ("BSCALE", "BZERO", "DATAMIN", "DATAMAX"), (value, shown) in (("'two'", "\"two\""), ("T", "true"))
-            #  (a word for a limit of the data is a warning, since they are read without it)
-            startswith(key, "DATA") && shown != "true" && continue
             #  (cfitsio does not use a BSCALE or BZERO that is a string)
             standard = key in ("BSCALE", "BZERO") && shown != "true" ? :fitsv4 : :cfitsio
-            if startswith(key, "DATA")
-                @test_throws ArgumentError("$key must be a number, but its value is $shown.") reading(
-                    filebytes([header; "$(rpad(key, 8))= $value"], data); standard)
-            else
-                #  (the data are read without a BSCALE or BZERO that is not a number)
-                @test_logs (:warn, "$key must be a number, but its value is $shown, so it is not used.") reading(
-                    filebytes([header; "$(rpad(key, 8))= $value"], data); standard)
-            end
+            #  (the data are read without a value that is not a number)
+            @test_logs (:warn, "$key must be a number, but its value is $shown, so it is not used.") reading(
+                filebytes([header; "$(rpad(key, 8))= $value"], data); standard)
         end
         silent(["BSCALE  = 2", "BZERO   = 1.5", "DATAMIN =                  0.5", "DATAMAX = 3.0"])
-        for key in ("DATAMIN", "DATAMAX")
-            warned([kw(key, 3)], Regex("$key must be a floating-point number, but its value is the integer 3"))
-        end
+        #  an integer is a floating-point number without its decimal point (Sect. 4.2.4)
+        silent([kw("DATAMIN", 3), kw("DATAMAX", 3)])
 
         ####    The types of Table 11: an offset in BZERO is the type of the physical values
 
@@ -661,10 +653,12 @@
             #  the data of an HDU that is made are as they are, since they are not read with a scale
             made = HDU(Primary, T[1, 2, 3], Card{<:Any}[Card("BSCALE", 2.0), Card("BZERO", 1.0)])
             @test made.data isa Vector{T} && scaledread(written(made); scale = false).data == T[1, 2, 3]
-            #  and a scale that cannot be inverted is an error, as it is for the integers, unless the stored values are written
+            #  and a scale that cannot be inverted is an error, as it is for the integers, unless the data are not changed
             zeroscale = filebytes([simple, kw("BITPIX", bitpix), naxis, naxis1, kw("BSCALE", 0.0), kw("BZERO", 1.0)], stored)
-            @test_throws ArgumentError("The values cannot be written as stored values, since BSCALE is 0.") written(
-                scaledread(zeroscale))
+            @test written(scaledread(zeroscale)) == codeunits(zeroscale)
+            unscalable = scaledread(zeroscale)
+            unscalable.data[1] = 5
+            @test_throws ArgumentError("The values cannot be written as stored values, since BSCALE is 0.") written(unscalable)
             @test written(scaledread(zeroscale; scale = false)) == codeunits(zeroscale)
         end
         #  the integers that are scaled are not the stored values, whatever the type is, and so are written as before
@@ -776,6 +770,7 @@
         @test_throws ArgumentError written(hdu)
         @test_throws r"The value 1.0e9 is not in the range of the Int16 data that BSCALE 2.5 and BZERO 10.0 describe" written(hdu)
         hdu = scaledreading(withcards(kw("BSCALE", 0)))
+        hdu.data[1] = 5
         @test_throws ArgumentError("The values cannot be written as stored values, since BSCALE is 0.") written(hdu)
 
         #  an HDU that is created from data has the type of the data, and is not changed

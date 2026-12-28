@@ -146,24 +146,11 @@ function verifyarray(::Type{Conform}, mankeys::AbstractDict, reskeys::AbstractDi
     verifyvalue(mankeys, "PCOUNT", 0:typemax(Int), "non-negative")
     verifyvalue(mankeys, "GCOUNT", 0:typemax(Int), "non-negative")
     verifysize(Conform, mankeys)
-    verifyarraykeys(Conform, mankeys, reskeys)
+    verifyblank(mankeys, reskeys)
 end
 
-function verifyarraykeys(::Type{Conform}, mankeys::AbstractDict, reskeys::AbstractDict)
-    disregard!(reskeys)
-    verifyblank(Conform, mankeys, reskeys)
-    verifynumber(reskeys, r"^(BSCALE|BZERO|DATAMIN|DATAMAX)$")
-    verifyfloat(reskeys, r"^(DATAMIN|DATAMAX)$")
-    verifystring(reskeys, r"^BUNIT$")
-    verifyunit(reskeys, r"^BUNIT$")
-end
-
-#  The BLANK keyword of an array is an integer, and is for integer data only (Sect. 4.4.2.5).
-function verifyblank(::Type{Conform}, mankeys::AbstractDict, reskeys::AbstractDict)
-    verifyinteger(reskeys, r"^BLANK$")
-    haskey(reskeys, "BLANK") && get(mankeys, "BITPIX", 8) < 0 && @problem "BLANK is for integer data " *
-        "(a positive BITPIX) only (Sect. 4.4.2.5), so it is not used."
-end
+const CONFORMTYPES = merge(COMMONTYPES, ARRAYTYPES)
+keywords(::Type{Conform}) = CONFORMTYPES
 
 #  The size of the data array, |BITPIX|/8 × NAXIS1 × ... × NAXISm bytes, is at most the largest integer, so
 #  that the array can be read and indexed (Eq. 1 of the standard).
@@ -203,7 +190,9 @@ function DataFormat(::Type{Conform}, data::Missing, mankeys::Dict{S, V}) where
     #  The values are GCOUNT × (PCOUNT + NAXIS1 × ... × NAXISm) (Eq. 2 of the standard), where an HDU with no axes has no array, so
     #  that its values are those that PCOUNT counts, e.g., of a FOREIGN extension
     leng  = group * (param + (get(mankeys, "NAXIS", 0) > 0 ? prod(shape) : 0))
-    heap  = param > 0 ? get(mankeys, "THEAP", 0) : 0
+    #  (THEAP is a keyword of a binary table, so one that is not an integer is not used)
+    theap = get(mankeys, "THEAP", 0)
+    heap  = param > 0 && isint(theap) ? theap : 0
     DataFormat(type, leng, shape, param, group, heap)
 end
 

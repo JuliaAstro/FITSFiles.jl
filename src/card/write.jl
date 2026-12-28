@@ -259,7 +259,7 @@ function formatvalue(key::K, value::V, units, comment::C,
 end
 
 #  The number of spaces between the value and the comment separator. A value that is longer than the
-#  value of the image, e.g., 0.5 for .5, takes the spaces of the gap, and not the comment, but a gap of
+#  value of the image, e.g., a changed value, takes the spaces of the gap, and not the comment, but a gap of
 #  one space or more is never less than one space, and a gap of no spaces is kept.
 function gaplength(slash::Integer, vend::Integer, extent::Integer)
 	gap = max(0, (slash-1) - vend)

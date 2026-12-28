@@ -8,15 +8,36 @@ const PRINTF_LOCK = ReentrantLock()
 
 Return the text of a number with the printf format `vfmt`. The conversion `e` is for a number
 with a D exponent, which is written as a D. The format may end with `|-`, which writes the
-exponent with a sign only if it is negative and without leading zeros, e.g., `E6`.
+exponent with a sign only if it is negative and without leading zeros, e.g., `E6`. It may also
+end with `=` and the text of the number that was read (see `exactfmt`), which is the text of
+that number.
 """
 function printfmt(vfmt::AbstractString, value::Number)
+	if occursin('=', vfmt)
+		vfmt, read = split(vfmt, '='; limit = 2)
+		sametext(read, value) && return String(read)
+	end
 	spec, tag = occursin('|', vfmt) ? split(vfmt, '|'; limit = 2) : (vfmt, "")
 	format = @lock PRINTF_LOCK get!(() -> Printf.Format(spec), PRINTF_FORMATS, String(spec))
 	text = value isa Complex ? Printf.format(format, real(value), imag(value)) :
 		Printf.format(format, value)
 	tag == "-" && (text = replace(text, r"([Ee])\+?(-?)0*(\d+)" => s"\1\2\3"))
 	occursin('e', text) ? replace(text, 'e' => 'D') : text
+end
+
+#  Whether the text of a number that was read is the text of the value, where -0.0 is not 0.0
+sametext(text::AbstractString, value::Real) = isequal(parsenumber(text), value)
+
+function sametext(text::AbstractString, value::Complex)
+	m = match(COMPLEX_TEXT, text)
+	isequal(parsecomplex(m[2], m[4]), value)
+end
+
+#  The format of a number that was read, which has the text of the number if its printf format writes another, e.g., .5, which `%.1f` writes as 0.5,
+#  56.53E+13, or more digits than the value has. The exponent letter is upper case.
+function exactfmt(vfmt::AbstractString, text::AbstractString, value::Number)
+	text = uppercase(text)
+	!isempty(vfmt) && printfmt(vfmt, value) == text ? String(vfmt) : vfmt * "=" * text
 end
 
 #  The printf format of the text of a real number.
@@ -37,9 +58,12 @@ function realfmt(text::AbstractString)
 	"%" * flags * width * prec * conv * (minimal ? "|-" : "")
 end
 
+#  The text of a complex number, and the groups of its spaces and of its parts
+const COMPLEX_TEXT = r"^\((\s*)(\S+?)(\s*,\s*)(\S+?)(\s*)\)$"
+
 #  The printf format of the text of a complex number.
 function complexfmt(text::AbstractString)
-	m = match(r"^\((\s*)(\S+?)(\s*,\s*)(\S+?)(\s*)\)$", text)
+	m = match(COMPLEX_TEXT, text)
 	isnothing(m) && return ""
 	re, im = realfmt(m[2]), realfmt(m[4])
 	#  The tag of the format is for both numbers.
@@ -52,7 +76,7 @@ end
 #  so that the digits of the value are not lost.
 function keepfmt(vfmt::AbstractString, value)
 	isempty(vfmt) && return ""
-	spec = first(split(vfmt, '|'))
+	spec = first(split(vfmt, ('|', '=')))
 	if last(spec) == ')'
 		value isa Complex && (occursin('d', spec) ? real(value) isa Integer && imag(value) isa Integer :
 			real(value) isa AbstractFloat && imag(value) isa AbstractFloat) || return ""

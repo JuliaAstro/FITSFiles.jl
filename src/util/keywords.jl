@@ -1,0 +1,129 @@
+####    The types of the values of the mandatory and reserved keywords
+
+#  The table of a type of HDU (see `keywords`) has the types of the values of its keywords, and what is done with a value that is not of a type. An
+#  indexed keyword is listed with n for its index, e.g., NAXISn. The types of HDU define their tables in their files
+
+#  What is done with a value that is not of the type of its keyword
+abstract type Rule end
+#  The HDU cannot be read without the value, so it is an error
+struct Required <: Rule end
+#  A problem, and the value is read as it is
+struct Used <: Rule end
+#  A problem, and the value is not used
+struct Ignored <: Rule end
+#  A problem, and the value is read as the integer that it is, or is not used
+struct AsInteger <: Rule end
+#  A problem if the value is a whole floating-point number, which is read as it is, and an error otherwise
+struct IsInteger <: Rule end
+#  The offset of the heap, which is needed unless PCOUNT is 0, when there is no heap
+struct AsHeap <: Rule end
+
+#  The types of values that are not Julia types: a date, a units string, and the value of an undefined pixel, which may be any number until it is used
+struct Datetime end
+struct Units end
+struct Sentinel end
+
+conforms(::Type{T}, value) where T = value isa T
+conforms(::Type{<:Number}, ::Bool) = false
+conforms(::Type{Bool}, ::Bool) = true
+conforms(::Type{Sentinel}, value) = conforms(Real, value)
+conforms(::Type{Datetime}, value) = false
+conforms(::Type{Datetime}, value::AbstractString) = isdatestring(strip(value))
+#  (a value that is not a string is not checked, since the type of the keyword says that it is a string)
+conforms(::Type{Units}, value) = true
+conforms(::Type{Units}, value::AbstractString) = isunits(strip(value))
+
+#  Whether the text is a units string (Sect. 4.3), or empty, or a unit as AIPS writes it, which `standard = :cfitsio` takes (see `AIPSUNITS`)
+function isunits(text::AbstractString)
+	(isempty(text) || haskey(aipsunits(governing()), text)) && return true
+	#  exp(x) is a units string (Table 6), although it has no unit
+	argument = match(r"^exp *\((.*)\)$", text)
+	!isnothing(standardunit(Val(:Unitful), isnothing(argument) ? text : argument[1]))
+end
+
+describe(::Type{Integer}) = "an integer"
+describe(::Type{Int}) = "an integer of at most 64 bits"
+describe(::Type{Real}) = "a number"
+describe(::Type{AbstractFloat}) = "a floating-point number"
+describe(::Type{AbstractString}) = "a character string"
+describe(::Type{Bool}) = "a logical, T or F"
+describe(::Type{Sentinel}) = "an integer"
+describe(::Type{Datetime}) = "a date of the form YYYY-MM-DD[Thh:mm:ss[.sss]] (Sect. 4.4.2.1)"
+describe(::Type{Units}) = "a units string (Sect. 4.3)"
+
+shown(type::Type, value) = repr(value)
+shown(::Type{AbstractFloat}, value::Integer) = "the integer $value"
+
+complaint(key::AbstractString, type::Type, value) = "$key must be $(describe(type)), but its value is $(shown(type, value))"
+
+mismatch!(::Required, header::AbstractDict, key, type) = throw(ArgumentError(complaint(key, type, header[key]) * "."))
+mismatch!(::Used, header::AbstractDict, key, type) = @problem complaint(key, type, header[key]) * ". It is read as it is."
+function mismatch!(::Ignored, header::AbstractDict, key, type)
+	@problem complaint(key, type, header[key]) * ", so it is not used."
+	delete!(header, key)
+end
+function mismatch!(::AsInteger, header::AbstractDict, key, type)
+	number = wholenumber(header[key])
+	@problem complaint(key, type, header[key]) * (isnothing(number) ? ", so it is not used." : ". It is read as $number.")
+	isnothing(number) ? delete!(header, key) : (header[key] = number)
+end
+mismatch!(::IsInteger, header::AbstractDict, key, type) = mismatch!(integerrule(header[key]), header, key, type)
+mismatch!(::AsHeap, header::AbstractDict, key, type) = mismatch!(heaprule(get(header, "PCOUNT", nothing)), header, key, type)
+
+integerrule(value) = Required()
+integerrule(value::AbstractFloat) = isinteger(value) ? Used() : Required()
+heaprule(pcount) = isequal(pcount, 0) ? AsInteger() : Required()
+
+#  The entry of a keyword in a table, which is that of the keyword, or of its root with the index n, or none
+specified(types::AbstractDict, key::AbstractString) = get(types, key) do
+	get(types, replace(key, r"^([A-Z]+)[0-9]+$" => s"\1n"), ())
+end
+
+#  Verify the type of the value of the keyword `key` of a header, `header`, against the table `types`. The rules of a keyword are applied in
+#  order, until one does not use the value
+function verifytype!(types::AbstractDict, header::AbstractDict, key::AbstractString)
+	for (type, rule) in specified(types, key)
+		haskey(header, key) && !conforms(type, header[key]) && mismatch!(rule, header, key, type)
+	end
+	nothing
+end
+
+#  Verify the types of the values of the keywords of the dictionaries of a header
+function verifytypes!(types::AbstractDict, headers::AbstractDict...)
+	for header in headers, key in collect(keys(header))
+		verifytype!(types, header, key)
+	end
+	nothing
+end
+
+const INTEGER = (Integer => Required(),)
+#  A size or an offset of the data, which an Int holds
+const SIZE = (Integer => Required(), Int => Required())
+const COUNT = (Integer => AsInteger(),)
+const TEXT = (AbstractString => Used(),)
+const LOGICAL = (Bool => Used(),)
+const DATE = (Datetime => Used(),)
+const SCALING = (Real => Required(),)
+const LIMIT = (Real => Ignored(),)
+const UNITSTRING = (AbstractString => Used(), Units => Used())
+
+#  The keywords that are common to the HDUs (Sects. 4.4, 8.2, and 9.2.2)
+const COMMONTYPES = Dict{String, Tuple}(
+	"BITPIX" => INTEGER, "NAXIS" => INTEGER, "NAXISn" => INTEGER, "PCOUNT" => INTEGER, "GCOUNT" => INTEGER,
+	"EXTNAME" => TEXT, "EXTVER" => COUNT, "EXTLEVEL" => COUNT,
+	"ORIGIN" => TEXT, "TELESCOP" => TEXT, "INSTRUME" => TEXT, "OBSERVER" => TEXT, "OBJECT" => TEXT, "AUTHOR" => TEXT, "REFERENC" => TEXT,
+	"CHECKSUM" => TEXT, "DATASUM" => TEXT, "XTENSION" => TEXT,
+	"DATE" => DATE, "DATE-OBS" => DATE, "DATE-BEG" => DATE, "DATE-AVG" => DATE, "DATE-END" => DATE, "DATEREF" => DATE,
+	"MJDREFI" => (Integer => IsInteger(),), "JDREFI" => (Integer => IsInteger(),),
+	("WCSAXES$version" => COUNT for version in ["", string.('A':'Z')...])...)
+
+#  The keywords that describe an array (Sect. 4.4.2.5)
+const ARRAYTYPES = Dict{String, Tuple}("BLANK" => (Sentinel => Ignored(), Integer => Required()), "BSCALE" => SCALING, "BZERO" => SCALING,
+	"BUNIT" => UNITSTRING, "DATAMIN" => LIMIT, "DATAMAX" => LIMIT)
+
+#  The keywords of the fields that both types of table have (Sects. 7.2 and 7.3)
+const FIELDTYPES = Dict{String, Tuple}("TFIELDS" => INTEGER, "TTYPEn" => TEXT, "TUNITn" => UNITSTRING, "TDISPn" => TEXT,
+	"TSCALn" => SCALING, "TZEROn" => SCALING, "TDMINn" => LIMIT, "TDMAXn" => LIMIT, "TLMINn" => LIMIT, "TLMAXn" => LIMIT)
+
+#  The table of the keywords of a type of HDU
+keywords(::Type{<:AbstractHDU}) = COMMONTYPES

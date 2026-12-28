@@ -28,6 +28,7 @@ table that are not changed are written as the bytes that they were read from.
 | Mandatory keyword that is repeated, index with a leading zero (`CRVAL01`) | is a warning | is a warning |
 | `EXTVER`, `EXTLEVEL`, or `WCSAXES` that is not an integer, e.g., `1.0` or `'1'` | is that integer, with a warning | is that integer, with a warning |
 | `BLANK`, `DATAMIN`, or `DATAMAX` that is a word | is a warning, and is not used | is a warning, and is not used |
+| Integer of a header that an `Int64` does not hold, other than `BZERO`, `TZEROn`, and `PZEROn` | is a warning | is a warning |
 | `EXTEND` or `BLOCKED` in an extension, `BSCALE` or `BLANK` of a table | is a warning | is a warning |
 | `CONTINUE` for a keyword that the Standard defines, e.g., `OBJECT` | is read | is a warning |
 | Last block that is short | is read | is a warning |

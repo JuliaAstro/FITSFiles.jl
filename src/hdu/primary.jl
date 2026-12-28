@@ -46,7 +46,6 @@ end
 #  is not random groups, and is read as a primary array, whose data are the NAXISn, and not the groups of PCOUNT parameters
 #  and an array, so PCOUNT and GCOUNT are not used.
 function verifygroups(mankeys::AbstractDict)
-    verifylogical(mankeys, r"^GROUPS$")
     naxis1 = get(mankeys, "NAXIS1", nothing)
     if get(mankeys, "GROUPS", nothing) === true && naxis1 != 0
         @problem "GROUPS is T, which says that the HDU has random groups, but NAXIS1 is $(isnothing(naxis1) ? "absent" : naxis1), " *
@@ -65,6 +64,10 @@ not read yet (see [`fits`](@ref)) is known without reading them. A primary HDU t
 """
 Base.size(hdu::HDU{Primary}) = datasize(getfield(hdu, :cards))
 
+#  The keywords of the primary header (Sects. 4.4.1.1, 4.4.2.1, and 6.1.1)
+const PRIMARYTYPES = merge(COMMONTYPES, ARRAYTYPES, Dict{String, Tuple}("GROUPS" => LOGICAL, "EXTEND" => LOGICAL, "BLOCKED" => LOGICAL))
+keywords(::Type{Primary}) = PRIMARYTYPES
+
 #  A primary array has the NAXISn values, and not the PCOUNT parameters and the GCOUNT groups of an extension or of random
 #  groups, which the primary header does not have (Sect. 4.4.1.1).
 function DataFormat(::Type{Primary}, data::Missing, mankeys::Dict{S, V}) where
@@ -79,7 +82,6 @@ end
 #  The keywords that are in the primary header only (Sects. 4.4.2.1 and 4.4.2.6, and App. K): EXTEND and BLOCKED are
 #  logicals, and INHERIT must not appear.
 function verifyprimarykeys(reskeys::AbstractDict)
-    verifylogical(reskeys, r"^(EXTEND|BLOCKED)$")
     haskey(reskeys, "INHERIT") && @problem "INHERIT must not appear in the primary header (Appendix K). It is read as it is."
 end
 
@@ -142,23 +144,7 @@ function verifyarray(::Type{Primary}, mankeys::AbstractDict, reskeys::AbstractDi
     verifyvalue(mankeys, "NAXIS", 0:MAXAXES, "an integer from 0 to $MAXAXES")
     verifyaxes(mankeys)
     verifysize(Primary, mankeys)
-    verifyarraykeys(Primary, mankeys, reskeys)
-end
-
-function verifyarraykeys(::Type{Primary}, mankeys::AbstractDict, reskeys::AbstractDict)
-    disregard!(reskeys)
-    verifyblank(Primary, mankeys, reskeys)
-    verifynumber(reskeys, r"^(BSCALE|BZERO|DATAMIN|DATAMAX)$")
-    verifyfloat(reskeys, r"^(DATAMIN|DATAMAX)$")
-    verifystring(reskeys, r"^BUNIT$")
-    verifyunit(reskeys, r"^BUNIT$")
-end
-
-#  The BLANK keyword of an array is an integer, and is for integer data only (Sect. 4.4.2.5).
-function verifyblank(::Type{Primary}, mankeys::AbstractDict, reskeys::AbstractDict)
-    verifyinteger(reskeys, r"^BLANK$")
-    haskey(reskeys, "BLANK") && get(mankeys, "BITPIX", 8) < 0 && @problem "BLANK is for integer data " *
-        "(a positive BITPIX) only (Sect. 4.4.2.5), so it is not used."
+    verifyblank(mankeys, reskeys)
 end
 
 #  The size of the data array, |BITPIX|/8 × NAXIS1 × ... × NAXISm bytes, is at most the largest integer, so

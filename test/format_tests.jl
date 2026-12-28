@@ -70,10 +70,10 @@
     @test repr(parse(Card, rpad("X       = 1.0e3 / c", 80); strict = false)) == rpad("X       = 1.0E3 / c", 80)
     @test repr(parse(Card, rpad("X       = 1.5d+03 / c", 80); strict = false)) == rpad("X       = 1.5D+03 / c", 80)
 
-    #  the formats that printf cannot write are written in the nearest format.
-    @test repr(parse(Card, rpad("X       = .5 / c", 80))) == rpad("X       = 0.5 / c", 80)
-    @test repr(parse(Card, rpad("X       = 1.5E+3 / c", 80))) == rpad("X       = 1.5E+03 / c", 80)
-    @test repr(parse(Card, rpad("X       = 1.5E03 / c", 80))) == rpad("X       = 1.5E+03 / c", 80)
+    #  the formats that printf cannot write are written as they are read.
+    for image in ("X       = .5 / c", "X       = 1.5E+3 / c", "X       = 1.5E03 / c")
+        @test repr(parse(Card, rpad(image, 80))) == rpad(image, 80)
+    end
 
     ####    Test the styles of the units    ####
 
@@ -123,7 +123,7 @@
         card = parse(Card, rpad(image, 80))
         @test parse(Card, repr(card)).value == card.value
     end
-    @test repr(parse(Card, rpad("X       = 56.53E+13", 80))) == rpad("X       = 5.653E+14", 80)
+    @test repr(parse(Card, rpad("X       = 56.53E+13", 80))) == rpad("X       = 56.53E+13", 80)
 
     #  a logical value keeps its position in free-format.
     for image in ("DATE-OBS=      T", "KEY     =  T/ [ct s-1] c", "KEY     = F / c", "KEY     =                    T / c",
@@ -141,9 +141,10 @@
 
     #  a value that is longer than the value of the image takes the spaces before the comment separator,
     #  but keeps one space, and a comment separator that follows the value stays there.
-    @test repr(parse(Card, rpad("X       = .5      / c", 80))) == rpad("X       = 0.5     / c", 80)
-    @test repr(parse(Card, rpad("X       = .5 / c", 80))) == rpad("X       = 0.5 / c", 80)
-    @test repr(parse(Card, rpad("X       = .5/ c", 80))) == rpad("X       = 0.5/ c", 80)
-    @test repr(parse(Card, rpad("HIERARCH ESO A = .5   / c", 80))) == rpad("HIERARCH ESO A = 0.5  / c", 80)
+    changed(image, value) = repr(FITSFiles.setvalue!(parse(Card, rpad(image, 80)), value))
+    @test changed("X       = .5      / c", 0.7) == rpad("X       = 0.7     / c", 80)
+    @test changed("X       = .5 / c", 0.7) == rpad("X       = 0.7 / c", 80)
+    @test changed("X       = .5/ c", 0.7) == rpad("X       = 0.7/ c", 80)
+    @test changed("HIERARCH ESO A = .5   / c", 0.7) == rpad("HIERARCH ESO A = 0.7  / c", 80)
 
 end

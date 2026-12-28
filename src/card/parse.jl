@@ -16,11 +16,8 @@ are the units of the value, unless `units` is false or the keyword is mandatory.
 The key of a HIERARCH card is any printable ASCII characters but the equals sign, e.g., `key.subkey` or `eso det gain`, and is kept as it is read, with its case, whatever
 `strict` is, although the convention has only the characters of a keyword, so the HDU that has such a card is not written unless `strict = false` is given to `write`.
 
-The card is written as it is read, with the following exceptions, where the value is not changed:
-a number without an integer digit has a zero, e.g., `.5` is `0.5`; an exponent has at least two
-digits and a mantissa has one integer digit, e.g., `E+007` is `E+07` and `56.53E+13` is `5.653E+14`;
-the sign of an integer zero is lost; and a number that is longer than before takes the spaces before
-the comment, but may move the comment, and the end of the comment of a full card is lost.
+A card that is not changed is written as it is read, including the form of its numbers, e.g., `.5`
+or `56.53E+13`.
 """
 function Base.parse(::Type{Card}, image::AbstractString; strict::Bool = true,
 	units::Union{Bool, Module} = true, lenient::Bool = false, keep::Bool = false)
@@ -215,7 +212,7 @@ function parsevalue(::Type{Real}, valus::RegexMatch,
 	numr, nlen = offsets[:numr], length(valus[:numr])
 	format.fixd = (numr+nlen-1) == FIXEDINDEX ? true : false
 	format.vbeg, format.vend = Int8(numr), Int8(numr+nlen-1)
-	format.vfmt = realfmt(valus[:numr])
+	format.vfmt = exactfmt(realfmt(valus[:numr]), valus[:numr], value)
 	(value, format)
 end
 
@@ -227,7 +224,7 @@ function parsevalue(::Type{Complex}, valus::RegexMatch,
 	cplx, clen = offsets[:cplx], length(valus[:cplx])
 	format.fixd = false
 	format.vbeg, format.vend = Int8(cplx), Int8(cplx+clen-1)
-	format.vfmt = complexfmt(valus[:cplx])
+	format.vfmt = exactfmt(complexfmt(valus[:cplx]), valus[:cplx], value)
 	(value, format)
 end
 
@@ -260,11 +257,11 @@ function parsevaluecomment(::Type{Hierarch}, image::AbstractString; strict::Bool
 	elseif !isnothing(values[:numr])
 		value = parsenumber(values[:numr])
 		format.vbeg, format.vend = Int8(offsets[:numr]), Int8(offsets[:numr]+length(values[:numr])-1)
-		format.vfmt = realfmt(values[:numr])
+		format.vfmt = exactfmt(realfmt(values[:numr]), values[:numr], value)
 	elseif !isnothing(values[:cplx])
 		value = parsecomplex(values[:real], values[:imag])
 		format.vbeg, format.vend = Int8(offsets[:cplx]), Int8(offsets[:cplx]+length(values[:cplx])-1)
-		format.vfmt = complexfmt(values[:cplx])
+		format.vfmt = exactfmt(complexfmt(values[:cplx]), values[:cplx], value)
 	else
 		value = missing
 		format.vend = Int8(offsets[:equal])

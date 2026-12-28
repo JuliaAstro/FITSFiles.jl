@@ -58,11 +58,14 @@ keptheap(mankeys::AbstractDict, reskeys::AbstractDict) = !haskey(reskeys, "ZTHEA
 pastdata(heap::Integer, width::Integer, rows::Integer, param::Integer) = heap > width * rows + param
 pastdata(heap, width, rows, param) = false
 
+#  The keywords of a compressed table, besides those of the binary table that holds it (Sect. 10.3.1)
+const ZTABLETYPES = Dict{String, Tuple}("ZNAXIS" => SIZE, "ZNAXISn" => SIZE, "ZPCOUNT" => SIZE, "ZTILELEN" => SIZE, "ZTHEAP" => SIZE, "ZHECKSUM" => TEXT, "ZDATASUM" => TEXT)
+keywords(::Type{ZTable}) = ZTABLETYPES
+
 #  The keywords that describe the compressed table are integers (Sect. 10.3.1), and the header is that of a binary table
 function verify!(::Type{ZTable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     cards = verify!(Bintable, cards, keptheap(mankeys, reskeys) ? filter(pair -> pair.first != "THEAP", mankeys) : mankeys, reskeys)
-    verifyinteger(mankeys, r"^(ZNAXIS\d*|ZPCOUNT|ZTILELEN)$")
-    verifyinteger(reskeys, r"^ZTHEAP$")
+    verifytypes!(keywords(ZTable), mankeys, reskeys)
     cards
 end
 
@@ -106,7 +109,9 @@ function FieldFormat(::Type{ZTable}, format::DataFormat, reskeys::Dict{S, V}, da
     shape = (Int(width), Int(nrows))
     original_format = DataFormat(UInt8, prod(shape) + param, shape, param, 1, Int(get(reskeys, "ZTHEAP", prod(shape))))
     fields = FieldFormat(Bintable, original_format, original, missing; kwds...)
-    sum(length(field.slice) for field in fields; init = 0) <= width || throw(ArgumentError("ZNAXIS1 is $width, but the fields ZFORMn of the table have more bytes (Sect. 10.3.1)."))
+    nbytes = sum(length(field.slice) for field in fields; init = 0)
+    nbytes <= width || throw(ArgumentError("ZNAXIS1 is $width, but the fields ZFORMn of the table have more bytes (Sect. 10.3.1)."))
+    nbytes == width || @problem "ZNAXIS1 is $width, but the fields ZFORMn of the table have $nbytes bytes in a row, which is the value that ZNAXIS1 must have (Eq. 8, Sect. 10.3.1). It is read as it is."
     ZTableField(table, fields, original_format, Int(tilelen), algorithms)
 end
 

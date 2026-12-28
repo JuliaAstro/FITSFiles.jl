@@ -371,6 +371,11 @@ function correctcards!(::Type{Bintable}, cards::Cards, data, format::DataFormat,
     cards
 end
 
+#  The keywords of a binary table (Sect. 7.3)
+const BINTABLETYPES = merge(COMMONTYPES, FIELDTYPES, Dict{String, Tuple}("THEAP" => (Integer => AsHeap(),), "TNULLn" => INTEGER, "INHERIT" => LOGICAL,
+    "ZIMAGE" => LOGICAL, "ZTABLE" => LOGICAL))
+keywords(::Type{Bintable}) = BINTABLETYPES
+
 verifytime(::Type{Bintable}, cards) = verifytime(cards; table = true)
 
 function verify!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
@@ -389,9 +394,6 @@ function verify!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys:
     #  PCOUNT is the number of bytes of the heap and the gap, and there is a single table (Sect. 7.3.1)
     verifyvalue(mankeys, "PCOUNT", 0:typemax(Int), "non-negative")
     verifyvalue(mankeys, "GCOUNT", 1:1, "the integer 1")
-    #  The number of fields, the heap offset, and the null values are integers (Sects. 7.3.1 and 7.3.2)
-    verifyinteger(mankeys, r"^(TFIELDS|THEAP)$")
-    verifyinteger(reskeys, r"^TNULL\d+$")
     verifyfields!(Bintable, cards, mankeys)
     verifyheap!(cards, mankeys)
     created && return cards
@@ -427,7 +429,6 @@ function verifykeys(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reske
             "It is read as it is."
     end
     #  INHERIT is a logical that is immediately after the mandatory keywords (Sect. 4.4.2.6 and Appendix K)
-    verifylogical(reskeys, r"^INHERIT$")
     j = Base.findfirst("INHERIT", cards)
     if !ismissing(j) && j != length(required) + 1
         @problem "INHERIT must be the keyword immediately after the mandatory keywords, keyword $(length(required) + 1) " *
@@ -471,8 +472,10 @@ function DataFormat(::Type{Bintable}, data::Missing, mankeys::Dict{S, V}) where
     param = get(mankeys, "PCOUNT", 0)
     group = get(mankeys, "GCOUNT", 1)
     leng  = get(mankeys, "NAXIS", 0) > 0 ? group * (param + prod(shape)) : 0
-    heap  = get(mankeys, "THEAP", sizeof(type)*prod(shape))
-    DataFormat(type, leng, shape, param, group, heap)
+    #  (a THEAP that is not an integer is not used if there is no heap, and is an error if there is)
+    heap  = get(mankeys, "THEAP", nothing)
+    heap isa Integer && !isint(heap) && param > 0 && throw(ArgumentError("THEAP, $heap, is past the data."))
+    DataFormat(type, leng, shape, param, group, isint(heap) ? heap : sizeof(type)*prod(shape))
 end
 
 function FieldFormat(::Type{Bintable}, mankeys::DataFormat, reskeys::Dict{S, V},
@@ -552,8 +555,10 @@ scalekey(reskeys::AbstractDict, key::AbstractString, type::Type, default) =
     type <: Union{Bool, BitVector, AbstractString} ? nothing : leastfloat(get(reskeys, key, default))
 
 #  The integer of a field that stands for an undefined value, which only the fields of type B, I, J, and K have (Sect. 7.3.2)
-nullkey(reskeys::AbstractDict, key::AbstractString, type::Type) =
-    type <: Union{UInt8, Int16, Int32, Int64} ? get(reskeys, key, nothing) : nothing
+function nullkey(reskeys::AbstractDict, key::AbstractString, type::Type)
+    null = get(reskeys, key, nothing)
+    type <: Union{UInt8, Int16, Int32, Int64} && isint(null) ? null : nothing
+end
 
 function DataFormat(::Type{Bintable}, data::AbstractArray,
     mankeys::Dict{S, V}) where {S <: AbstractString, V <: ValueType}
@@ -1907,9 +1912,6 @@ function verifyfieldkeys(::Type{Bintable}, mankeys::AbstractDict, reskeys::Abstr
     N = get(mankeys, "TFIELDS", 0)
     N isa Integer || return
     verifyrowbytes(mankeys, reskeys)
-    verifystring(reskeys, r"^(TTYPE|TUNIT|TDISP)\d+$")
-    verifyunit(reskeys, r"^TUNIT\d+$")
-    verifynumber(reskeys, r"^(TSCAL|TZERO|TDMIN|TDMAX|TLMIN|TLMAX)\d+$")
     names = Dict{String, Int}()
     #  The keywords of a field describe the values of the table that was compressed, whose type is that of ZFORMn, not that of the tile column TFORMn (Sect. 10.3.1)
     formkey = get(mankeys, "ZTABLE", false) === true ? "ZFORM" : "TFORM"

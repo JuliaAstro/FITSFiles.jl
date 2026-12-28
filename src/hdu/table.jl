@@ -223,6 +223,10 @@ function keywordcards!(::Type{Table}, cards::Cards, data::Union{AbstractArray, T
     cards
 end
 
+#  The keywords of an ASCII table, whose TNULLn is a string (Sect. 7.2)
+const TABLETYPES = merge(COMMONTYPES, FIELDTYPES, Dict{String, Tuple}("TBCOLn" => INTEGER, "TNULLn" => TEXT, "INHERIT" => LOGICAL))
+keywords(::Type{Table}) = TABLETYPES
+
 #  The keywords of the cards that are given with the data of an HDU that is made are verified (see `verifycardkeys`)
 verifycards!(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) =
     verifycardkeys(Table, cards, mankeys, reskeys)
@@ -246,8 +250,6 @@ function verify!(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::Ab
     verifyvalue(mankeys, "GCOUNT", 1:1, "the integer 1")
     #  The number of fields and the first columns of the fields are integers (Sect. 7.2.1), and the scale, the zero, and the minimum and
     #  maximum values are numbers (Sect. 7.2.2), which the values of the fields are made of
-    verifyinteger(mankeys, r"^(TFIELDS|TBCOL\d+)$")
-    verifynumber(reskeys, r"^(TSCAL|TZERO|TDMIN|TDMAX|TLMIN|TLMAX)\d+$")
     verifyfields!(Table, cards, mankeys; created)
     created && return cards
     verifykeys(Table, cards, mankeys, reskeys)
@@ -357,8 +359,6 @@ end
 function verifyfieldkeys(::Type{Table}, mankeys::AbstractDict, reskeys::AbstractDict)
     N = get(mankeys, "TFIELDS", 0)
     N isa Integer || return
-    verifystring(reskeys, r"^(TTYPE|TUNIT|TNULL|TDISP)\d+$")
-    verifyunit(reskeys, r"^TUNIT\d+$")
     names, spans = Dict{String, Int}(), Tuple{Int, Int, Int}[]
     for j = 1:N
         form = get(reskeys, "TFORM$j", nothing)
@@ -708,41 +708,67 @@ function tablevalueerror(field::TableField, item::AbstractString, row::Integer, 
     ArgumentError("The value $(repr(item)) of field $(field.name) in row $row is not $what of the format $(field.form) (Sect. 7.2.5).")
 end
 
-#  The value of an integer field: a single optional sign and one or more digits, with spaces before or after them, or 0 if the field is blank, an
-#  Int64, or a BigInt if the Int64 does not hold it
 #  The text of a numeric field, without its spaces, wherever they are, which cfitsio does not count
 numerictext(item::AbstractString) = filter(!=(' '), item)
 #  Whether the text of a numeric field has spaces inside it, which the standard does not allow
 spaced(item::AbstractString) = occursin(' ', strip(item, ' '))
 
-function parseinteger(field::TableField, item::AbstractString, row::Integer)
+#  The numbers of the standard (Sect. 7.2.5): an integer is a single optional sign and digits; a real number is a single optional sign, digits with an
+#  optional decimal point, and an optional exponent, which is E or D and a signed integer, or a signed integer
+const INTEGERFORM = r"^[+-]?[0-9]+$"
+const REALFORM = r"^([+-]?)(?=\.?[0-9])([0-9]*)(?:\.([0-9]*))?(?:[EeDd]([+-]?[0-9]+)|([+-][0-9]+))?$"
+#  The numbers that cfitsio reads: the decimal point may be a comma, and the digits of the number and of the exponent may be absent, which are 0
+const CFITSIOFORM = r"^([+-]?)([0-9]*)(?:[.,]([0-9]*))?(?:[ED]([+-]?[0-9]*))?$"
+
+#  Whether the text of a numeric field is a number of the standard, or is blank
+function standardfield(code::AbstractString, item::AbstractString)
     text = numerictext(item)
-    isempty(text) && return 0
-    occursin(r"^[+-]?[0-9]+$", text) || throw(tablevalueerror(field, item, row, "an integer"))
-    #  An integer that does not fit an Int64 is a BigInt, since the standard has no limit (Sect. 7.2.5)
-    value = tryparse(Int64, text)
-    isnothing(value) ? Base.parse(BigInt, text) : value
+    isempty(text) || occursin(code == "I" ? INTEGERFORM : REALFORM, text)
 end
 
-const REALFORM = r"^([+-]?)([0-9]*)(?:\.([0-9]*))?(?:[EeDd]([+-]?[0-9]+)|([+-][0-9]+))?$"
+#  The text of the number of the parts of a match, where the absent digits are 0
+function decimal(sign, whole, fraction, exponent)
+    digit(part) = isnothing(part) || part in ("", "+", "-") ? "0" : part
+    "$sign$(digit(whole)).$(digit(fraction))e$(digit(exponent))"
+end
 
-#  The value of a real field (Sect. 7.2.5): the numeric string, a single optional sign and digits with an optional decimal point, then
-#  an exponent, which is E or D and a signed integer, or a signed integer. The decimal point that a numeric string does not have is before the
-#  rightmost `decimals` digits (the d of the format). The blank field is 0.
+#  The value of an integer field: an integer of the standard, or a number that cfitsio reads, without its fraction, or 0 if the field is blank, an
+#  Int64, or a BigInt if the Int64 does not hold it
+function parseinteger(field::TableField, item::AbstractString, row::Integer; anycase::Bool = false)
+    text = numerictext(item)
+    isempty(text) && return 0
+    #  An integer that does not fit an Int64 is a BigInt, since the standard has no limit (Sect. 7.2.5)
+    if occursin(INTEGERFORM, text)
+        value = tryparse(Int64, text)
+        return isnothing(value) ? Base.parse(BigInt, text) : value
+    end
+    m = match(CFITSIOFORM, anycase ? uppercase(text) : text)
+    isnothing(m) && throw(tablevalueerror(field, item, row, "an integer"))
+    number = Base.parse(BigFloat, decimal(m[1], m[2], m[3], m[4]))
+    abs(number) <= floatmax(Float64) || throw(tablevalueerror(field, item, row, "an integer"))
+    value = trunc(BigInt, number)
+    typemin(Int64) <= value <= typemax(Int64) ? Int64(value) : value
+end
+
+#  The value of a real field: a real number of the standard, or a number that cfitsio reads. The decimal point that a number does not have is before
+#  the rightmost `decimals` digits (the d of the format). The blank field is 0.
 function parsereal(field::TableField, item::AbstractString, row::Integer, decimals::Integer; anycase::Bool = false)
     text = numerictext(item)
     isempty(text) && return 0.0
     m = match(REALFORM, text)
-    (isnothing(m) || (isempty(m[2]) && isempty(something(m[3], "")))) && throw(tablevalueerror(field, item, row, "a real number"))
-    anycase || !occursin(r"[ed]", text) || throw(tablevalueerror(field, item, row, "a real number, whose exponent letter is E or D,"))
-    digits, point = m[2], m[3]
+    if isnothing(m)
+        m = match(CFITSIOFORM, anycase ? uppercase(text) : text)
+        isnothing(m) && throw(tablevalueerror(field, item, row, "a real number"))
+        sign, digits, point, exponent = m[1], m[2], m[3], m[4]
+    else
+        anycase || !occursin(r"[ed]", text) || throw(tablevalueerror(field, item, row, "a real number, whose exponent letter is E or D,"))
+        sign, digits, point, exponent = m[1], m[2], m[3], something(m[4], m[5], "0")
+    end
     if isnothing(point) && decimals > 0
         digits = lpad(digits, decimals + 1, '0')
-        whole, fraction = digits[1:end-decimals], digits[end-decimals+1:end]
-    else
-        whole, fraction = isempty(digits) ? "0" : digits, isempty(something(point, "")) ? "0" : point
+        digits, point = digits[1:end-decimals], digits[end-decimals+1:end]
     end
-    value = tryparse(Float64, "$(m[1])$whole.$(fraction)e$(something(m[4], m[5], "0"))")
+    value = tryparse(Float64, decimal(sign, digits, point, exponent))
     (isnothing(value) || !isfinite(value)) && throw(ArgumentError("The number $(repr(strip(item))) of field $(field.name) in row $row is not in the range of a " *
         "Float64."))
     value
@@ -780,10 +806,23 @@ function readcolumn(field::TableField, bytes::AbstractMatrix{UInt8}; scale::Bool
     values = Vector{Union{code == "I" ? Union{Int64, BigInt} : type, Missing}}(undef, N)
     #  (the spaces inside the numbers of a field are warned of once, unless they are taken without a warning)
     silent = blanks || code == "A"
+    truncated = nonstandard = false
     for j = 1:N
         item = String(bytes[field.slice, j])
         values[j] = isundefined(field, item) ? missing : code == "A" ? rstrip(nulls ? first(split(item, '\0'; limit = 2)) : item) :
-            code == "I" ? parseinteger(field, item, j) : parsereal(field, item, j, decimals; anycase)
+            code == "I" ? parseinteger(field, item, j; anycase) : parsereal(field, item, j, decimals; anycase)
+        #  (a number that the standard does not have is warned of once too, as is a fraction that an integer field does not keep, whatever the standard)
+        if code != "A" && !ismissing(values[j]) && !standardfield(code, item)
+            if !truncated && code == "I" && parsereal(field, item, j, 0; anycase) != values[j]
+                @warn "The number $(repr(item)) of field $(field.name) in row $j has a fraction, which an integer field does not have (Sect. 7.2.5). " *
+                    "The fractions of the numbers of the field are not read, as cfitsio reads them."
+                truncated = true
+            elseif !blanks && !nonstandard
+                @warn "The number $(repr(item)) of field $(field.name) in row $j is not a number of the standard (Sect. 7.2.5). The numbers of the " *
+                    "field are read as cfitsio reads them."
+                nonstandard = true
+            end
+        end
         if !silent && !ismissing(values[j]) && spaced(item)
             @warn "The number $(repr(item)) of field $(field.name) in row $j has spaces inside it, which the standard does not allow (Sect. 7.2.5). The " *
                 "numbers of the field are read without them, as cfitsio reads them."

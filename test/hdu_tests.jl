@@ -31,7 +31,7 @@
         keys = Dict{AbstractString, FITSFiles.ValueType}(key => value)
         message = "$key must be an integer, but its value is $(repr(value))" *
             (startswith(result, "so") ? ", " : ". ") * result
-        @test_logs (:warn, message) FITSFiles.verifycount!(keys, Regex("^$key\$"))
+        @test_logs (:warn, message) FITSFiles.verifytypes!(FITSFiles.COMMONTYPES, keys)
         @test get(keys, key, nothing) === (value === 2.0 ? 2 : isequal(value, "3") ? 3 : nothing)
     end
     integerkeys = [
@@ -41,8 +41,8 @@
         FITSFiles.ZTable => ["ZNAXIS1", "ZNAXIS2", "ZPCOUNT", "ZTILELEN", "ZTHEAP"]]
     for (type, keys) in integerkeys, key in [common; keys]
         for value in (2.5, 3.0, "two", true, missing)
-            #  (a word for the BLANK of an array is a warning, since the data are read without it)
-            key == "BLANK" && isequal(value, "two") && continue
+            #  (a BLANK of an array that is not a number is a warning, since the data are read without it)
+            key == "BLANK" && !(value isa AbstractFloat) && continue
             cards = Card{<:Any}[Card("SIMPLE", true), Card(key, value)]
             #  (a whole floating-point value of MJDREFI or JDREFI is a warning, which is tested below)
             key in ("MJDREFI", "JDREFI") && value === 3.0 && continue
@@ -149,15 +149,25 @@
     @test verified(Table, cards) === cards
     @test_throws ArgumentError("TNULL1 must be an integer, but its value is \"NULL\".") verified(Bintable, cards)
 
-    #  verifyinteger verifies the keywords of one dictionary that match the pattern
+    #  verifytypes! verifies the keywords of the dictionaries that are in the table, and an indexed keyword is listed with n
     dict(pairs...) = Dict{AbstractString, FITSFiles.ValueType}(pairs...)
-    @test FITSFiles.verifyinteger(dict("BITPIX" => 8, "NAXIS" => 0), r"^(BITPIX|NAXIS\d*)$") === nothing
-    @test FITSFiles.verifyinteger(dict("NAXIS" => 1.5), r"^BITPIX$") === nothing
-    @test FITSFiles.verifyinteger(dict(), r"^BITPIX$") === nothing
-    @test_throws ArgumentError("NAXIS2 must be an integer, but its value is 2.5.") FITSFiles.verifyinteger(
-        dict("BITPIX" => 8, "NAXIS2" => 2.5), r"^(BITPIX|NAXIS\d*)$")
-    @test_throws ArgumentError("MJDREFI must be an integer, but its value is 2.5.") FITSFiles.verifyinteger(
-        dict("MJDREFI" => 2.5), r"^MJDREFI$"; whole = true)
+    types = Dict{String, Tuple}("BITPIX" => FITSFiles.INTEGER, "NAXISn" => FITSFiles.INTEGER, "DATAMIN" => FITSFiles.LIMIT,
+        "MJDREFI" => FITSFiles.COMMONTYPES["MJDREFI"])
+    @test FITSFiles.verifytypes!(types, dict("BITPIX" => 8, "NAXIS1" => 0, "NAXIS" => 1.5, "OBJECT" => 1)) === nothing
+    @test FITSFiles.verifytypes!(types, dict()) === nothing
+    @test_throws ArgumentError("NAXIS2 must be an integer, but its value is 2.5.") FITSFiles.verifytypes!(types, dict("NAXIS2" => 2.5))
+    @test_throws ArgumentError("MJDREFI must be an integer, but its value is 2.5.") FITSFiles.verifytypes!(types, dict("MJDREFI" => 2.5))
+    #  each rule of a keyword is applied until one does not use the value
+    for (value, message) in (("two", "DATAMIN must be a number, but its value is \"two\", so it is not used."),
+        (true, "DATAMIN must be a number, but its value is true, so it is not used."))
+        keys = dict("DATAMIN" => value)
+        @test_logs (:warn, message) FITSFiles.verifytypes!(types, keys)
+        @test !haskey(keys, "DATAMIN")
+    end
+    #  an integer is a floating-point number without its decimal point (Sect. 4.2.4)
+    whole = dict("DATAMIN" => 2)
+    @test_logs FITSFiles.verifytypes!(types, whole)
+    @test whole["DATAMIN"] === 2
 
     #  the keywords that are verified are in the dictionary of the mandatory or of the reserved keywords that
     #  the verify! method of the type verifies
@@ -677,8 +687,7 @@
             @test_throws ArgumentError("BLANK must be an integer, but its value is 2.5.") HDU(type, data,
                 Card{<:Any}[Card("BLANK", 2.5)]; record = false)
             #  and the others are warnings, as they are for a read
-            @test_logs (:warn, "DATAMIN must be a floating-point number, but its value is the integer 3. It is read as it is.") HDU(
-                type, data, Card{<:Any}[Card("DATAMIN", 3)])
+            @test_logs HDU(type, data, Card{<:Any}[Card("DATAMIN", 3)])
             @test_logs (:warn, "BUNIT must be a units string (Sect. 4.3), but its value is \"furlongs/fortnight^x\". It is " *
                 "read as it is.") HDU(type, data, Card{<:Any}[Card("BUNIT", "furlongs/fortnight^x")])
             @test_logs (:warn, "ORIGIN must be a character string, but its value is 3. It is read as it is.") HDU(type, data,
