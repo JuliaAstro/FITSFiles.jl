@@ -230,6 +230,15 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			@test_throws ArgumentError HDU(type, missing, source.cards)
 		end
 		@test HDU(Image, missing, primaryhdu.cards).cards["XTENSION"] == "IMAGE   "
+		other = Card{<:Any}[Card("XTENSION", "FOREIGN"), Card("BITPIX", 8), Card("NAXIS", 0)]
+		for (cards, name) in ((HDU(ZImage, zeros(Int16, 8, 8)).cards, "a compressed image"), (HDU(Random, (data = Int16[1 2; 3 4],)).cards, "random groups"),
+			(other, "another extension"))
+			@test_throws "The cards are those of $name" HDU(Bintable, missing, cards)
+		end
+		#  random groups that are made with the cards of others have the BITPIX of their data
+		groups = HDU(Random, (data = Int16[1 2; 3 4],))
+		made = @test_logs (:warn, "BITPIX set to -32.") match_mode=:any HDU(Random, (data = Float32[1 2; 3 4],), groups.cards)
+		@test made.cards["BITPIX"] == -32
 	end
 
 	@testset "what cfitsio cannot read" begin
