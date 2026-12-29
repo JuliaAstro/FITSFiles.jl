@@ -46,16 +46,17 @@ function Base.write(io::IO, ::Type{Conform}, data::AbstractArray, format::DataFo
 end
 
 function verify!(::Type{Conform}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+    #  An IMAGE extension with another PCOUNT or GCOUNT is read as a Conform HDU (see `imagecounts`)
+    isequal(xtensionvalue(mankeys), "IMAGE") && !imagecounts(mankeys) && @problem "XTENSION is IMAGE, but PCOUNT is " *
+        "$(repr(get(mankeys, "PCOUNT", 0))) and GCOUNT is $(repr(get(mankeys, "GCOUNT", 1))), and an IMAGE extension has PCOUNT 0 and " *
+        "GCOUNT 1 (Sect. 7.1.1). It is read as a Conform HDU, and its data are not scaled."
+    #  A Conform HDU with SIMPLE is the primary HDU of a file that does not conform to the Standard
+    get(mankeys, "SIMPLE", true) === false && @problem "SIMPLE is F, so the file does not conform to the " *
+        "Standard (Sect. 4.4.1.1). The primary HDU is read as a Conform HDU, and its data are not scaled."
     cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Conform, cards,
         mankeys, reskeys)
     verifyarray(Conform, mankeys, reskeys)
-    #  A Conform HDU with SIMPLE is the primary HDU of a file that does not conform to the Standard
-    if haskey(mankeys, "SIMPLE")
-        mankeys["SIMPLE"] === false && @problem "SIMPLE is F, so the file does not conform to the " *
-            "Standard (Sect. 4.4.1.1). The primary HDU is read as a Conform HDU, and its data are not scaled."
-        cards = verifyconform(cards, mankeys)
-    end
-    haskey(mankeys, "XTENSION") && verifyextension(cards, mankeys)
+    haskey(mankeys, "XTENSION") && verifyextension(cards)
     cards
 end
 
@@ -93,46 +94,20 @@ end
 emptydata(::Type{Conform}, format::DataFormat, fields::ConformField; kwds...) =
     length(format.shape) > 0 && prod(format.shape) == 0 ? read(IOBuffer(UInt8[]), Conform, format, fields; kwds...) : missing
 
-"""
-	verifyconform(cards, mankeys)
+#  A conforming extension, and the primary HDU of a file that does not conform to the Standard (SIMPLE = F)
+mandatory(::Type{Conform}, mankeys::AbstractDict) = haskey(mankeys, "XTENSION") ?
+    (header = "an extension", section = "Sect. 4.4.1.2", ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXISn", "PCOUNT" => 0, "GCOUNT" => 1),
+        others = (), sequence = ()) :
+    (header = "the primary header", section = "Sect. 4.4.1.1", ordered = ("SIMPLE", "BITPIX", "NAXIS", "NAXISn"), others = (), sequence = ())
 
-Warn if the header of the primary HDU of a Conform HDU does not begin with SIMPLE, BITPIX, NAXIS, and the NAXISn keywords, in
-that order and with no other keyword between them (Sect. 4.4.1.1 of the standard), or if the values of
-these keywords are not in fixed format (Sect. 4.4.1), and return the cards unchanged. The file is read and
-written as it is, so the cards are not reordered or reformatted. The NAXIS value of `mankeys` must be
-valid, as `verifyarray` checks.
-"""
-function verifyconform(cards::Cards, mankeys::AbstractDict)
-	#  A header that is being created does not have the keywords yet, and is arranged when it is created.
-	haskey(mankeys, "SIMPLE") || return cards
-	required = vcat(["SIMPLE", "BITPIX", "NAXIS"], ["NAXIS$j" for j = 1:get(mankeys, "NAXIS", 0)])
-	verifyorder(cards, required)
-	verifyfixed(cards, required)
-end
+#  A conforming HDU that is made of cards without them has no axes
+assumed(::Type{Conform}) = ("BITPIX" => 32, "NAXIS" => 0)
 
-"""
-	verifyextension(cards, mankeys)
-
-Warn if the header of a conforming extension does not begin with XTENSION, BITPIX, NAXIS, the NAXISn, PCOUNT, and GCOUNT, in that order and with
-no other keyword between them (Sect. 4.4.1.2 of the standard), if the values of these keywords are not in fixed format (Sect. 4.4.1), or if PCOUNT or
-GCOUNT is missing, which are 0 and 1 then, and return the cards unchanged. The file is read and written as it is, so the cards are not reordered or
-reformatted. The NAXIS value of `mankeys` must be valid, as `verifyarray` checks.
-"""
-function verifyextension(cards::Cards, mankeys::AbstractDict)
-	#  The values of PCOUNT and GCOUNT are those that the data are read with if they are missing
-	for (key, value) in ("PCOUNT" => 0, "GCOUNT" => 1)
-		haskey(mankeys, key) || @problem "$key is missing, but it is a mandatory keyword of an extension (Sect. 4.4.1.2), and has the value " *
-			"$value. It is read as $value."
-	end
-	#  EXTEND and BLOCKED are keywords of the primary header only (Sects. 4.4.2.1 and 7.1.2)
+#  EXTEND and BLOCKED are keywords of the primary header only (Sects. 4.4.2.1 and 7.1.2)
+function verifyextension(cards::Cards)
 	for key in ("EXTEND", "BLOCKED")
 		haskey(cards, key) && @problem "$key must not appear in an extension header (Sect. 4.4.2.1). It is read as it is."
 	end
-	#  A keyword that is missing is warned about above, and is not in the order
-	required = filter(key -> haskey(mankeys, key), vcat(["XTENSION", "BITPIX", "NAXIS"], ["NAXIS$j" for j = 1:get(mankeys, "NAXIS", 0)],
-		["PCOUNT", "GCOUNT"]))
-	verifyorder(cards, required; section = "Sect. 4.4.1.2", names = "XTENSION, BITPIX, NAXIS, the NAXISn, PCOUNT, and GCOUNT")
-	verifyfixed(cards, required)
 end
 
 #  The keywords of an array, which the HDU verifies: BITPIX is one of the values of Table 8, NAXIS is from 0 to 999 and each
@@ -150,7 +125,7 @@ function verifyarray(::Type{Conform}, mankeys::AbstractDict, reskeys::AbstractDi
     verifyblank(mankeys, reskeys)
 end
 
-const CONFORMTYPES = merge(COMMONTYPES, ARRAYTYPES)
+const CONFORMTYPES = merge(COMMONTYPES, ARRAYTYPES, Dict{String, Tuple}("INHERIT" => LOGICAL))
 keywords(::Type{Conform}) = CONFORMTYPES
 
 #  The size of the data array, |BITPIX|/8 × NAXIS1 × ... × NAXISm bytes, is at most the largest integer, so

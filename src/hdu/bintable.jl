@@ -101,7 +101,6 @@ unchanged.
 """
 function parsedims(value::Union{AbstractString, Nothing}, j::Integer)
     isnothing(value) && return nothing
-    isempty(strip(value)) && return nothing
     dims = tdimshape(value)
     isnothing(dims) && @problem "TDIM$j is not of the form (l,m,n...), so it is ignored: $(repr(value))"
     dims
@@ -127,6 +126,7 @@ function Base.read(io::IO, ::Type{Bintable}, format::DataFormat,
     if record
         #  The records are the cells of the columns
         columns = readcolumns(io, format, fields, begpos; kwds...)
+        get(kwds, :scale, true) && foreach((field, column) -> verifylimits(field, column, "Sect. 7.3.2"), fields, columns)
         data = makerecords(Tuple(Symbol(field.name) for field in fields), map(cellsof, columns), N)
         #  The records that have fields of scaled floating-point values are written as the stored values
         scales = Dict{Symbol, Tuple{Any, Any}}(Symbol(field.name) => (field.scale, field.zero)
@@ -135,6 +135,7 @@ function Base.read(io::IO, ::Type{Bintable}, format::DataFormat,
         isempty(scales) || (data = ScaledTable(data, scales, stored))
     else
         columns = readcolumns(io, format, fields, begpos; kwds...)
+        get(kwds, :scale, true) && foreach((field, column) -> verifylimits(field, column, "Sect. 7.3.2"), fields, columns)
         data = (; [Symbol(field.name) => column for (field, column) in zip(fields, columns)]...)
     end
     #  The heap is not read, since the arrays of the fields are read from it, so the stream is at the end of the table and the heap, which
@@ -313,6 +314,9 @@ function verifydata(::Type{Bintable}, data::Union{NamedTuple, AbstractVector{<:N
     rows = data isa NamedTuple ? [size(column, 1) for column in data if column isa AbstractArray] : [length(data)]
     all(==(N), rows) || throw(ArgumentError("The data have $(join(unique(rows), " and ")) rows, but the table has NAXIS2 = $N " *
         "(Sect. 7.3.1). Make an HDU of the data to change the number of rows."))
+    for (k, field) in enumerate(fields)
+        (isnothing(field.dmin) && isnothing(field.dmax)) || verifylimits(field, physicalcolumn(data, field, k), "Sect. 7.3.2")
+    end
     variable = [field for field in fields if !isnothing(field.pntr)]
     isempty(variable) && return
     #  The largest number of elements of the arrays of a field is at most the emax of its TFORMn, which is guaranteed to be the
@@ -381,12 +385,6 @@ verifytime(::Type{Bintable}, cards) = verifytime(cards; table = true)
 function verify!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     #  A header that is being created does not have the keywords yet, and is arranged when it is created.
     created = !haskey(mankeys, "XTENSION")
-    #  The data cannot be read without BITPIX and NAXIS, which say how many axes there are (Sect. 7.3.1). A header with no TFIELDS has no
-    #  fields.
-    for key in ("BITPIX", "NAXIS")
-        created || haskey(mankeys, key) || throw(ArgumentError(
-            "$key is missing, but it is a mandatory keyword of a BINTABLE extension (Sect. 7.3.1)."))
-    end
     cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Bintable, cards,
         mankeys, reskeys)
     verifyrows(Bintable, mankeys)
@@ -410,32 +408,16 @@ function verifyunused(::Type{Bintable}, cards::Cards)
     end
 end
 
-#  The keywords that are in order and in fixed format, and the keywords of the fields (Sects. 4.4.1.2, 7.3.1, and 7.3.2)
+mandatory(::Type{Bintable}, mankeys::AbstractDict) = (header = "a BINTABLE extension", section = "Sect. 7.3.1", order = "Sects. 4.4.1.2 and 7.3.1",
+    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT" => 0, "GCOUNT" => 1, "TFIELDS" => (0 => "the table has no fields")), others = ("TFORMn",), sequence = ())
+
+#  The keywords that are not in a BINTABLE extension, and the keywords of the fields (Sects. 7.3.1 and 7.3.2)
 function verifykeys(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    #  PCOUNT and GCOUNT have the values 0 and 1 if they are missing, so the data can be read without them
-    for (key, value) in ("PCOUNT" => 0, "GCOUNT" => 1)
-        haskey(mankeys, key) || @problem "$key is missing, but it is a mandatory keyword of a BINTABLE extension " *
-            "(Sect. 7.3.1), and has the value $value. It is read as $value."
-    end
-    #  A header without TFIELDS has no fields
-    haskey(mankeys, "TFIELDS") || @problem "TFIELDS is missing, but it is a mandatory keyword of a BINTABLE extension (Sect. 7.3.1), and " *
-        "the table has no fields. It is read as 0."
-    #  The mandatory keywords are the first keywords, in order and in fixed format
-    required = filter(key -> haskey(mankeys, key), ["XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT", "GCOUNT", "TFIELDS"])
-    verifyorder(cards, required; section = "Sects. 4.4.1.2 and 7.3.1",
-        names = "XTENSION, BITPIX, NAXIS, NAXIS1, NAXIS2, PCOUNT, GCOUNT, and TFIELDS")
-    verifyfixed(cards, required)
     #  The keywords of the primary header, and of the physical blocks, are not in an extension (Sects. 4.4.1.1, 4.4.2.1, and 7.3.2)
     haskey(mankeys, "SIMPLE") && @problem "SIMPLE must not appear in an extension header (Sect. 4.4.1.1). It is read as it is."
     for key in ("EXTEND", "BLOCKED")
         haskey(reskeys, key) && @problem "$key must not appear in a BINTABLE extension header (Sects. 4.4.2.1 and 7.3.2). " *
             "It is read as it is."
-    end
-    #  INHERIT is a logical that is immediately after the mandatory keywords (Sect. 4.4.2.6 and Appendix K)
-    j = Base.findfirst("INHERIT", cards)
-    if !ismissing(j) && j != length(required) + 1
-        @problem "INHERIT must be the keyword immediately after the mandatory keywords, keyword $(length(required) + 1) " *
-            "of this header (Sect. 4.4.2.6 and Appendix K), but it is keyword $j. It is read as it is."
     end
     verifyfieldkeys(Bintable, mankeys, reskeys)
     cards
@@ -464,7 +446,7 @@ of rows, the NAXIS1 and the NAXIS2 of its header (Sect. 7.3.3 of the standard), 
 [`fits`](@ref)) is known without reading them. The number of rows is also the number of values of each column of the data, and TFIELDS is the
 number of columns. A header that does not have them has none, `(0, 0)`.
 """
-Base.size(hdu::HDU{Bintable}) = (get(getfield(hdu, :cards), "NAXIS1", 0), get(getfield(hdu, :cards), "NAXIS2", 0))
+Base.size(hdu::HDU{Bintable}) = (keyvalue(getfield(hdu, :cards), "NAXIS1", 0), keyvalue(getfield(hdu, :cards), "NAXIS2", 0))
 
 function DataFormat(::Type{Bintable}, data::Missing, mankeys::Dict{S, V}) where
     {S <: AbstractString, V <: ValueType}
@@ -1645,6 +1627,11 @@ end
 storedasis(field::BinaryField) = isnothing(field.scale) || field.type <: Union{Bool, BitVector, AbstractString} ||
     (field.scale == 1 && field.zero == 0 && !haskey(OFFSETTYPE, field.type))
 
+#  The values of the type of a field that is scaled are its stored values (see `storedvalues`), and those of a `ScaledTable` are physical
+isstored(field::BinaryField, value) = !storedasis(field) && typeof(value) == field.type
+physicalcolumn(data::ScaledTable, field::BinaryField, k::Integer) = haskey(data.scales, Symbol(field.name)) ?
+    columnof(data, field, k) : asphysical(field, columnof(data, field, k))
+
 #  The name of TNULLn, which is the undefined value, for the message of a value that is not missing and is stored as TNULLn
 blankname(field::BinaryField) = "TNULL of field $(field.name)"
 
@@ -1854,17 +1841,14 @@ end
 
 Verify the keywords that describe the fields of a binary table extension, and return the cards unchanged
 (Sect. 7.3.1 of the standard). It is an error, since the fields cannot be read, if TFIELDS
-is negative, or if TFORMn is missing for an n from 1 to TFIELDS. It is a warning, since the extra keywords
-are not used, if TFIELDS is more than 999, the maximum, or if TFORMn is present for an n greater than TFIELDS. A header with no TFIELDS is not verified.
+is negative. It is a warning, since the extra keywords are not used, if TFIELDS is more than 999, the maximum, or if TFORMn is present
+for an n greater than TFIELDS. A header with no TFIELDS is not verified, and a missing TFORMn is an error of `verifymandatory`.
 """
 function verifyfields!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict)
 	N = get(mankeys, "TFIELDS", nothing)
 	isnothing(N) && return cards
 	N < 0 && throw(ArgumentError("TFIELDS must be non-negative, but its value is $N."))
 	N > MAXBINTABLEFIELDS && @problem "TFIELDS $N is more than the maximum of $MAXBINTABLEFIELDS."
-	for j = 1:N
-		haskey(mankeys, "TFORM$j") || throw(ArgumentError("TFORM$j is missing, but TFIELDS is $N."))
-	end
 	for key in sort!(collect(keys(mankeys)))
 		m = match(r"^TFORM(\d+)$", key)
 		!isnothing(m) && Base.parse(Int, m[1]) > N &&

@@ -17,6 +17,7 @@ the format from data and then correct the header to match the data.
 """
 function verify!(type::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
 	verifytypes!(keywords(type), mankeys, reskeys)
+	verifymandatory(type, cards, mankeys, reskeys)
 	verifyrange(cards)
 	#  The level of an extension is 1 for the highest level, and the levels of the extensions below it have higher values
 	#  (Sect. 4.4.2.6)
@@ -63,12 +64,12 @@ end
 function verifyblank(mankeys::AbstractDict, reskeys::AbstractDict)
 	#  (a header that is being made has no BITPIX yet)
 	bitpix = get(mankeys, "BITPIX", nothing)
-	haskey(reskeys, "BLANK") && bitpix isa Integer && bitpix < 0 && @problem "BLANK is for integer data (a positive BITPIX) only (Sect. 4.4.2.5), so it is not used."
 	verifysentinel(reskeys, bitpix)
 end
 
 #  BLANK is the stored value of the undefined pixels, so it is a value of the integers of BITPIX
 function verifysentinel(reskeys::AbstractDict, bitpix)
+	haskey(reskeys, "BLANK") && bitpix isa Integer && bitpix < 0 && @problem "BLANK is for integer data (a positive BITPIX) only (Sect. 4.4.2.5), so it is not used."
 	blank = get(reskeys, "BLANK", nothing)
 	blank isa Integer && bitpix isa Integer && bitpix in (8, 16, 32, 64) || return nothing
 	type = BITS2TYPE[bitpix]
@@ -554,11 +555,88 @@ function verifyxtension!(cards::Cards)
 	cards
 end
 
+#  The mandatory keywords of a type of HDU (see `verifymandatory`), or nothing: those that are first in the header, in order, and those that are anywhere
+#  after them. An entry that is a pair has the value that a missing keyword is read with, or a pair of it and the reason for it, and a keyword
+#  without one cannot be missing
+mandatory(::Type{<:AbstractHDU}, mankeys::AbstractDict) = nothing
+
+const MAXAXES = 999
+
+#  The keyword whose value is the greatest index of an indexed keyword, and the greatest value that it can have. A header with a greater number of
+#  axes has no indexed keywords to look for, and the value is reported by the HDU. A count of fields has no limit here, since the first keyword
+#  that is missing is an error
+const INDEXCOUNTS = Dict("NAXISn" => ("NAXIS", MAXAXES), "ZNAXISn" => ("ZNAXIS", MAXAXES), "TFORMn" => ("TFIELDS", Inf),
+	"TBCOLn" => ("TFIELDS", Inf), "ZFORMn" => ("TFIELDS", Inf))
+
+#  The values of the mandatory keywords that the cards which an HDU is made of may leave out, whose keywords are made when it is created
+assumed(::Type{<:AbstractHDU}) = ()
+
+entryname(entry::AbstractString) = entry
+entryname(entry::Pair) = first(entry)
+
+missingkeyword(key::AbstractString, list) = throw(ArgumentError("$key is missing, but it is a mandatory keyword of $(list.header) ($(list.section))."))
+missingkeyword((key, value)::Pair, list) = missingkeyword(key => (value => "has the value $value"), list)
+missingkeyword((key, (value, reason))::Pair{String, <:Pair}, list) = @problem "$key is missing, but it is a mandatory keyword of " *
+	"$(list.header) ($(list.section)), and $reason. It is read as $value."
+
+#  The keywords of the entries that the header has, with a warning or an error for those that it does not have
+function presentkeywords(entries, list, mankeys::AbstractDict, reskeys::AbstractDict)
+	found = String[]
+	has(key) = haskey(mankeys, key) || haskey(reskeys, key)
+	for entry in entries
+		index = get(INDEXCOUNTS, entryname(entry), nothing)
+		if isnothing(index)
+			has(entryname(entry)) ? push!(found, entryname(entry)) : missingkeyword(entry, list)
+		else
+			count, greatest = index
+			n = get(() -> get(reskeys, count, 0), mankeys, count)
+			for j = 1:(n > greatest ? 0 : n)
+				key = chop(entryname(entry)) * string(j)
+				has(key) || throw(ArgumentError("$key is missing, but $count is $n."))
+				push!(found, key)
+			end
+		end
+	end
+	found
+end
+
+#  The mandatory keywords of a header that is read, or written, are all present, and those of Sects. 4.4 and 7 are in order and in fixed format. A header
+#  that is being made does not have the first keyword of its type, SIMPLE or XTENSION, yet, and is arranged when it is created
+function verifymandatory(type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+	list = mandatory(type, mankeys)
+	isnothing(list) && return nothing
+	haskey(mankeys, isempty(list.ordered) ? "XTENSION" : entryname(first(list.ordered))) || return nothing
+	ordered = presentkeywords(list.ordered, list, mankeys, reskeys)
+	others = presentkeywords(list.others, list, mankeys, reskeys)
+	isempty(list.ordered) && return nothing
+	#  (a keyword that is missing is reported above, and is not in the order)
+	filter!(key -> haskey(cards, key), ordered)
+	names = [endswith(entryname(entry), "n") ? "the $(entryname(entry))" : entryname(entry) for entry in list.ordered]
+	verifyorder(cards, ordered; section = get(list, :order, list.section), names = get(list, :names, join(names, ", ", ", and ")))
+	verifyfixed(cards, [ordered; others])
+	verifysequence(governing(), cards, list)
+	#  INHERIT is immediately after the mandatory keywords of an extension (Sect. 4.4.2.6 and Appendix K)
+	j = Base.findfirst("INHERIT", cards)
+	haskey(mankeys, "XTENSION") && !ismissing(j) && j != length(ordered) + 1 && @problem "INHERIT must be the keyword immediately after " *
+		"the mandatory keywords, keyword $(length(ordered) + 1) of this header (Sect. 4.4.2.6 and Appendix K), but it is keyword $j. " *
+		"It is read as it is."
+	nothing
+end
+
+#  The order of the keywords that are anywhere after those that are first, which only the standard requires
+verifysequence(::Standard, cards::Cards, list) = nothing
+function verifysequence(::FITSv4, cards::Cards, list)
+	places = [j for j in (Base.findfirst(key, cards) for key in list.sequence) if !ismissing(j)]
+	issorted(places) || @problem "$(join(list.sequence, ", ", ", and ")) are not in that order, which $(list.header) has them in " *
+		"($(list.section)). The cards are not reordered."
+	nothing
+end
+
 """
 	verifyorder(cards, required)
 
 Warn at the first of the first cards that is not the keyword in the same place of `required`, and return the
-cards unchanged (see [`verifyprimary`](@ref)). The keywords `section` and `names` are the section of the standard and
+cards unchanged. The keywords `section` and `names` are the section of the standard and
 the names of the keywords that the warning gives.
 """
 function verifyorder(cards::Cards, required::AbstractVector{<:AbstractString};
@@ -579,8 +657,7 @@ end
 """
 	verifyfixed(cards, required)
 
-Warn if the value of a card of the keywords `required` is not in fixed format, and return the cards unchanged
-(see [`verifyprimary`](@ref)).
+Warn if the value of a card of the keywords `required` is not in fixed format, and return the cards unchanged.
 """
 function verifyfixed(cards::Cards, required::AbstractVector{<:AbstractString})
 	#  The cards that are in fixed format, which are almost all of them, are left out first, and the keywords are compared without making a string of each (see `samekey`)

@@ -34,6 +34,12 @@
 - With the default standard, `strict` of `fits` and `read` is false, so a number with a lower case exponent letter is a number and not an invalid card.
 - A HIERARCH keyword with lower case or dots is a warning, and is refused when it is written, only with `standard = :fitsv4`.
 - A record that cannot be read, or a mandatory keyword that is repeated, is now a warning when it is read, and an error when it is written, unless `check = false`.
+- The mandatory keywords of every HDU are checked to be present, in order, and in fixed format. `TFORMn` and `TBCOLn` must be in fixed format, `INHERIT` must be
+  immediately after the mandatory keywords of any extension, and, with `standard = :fitsv4`, `GROUPS`, `PCOUNT`, and `GCOUNT` of random groups must be in order.
+- A mandatory keyword, or a keyword of a compression, that is repeated has the value of its first card, as CFITSIO has it. It had that of its last.
+- A conforming extension without `BITPIX` or `NAXIS` is an error. It was read as 32-bit integers with no axes.
+- The data of binary tables, as of ASCII tables, are checked against `TDMINn` and `TDMAXn`, and data outside them are an error when they are written, unless
+  `check = false`. A table that is not changed is written as it was read.
 - `ZHECKSUM` and `ZDATASUM` of a compressed image or table are made again when its data are changed or `checksum = true` is given to `write`. They were those of the data before the change.
 - A keyword `FZALGOR`, `FZALGn`, or `FZTILELN` with a value that cannot be obeyed is disregarded with a warning, and is not an error (Sect. 10.3.3). With `standard = :cfitsio`, `GZIP` is `GZIP_1`, and `FZTILELN` may be a string.
 - A binary table whose cards give an integer `TFORMn` with `TSCALn` or `TZEROn` keeps it for floating-point values, which are written as integers of that type.
@@ -62,6 +68,11 @@
 
 ### Fixed
 
+- A `BYTEPIX`, `BLOCKSIZE`, `SMOOTH`, or `SCALE` of a compressed image of the wrong type, a `BLANK` of a floating-point compressed image, an `INHERIT` of a conforming
+  extension that is not a logical, and a blank `TDIMn` are warnings. They were silent.
+- An IMAGE extension with a `PCOUNT` other than 0 or a `GCOUNT` other than 1 is not written, unless `check = false`.
+- With `standard = :fitsv4`, a conforming extension with `naxis` in lower case lost its data when read, and was a `MethodError` when written. It is an error.
+- With `standard = :lenient`, a mandatory integer of a record without `= ` is read, and a header that has one is written as it was with `check = false`.
 - The integers of a header are limited to those of an `Int64` (Sect. 4.2.3), except `BZERO`, `TZEROn`, and `PZEROn`, which are 2^63 for unsigned 64-bit integers. A larger one is a warning when read or made, and an error when written, unless `check = false`. `standard = :lenient` takes it. The integer fields of an ASCII table are not limited.
 - Random groups whose `PCOUNT` is more than 999, and more parameters than the bytes of the file hold, are an `ArgumentError`. Reading a header such as `PCOUNT = 999999999` hung.
 - A `DATAMIN`, `DATAMAX`, `TDMINn`, `TDMAXn`, `TLMINn`, or `TLMAXn` that is not a number, e.g., one without a value, is a warning when it is read, and is not used. The file could not be read.

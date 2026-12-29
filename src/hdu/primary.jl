@@ -30,17 +30,14 @@ function verify!(::Type{Primary}, cards::Cards, mankeys::AbstractDict, reskeys::
     cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Primary, cards,
         mankeys, reskeys)
     verifyarray(Primary, mankeys, reskeys)
-    #  BITPIX and NAXIS describe the data, so the data cannot be read without them (Sect. 4.4.1.1). A header that is being
-    #  created does not have the keywords yet, and is arranged when it is created.
-    for key in ("BITPIX", "NAXIS")
-        !haskey(mankeys, "SIMPLE") || haskey(mankeys, key) || throw(ArgumentError(
-            "$key is missing, but it is a mandatory keyword of the primary header (Sect. 4.4.1.1)."))
-    end
     verifyprimarykeys(reskeys)
     verifygroups(mankeys)
     verifywcs(cards)
-    verifyprimary(cards, mankeys)
+    cards
 end
+
+mandatory(::Type{Primary}, mankeys::AbstractDict) = (header = "the primary header", section = "Sect. 4.4.1.1",
+    ordered = ("SIMPLE", "BITPIX", "NAXIS", "NAXISn"), others = (), sequence = ())
 
 #  The signature of random groups is GROUPS of T and NAXIS1 of 0 (Sect. 6.1.1). A header that has one of them and not the other
 #  is not random groups, and is read as a primary array, whose data are the NAXISn, and not the groups of PCOUNT parameters
@@ -96,23 +93,6 @@ function createcards!(::Type{Primary}, format::DataFormat,
     fields::AbstractField, cards::Cards; kwds...)
 
     offsetcards!(arrangecards!(cards, ["SIMPLE" => true; shapekeys(Primary, format)]), fields)
-end
-
-"""
-	verifyprimary(cards, mankeys)
-
-Warn if the header of a primary HDU does not begin with SIMPLE, BITPIX, NAXIS, and the NAXISn keywords, in
-that order and with no other keyword between them (Sect. 4.4.1.1 of the standard), or if the values of
-these keywords are not in fixed format (Sect. 4.4.1), and return the cards unchanged. The file is read and
-written as it is, so the cards are not reordered or reformatted. The NAXIS value of `mankeys` must be
-valid, as `verifyarray` checks.
-"""
-function verifyprimary(cards::Cards, mankeys::AbstractDict)
-	#  A header that is being created does not have the keywords yet, and is arranged when it is created.
-	haskey(mankeys, "SIMPLE") || return cards
-	required = vcat(["SIMPLE", "BITPIX", "NAXIS"], ["NAXIS$j" for j = 1:get(mankeys, "NAXIS", 0)])
-	verifyorder(cards, required)
-	verifyfixed(cards, required)
 end
 
 """

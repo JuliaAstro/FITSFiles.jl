@@ -966,7 +966,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 	@testset "reserved keywords of another type" begin
 		for (bytes, message) in ((file(bintable(("1J",), 4, 1, val("ZIMAGE", 1.5)), zeros(UInt8, 4)), "ZIMAGE must be a logical"),
 				(file(asciitable(("I4",), (1,), 4, 1, val("INHERIT", 1.5)), Vector{UInt8}("  12"); byte = 0x20), "INHERIT must be a logical"),
-				(file(extension("IMAGE", (2,), val("XTENSION", 1.5)), UInt8[1, 2]), "XTENSION must be a character string"),
+				(file(extension("IMAGE", (2,), val("XTENSION", 1.5)), UInt8[1, 2]), "\"XTENSION\" appears more than once"),
 				(img(val("BLANK", "T")), "BLANK must be an integer, but its value is true"))
 			hdus, log = logged(bytes)
 			@test occursin(message, log)

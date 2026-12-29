@@ -236,11 +236,6 @@ verifytime(::Type{Table}, cards) = verifytime(cards; table = true)
 function verify!(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     #  A header that is being created does not have the keywords yet, and is arranged when it is created.
     created = !haskey(mankeys, "XTENSION")
-    #  The data cannot be read without BITPIX and NAXIS (Sect. 7.2.1)
-    for key in ("BITPIX", "NAXIS")
-        created || haskey(mankeys, key) || throw(ArgumentError(
-            "$key is missing, but it is a mandatory keyword of a TABLE extension (Sect. 7.2.1)."))
-    end
     cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Table, cards,
         mankeys, reskeys)
     verifyrows(Table, mankeys)
@@ -255,21 +250,12 @@ function verify!(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::Ab
     verifykeys(Table, cards, mankeys, reskeys)
 end
 
-#  The keywords that are in order and in fixed format, and the keywords of the fields (Sects. 4.4.1.2, 7.2.1, and 7.2.2)
+mandatory(::Type{Table}, mankeys::AbstractDict) = (header = "a TABLE extension", section = "Sect. 7.2.1", order = "Sects. 4.4.1.2 and 7.2.1",
+    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT" => 0, "GCOUNT" => 1, "TFIELDS" => (0 => "the table has no fields")), others = ("TFORMn", "TBCOLn"),
+    sequence = ())
+
+#  The keywords that are not in a TABLE extension, and the keywords of the fields (Sects. 7.2.1 and 7.2.2)
 function verifykeys(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    #  PCOUNT and GCOUNT have the values 0 and 1 if they are missing, so the data can be read without them
-    for (key, value) in ("PCOUNT" => 0, "GCOUNT" => 1)
-        haskey(mankeys, key) || @problem "$key is missing, but it is a mandatory keyword of a TABLE extension " *
-            "(Sect. 7.2.1), and has the value $value. It is read as $value."
-    end
-    #  A header without TFIELDS has no fields
-    haskey(mankeys, "TFIELDS") || @problem "TFIELDS is missing, but it is a mandatory keyword of a TABLE extension (Sect. 7.2.1), and " *
-        "the table has no fields. It is read as 0."
-    #  The mandatory keywords are the first keywords, in order and in fixed format
-    required = filter(key -> haskey(mankeys, key), ["XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT", "GCOUNT", "TFIELDS"])
-    verifyorder(cards, required; section = "Sects. 4.4.1.2 and 7.2.1",
-        names = "XTENSION, BITPIX, NAXIS, NAXIS1, NAXIS2, PCOUNT, GCOUNT, and TFIELDS")
-    verifyfixed(cards, required)
     #  The keywords of the primary header, and of the physical blocks, are not in an extension (Sects. 4.4.1.1, 4.4.2.1, and 7.2.2)
     haskey(mankeys, "SIMPLE") && @problem "SIMPLE must not appear in an extension header (Sect. 4.4.1.1). It is read as it is."
     for key in ("EXTEND", "BLOCKED")
@@ -325,16 +311,12 @@ function verifyfields!(::Type{Table}, cards::Cards, mankeys::AbstractDict; creat
 	row = get(mankeys, "NAXIS1", nothing)
 	for j = 1:N
 		form = get(mankeys, "TFORM$j", nothing)
-		if isnothing(form)
-			created || throw(ArgumentError("TFORM$j is missing, but TFIELDS is $N."))
-		else
+		if !isnothing(form)
 			form isa AbstractString || throw(ArgumentError("TFORM$j must be a character string, but its value is $(repr(form))."))
 			tableformat(form, "TFORM$j")
 		end
 		start = get(mankeys, "TBCOL$j", nothing)
-		if isnothing(start)
-			created || throw(ArgumentError("TBCOL$j is missing, but TFIELDS is $N."))
-		else
+		if !isnothing(start)
 			start >= 1 || throw(ArgumentError(
 				"TBCOL$j must be at least 1, the first column of a row, but its value is $start."))
 			if !created && !isnothing(form) && row isa Integer
@@ -465,6 +447,9 @@ function verifydata(::Type{Table}, data::Union{AbstractArray, Tuple, NamedTuple}
                 "NAXIS2 = $N (Sect. 7.2.1)."))
         end
     end
+    for (k, field) in enumerate(fields)
+        (isnothing(field.dmin) && isnothing(field.dmax)) || verifylimits(field, physicalcolumn(data, field, k), "Sect. 7.2.2")
+    end
     nothing
 end
 
@@ -551,7 +536,7 @@ rows, the NAXIS1 and the NAXIS2 of its header (Sect. 7.2.3 of the standard), so 
 [`fits`](@ref)) is known without reading them. The number of rows is also the number of values of each column of the data, and TFIELDS is the
 number of columns. A header that does not have them has none, `(0, 0)`.
 """
-Base.size(hdu::HDU{Table}) = (get(getfield(hdu, :cards), "NAXIS1", 0), get(getfield(hdu, :cards), "NAXIS2", 0))
+Base.size(hdu::HDU{Table}) = (keyvalue(getfield(hdu, :cards), "NAXIS1", 0), keyvalue(getfield(hdu, :cards), "NAXIS2", 0))
 
 function DataFormat(::Type{Table}, data::Missing, mankeys::Dict{S, V}) where
     {S<:AbstractString, V<:ValueType}
@@ -869,18 +854,57 @@ function verifyrange(field::TableField, column::AbstractVector)
     compact(x::BigInt) = typemin(Int64) <= x <= typemax(Int64) ? Int64(x) : x
     physical(x) = exact ? compact(BigInt(x) + (field.zero == 0 ? 0 : field.zero)) : field.zero + field.scale * Float64(x)
     lo, hi = minmax(physical(lo), physical(hi))
+    verifylimits(field, lo, hi, "Sect. 7.2.2")
+end
+
+#  The smallest and the largest physical value of a column of a field are not less than TDMINn and not more than TDMAXn
+function verifylimits(field::AbstractField, lo, hi, section::AbstractString)
     number(x) = x isa Integer ? x : tablefloat(x)
     for (name, bound, value, less) in (("TDMIN", field.dmin, lo, true), ("TDMAX", field.dmax, hi, false))
         isnothing(bound) && continue
         bound = number(bound)
         outside = less ? value < bound : value > bound
         outside && !(bound isa AbstractFloat || value isa AbstractFloat ? isapprox(value, bound; rtol = 1e-6) : false) &&
-            @warn "$name of field $(field.name), $bound, is $(less ? "more" : "less") than the $(less ? "smallest" : "largest") value of " *
-                "the field, $value, but $name is the $(less ? "minimum" : "maximum") " *
-                "physical value of the column (Sect. 7.2.2). It is read as it is."
+            @problem "$name of field $(field.name), $bound, is $(less ? "more" : "less") than the $(less ? "smallest" : "largest") value of " *
+                "the field, $value, but $name is the $(less ? "minimum" : "maximum") physical value of the column ($section). " *
+                "It is read as it is."
     end
     nothing
 end
+
+#  The same of a column of physical values, whose rows may be arrays
+function verifylimits(field::AbstractField, column, section::AbstractString)
+    (isnothing(field.dmin) && isnothing(field.dmax)) && return nothing
+    limits = extremes(nothing, column)
+    isnothing(limits) || verifylimits(field, limits..., section)
+end
+
+#  The smallest and the largest of the real numbers of the values, or nothing. The undefined values are not among them
+extremes(limits, value) = limits
+extremes(limits, values::AbstractArray) = foldl(extremes, values; init = limits)
+function extremes(limits, value::Real)
+    (value isa Bool || isnan(value)) && return limits
+    isnothing(limits) ? (value, value) : (min(limits[1], value), max(limits[2], value))
+end
+
+#  The column of field `k` of named columns, of a tuple of columns, or of records, or nothing
+columnof(data::NamedTuple, field::AbstractField, k::Integer) = get(data, Symbol(field.name), nothing)
+columnof(data::Tuple, field::AbstractField, k::Integer) = k <= length(data) ? data[k] : nothing
+function columnof(data::AbstractArray, field::AbstractField, k::Integer)
+    name = Symbol(field.name)
+    all(record -> record isa NamedTuple && haskey(record, name), data) ? [record[name] for record in data] : nothing
+end
+columnof(data, field::AbstractField, k::Integer) = nothing
+
+#  The physical values of the column of field `k` of data that are written, whose stored values are those that the writer takes as they are
+physicalcolumn(data, field::AbstractField, k::Integer) = asphysical(field, columnof(data, field, k))
+asphysical(field::AbstractField, value) = isstored(field, value) ? field.zero + field.scale * value : value
+asphysical(field::AbstractField, values::ScaledArray) = values
+asphysical(field::AbstractField, values::AbstractArray) = map(value -> asphysical(field, value), values)
+
+#  The integers of an ASCII table are stored values, and the other numbers of a field that is not of integers (see `storedreal`)
+isstored(field::TableField, value) = !isnothing(field.scale) && !isnothing(field.zero) && value isa Real && !(value isa Bool) &&
+    (value isa Integer || tableformat(field.form)[1] != "I")
 
 function Base.read(io::IO, ::Type{Table}, format::DataFormat, fields::Vector{TableField};
     record::Bool = false, scale::Bool = true, blanks::Bool = false, nulls::Bool = false, anycase::Bool = false, kwds...)
