@@ -21,6 +21,8 @@ const WCSTIMEUNITS = ["s", "d", "a", "cy", "min", "h", "yr", "ta", "Ba"]
 
 #  The time reference direction is the names of the longitude and latitude (Sect. 9.2.4)
 const WCSTIMEDIRECTION = r"^[^,]+,[^,]+$"
+#  The Julian Date of the Modified Julian Date 0
+const WCSMJDZERO = 2400000.5
 #  The two forms of the coordinates of the observatory, of which a header has one (Sect. 9.2.3)
 const WCSGEOCENTRIC = ["OBSGEO-X", "OBSGEO-Y", "OBSGEO-Z"]
 const WCSGEODETIC = ["OBSGEO-B", "OBSGEO-L", "OBSGEO-H"]
@@ -46,27 +48,29 @@ timeaxes(wcs::Union{WCS, NamedTuple}) = [i for (i, ctype) in enumerate(wcs.ctype
     timereference(wcs::WCS)
 
 The reference time of the time keywords of a [`WCS`](@ref) in Modified Julian Date, as the integer part and the fractional part, so that the precision is not lost (Sect. 9.2.2):
-`MJDREF`, or `MJDREFI` and `MJDREFF`, if the WCS has them, else `JDREF`, or `JDREFI` and `JDREFF`, else `DATEREF`, else 0.0. The single value has precedence over the
-parts. The time offset TIMEOFFS is not added.
+`MJDREF`, or `MJDREFI` and `MJDREFF`, if the WCS has them, else `JDREF`, or `JDREFI` and `JDREFF`, else `DATEREF`, else 0.0. Both parts have precedence over the single
+value, and the single value over one part. The time offset TIMEOFFS is not added.
 """
 function timereference(wcs::Union{WCS, NamedTuple})
     time = wcs.time
-    function parts(single, integer, fraction)
-        haskey(time, single) && return Float64(time[single])
-        (haskey(time, integer) || haskey(time, fraction)) ? get(time, integer, 0.0) + get(time, fraction, 0.0) : nothing
+    #  The terms that add up to the reference time of the single value, or of the integer and fractional parts
+    function terms(single, integer, fraction)
+        haskey(time, single) && !(haskey(time, integer) && haskey(time, fraction)) && return (Float64(time[single]),)
+        haskey(time, integer) || haskey(time, fraction) ? (get(time, integer, 0.0), get(time, fraction, 0.0)) : nothing
     end
-    mjd = parts("MJDREF", "MJDREFI", "MJDREFF")
+    mjd = terms("MJDREF", "MJDREFI", "MJDREFF")
     if isnothing(mjd)
-        jd = parts("JDREF", "JDREFI", "JDREFF")
-        mjd = isnothing(jd) ? nothing : jd - 2400000.5
+        jd = terms("JDREF", "JDREFI", "JDREFF")
+        isnothing(jd) || (mjd = (jd..., -WCSMJDZERO))
     end
     if isnothing(mjd) && haskey(time, "DATEREF")
-        mjd = datetomjd(time["DATEREF"])
+        date = datetomjd(time["DATEREF"])
+        isnothing(date) || (mjd = (date,))
     end
     isnothing(mjd) && return (0, 0.0)
-    #  (the integer parts are kept apart when they are given)
-    integer = floor(Int, mjd)
-    integer, mjd - integer
+    #  (the integer and fractional parts of the terms are added apart, so that the precision is not lost)
+    fraction = sum(term - floor(term) for term in mjd)
+    sum(term -> floor(Int, term), mjd) + floor(Int, fraction), fraction - floor(fraction)
 end
 
 #  The time keywords of the cards that have them, with the problems that they have in an image (Sect. 9). The keywords of a table, which has the form of a column, are those of the column

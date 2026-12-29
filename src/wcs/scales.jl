@@ -74,7 +74,7 @@ const WCSUTCSTART = 2436934.5
 #  The conversions of UTC and TAI of SOFA, whose two-part Julian dates are those of the instants, which are an error before the UTC has a definition, instead of the
 #  failed assertion of SOFA
 function checkutc(jd)
-    sum(jd) >= WCSUTCSTART || throw(ArgumentError("The Modified Julian Date $(sum(jd) - 2400000.5) is before 1960-01-01 (36934), from which the UTC of SOFA is defined, " *
+    sum(jd) >= WCSUTCSTART || throw(ArgumentError("The Modified Julian Date $(sum(jd) - WCSMJDZERO) is before 1960-01-01 (36934), from which the UTC of SOFA is defined, " *
         "so it cannot be converted to or from another time scale."))
     jd
 end
@@ -234,7 +234,7 @@ function retime(wcs::WCS; scale = nothing, unit = nothing, position = nothing, d
             n = unitvector(Float64(direction[1]), Float64(direction[2]))
         end
     end
-    shift = TimeShift(i, from, to, WCSTIMEUNITSECONDS[currentunit], WCSTIMEUNITSECONDS[newunit], (2400000.5 + mjd, fraction), context, fromposition, toposition, n)
+    shift = TimeShift(i, from, to, WCSTIMEUNITSECONDS[currentunit], WCSTIMEUNITSECONDS[newunit], (WCSMJDZERO + mjd, fraction), context, fromposition, toposition, n)
     fields = Any[keywordsof(wcs)...]
     names = fieldnames(WCS)
     #  (the keywords of the time axis are the unit, and the scale, which the coordinate type has, or TIMESYS if the coordinate type is TIME)

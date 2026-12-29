@@ -197,7 +197,7 @@ absent), `MJDREF`, `JDREF`, `DATEREF`, and the parts `MJDREFI`, `MJDREFF`, `JDRE
 `MJD-BEG`, `MJD-END`, `TSTART`, `TSTOP`, `XPOSURE`, `TELAPSE`, `JEPOCH`, `BEPOCH`, the geodetic position of the observatory `OBSGEO-B`, `OBSGEO-L`, `OBSGEO-H`, and `OBSORBIT`. A value that
 is not of its type is a warning and is not used, and so is a reference position that is not one of Table 31, a unit that is not one of Table 34, and the `TIMEOFFS`, `TIMEDEL`, and
 `TIMEPIXR` keywords, which are for tables, in an image. The keywords that are already fields of the WCS, `DATE-OBS`, `MJD-OBS`, `DATE-AVG`, `MJD-AVG`, and `OBSGEO-X`, `-Y`, and `-Z`,
-stay where they are. These keywords are verified in every header, with or without a WCS. The reference time is the single value if there is one, else the parts, and `MJDREF` has precedence over `JDREF`, which has it over `DATEREF`;
+stay where they are. These keywords are verified in every header, with or without a WCS. The reference time is the integer and fractional parts if the header has both, else the single value, else the one part, and `MJDREF` has precedence over `JDREF`, which has it over `DATEREF`;
 [`timereference`](@ref) gives it in MJD, as the integer part and the fractional part, so that the precision is not lost.
 
 ```julia
