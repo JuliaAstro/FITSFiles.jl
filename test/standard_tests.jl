@@ -1128,6 +1128,13 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		wcs = hdus[1].wcs.default
 		@test wcs.cunit == ["deg", "deg"] && wcs.crval == [10.0, 20.0] && wcs.cdelt == [1.0, 1.0] && wcs([0.0, 0.0]) ≈ [10.0, 20.0]
 		@test written(hdus) == bytes
+
+		#  a unit that is not of angle is read as degrees
+		bytes = vcat(block(val("SIMPLE", "T"), axes[1:6]..., str("CUNIT1", "m"), axes[8:end]...), fill_(UInt8[1]))
+		hdus, log = logged(bytes)
+		@test occursin("CUNIT1 is \"m\", but celestial coordinates are in degrees", log)
+		@test hdus[1].wcs.default.crval == [36000.0, 20.0]
+		@test written(hdus) == bytes
 	end
 
 	@testset "FELO of AIPS without a frame" begin
@@ -1153,6 +1160,9 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus = logged(bytes)[1]
 			copied = HDU(FITSFiles.Conform, hdus[2].data, hdus[2].cards)
 			@test written([hdus[1], copied]) == bytes
+			#  data of another shape than the cards have their own shape, without the parameters of the heap
+			other = HDU(FITSFiles.Conform, UInt8[5, 6, 7], hdus[2].cards)
+			@test size(other) == (3,) && other.cards["PCOUNT"] == 0 && fits(IOBuffer(written([hdus[1], other])))[2].data == [5, 6, 7]
 		end
 		@test_throws ArgumentError HDU(FITSFiles.Conform, ["a"], [Card("XTENSION", "FOREIGN")])
 	end

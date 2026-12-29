@@ -63,6 +63,7 @@ function verify!(::Type{Conform}, cards::Cards, format::DataFormat,
     mankeys::AbstractDict)
 
     verifyshape!(cards, mankeys, format)
+    verifycounts!(cards, mankeys, format)
 end
 
 FieldFormat(::Type{Conform}, format::DataFormat, reskeys::AbstractDict, data::Union{Missing, AbstractArray}) =
