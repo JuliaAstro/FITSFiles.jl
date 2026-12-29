@@ -555,10 +555,10 @@ function verifyxtension!(cards::Cards)
 	cards
 end
 
-#  The mandatory keywords of a type of HDU (see `verifymandatory`), or nothing: those that are first in the header, in order, and those that are anywhere
+#  The mandatory keywords of a type of HDU (see `verifymandatory`): those that are first in the header, in order, and those that are anywhere
 #  after them. An entry that is a pair has the value that a missing keyword is read with, or a pair of it and the reason for it, and a keyword
 #  without one cannot be missing
-mandatory(::Type{<:AbstractHDU}, mankeys::AbstractDict) = nothing
+function mandatory end
 
 const MAXAXES = 999
 
@@ -604,7 +604,6 @@ end
 #  that is being made does not have the first keyword of its type, SIMPLE or XTENSION, yet, and is arranged when it is created
 function verifymandatory(type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
 	list = mandatory(type, mankeys)
-	isnothing(list) && return nothing
 	haskey(mankeys, isempty(list.ordered) ? "XTENSION" : entryname(first(list.ordered))) || return nothing
 	ordered = presentkeywords(list.ordered, list, mankeys, reskeys)
 	others = presentkeywords(list.others, list, mankeys, reskeys)

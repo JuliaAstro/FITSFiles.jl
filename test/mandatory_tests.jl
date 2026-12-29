@@ -165,4 +165,39 @@
             @test_logs rewritten(within)
         end
     end
+
+    @testset "column limits of the forms of data" begin
+        scaled(tscal, tzero) = Card{<:Any}[Card("TSCAL1", tscal), Card("TZERO1", tzero), Card("TDMAX1", 9.0)]
+        refused(hdus) = @testthrows ArgumentError "TDMAX of field" rewritten(hdus)
+
+        #  tuples of columns, records, and columns with undefined values
+        for type in (Bintable, Table), (within, outside) in (
+                ((Int32[1, 4],), (Int32[1, 8],)),
+                ([(a = Int32(1),), (a = Int32(4),)], [(a = Int32(1),), (a = Int32(8),)]),
+                ([(Int32(1),), (Int32(4),)], [(Int32(1),), (Int32(8),)]),
+                ((a = [missing, Int32(4)],), (a = [missing, Int32(8)],)))
+            cards = [scaled(2, 1); Card("TNULL1", type == Table ? "" : -1)]
+            refused([HDU(Primary), HDU(type, outside, cards)])
+            @test_logs rewritten([HDU(Primary), HDU(type, within, cards)])
+        end
+
+        #  the rows of a table, whose fields the cards describe
+        cards = Card{<:Any}[Card("XTENSION", "TABLE"), Card("BITPIX", 8), Card("NAXIS", 2), Card("NAXIS1", 5), Card("NAXIS2", 2),
+            Card("PCOUNT", 0), Card("GCOUNT", 1), Card("TFIELDS", 1), Card("TFORM1", "I5"), Card("TBCOL1", 1), Card("TDMAX1", 9)]
+        @test_logs rewritten([HDU(Primary), HDU(Table, ["    1", "    4"], cards)])
+
+        #  a column of a file that has physical values, which are changed
+        hdus = reading(rewritten([HDU(Primary), HDU(Bintable, (a = Float32[1, 4],), scaled(0.5, 1.0))]))
+        hdus[2].data.a[2] = 17
+        refused(hdus)
+
+        #  records of a file that are scaled, with a field that is not
+        cards = [scaled(0.5, 1.0); Card("TDMAX2", 9)]
+        bytes = rewritten([HDU(Primary), HDU(Bintable, (a = Float32[1, 4], b = Int32[1, 4]), cards)])
+        for changed in ((a = 17.0, b = Int32(4)), (a = 4.0, b = Int32(17)))
+            hdus = reading(bytes; record = true)
+            hdus[2].data[2] = changed
+            refused(hdus)
+        end
+    end
 end

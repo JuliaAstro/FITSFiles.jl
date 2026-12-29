@@ -890,11 +890,10 @@ end
 #  The column of field `k` of named columns, of a tuple of columns, or of records, or nothing
 columnof(data::NamedTuple, field::AbstractField, k::Integer) = get(data, Symbol(field.name), nothing)
 columnof(data::Tuple, field::AbstractField, k::Integer) = k <= length(data) ? data[k] : nothing
-function columnof(data::AbstractArray, field::AbstractField, k::Integer)
-    name = Symbol(field.name)
-    all(record -> record isa NamedTuple && haskey(record, name), data) ? [record[name] for record in data] : nothing
-end
-columnof(data, field::AbstractField, k::Integer) = nothing
+columnof(data::AbstractArray, field::AbstractField, k::Integer) = map(record -> cellof(record, field, k), data)
+columnof(data::AbstractArray{<:AbstractString}, field::AbstractField, k::Integer) = nothing
+cellof(record, field::AbstractField, k::Integer) = record[k]
+cellof(record::NamedTuple, field::AbstractField, k::Integer) = record[Symbol(field.name)]
 
 #  The physical values of the column of field `k` of data that are written, whose stored values are those that the writer takes as they are
 physicalcolumn(data, field::AbstractField, k::Integer) = asphysical(field, columnof(data, field, k))
