@@ -84,10 +84,34 @@ function verifytype!(types::AbstractDict, header::AbstractDict, key::AbstractStr
 	nothing
 end
 
+#  The counts of the indexed keywords that have one
+const COUNTKEYS = Dict("NAXIS" => "NAXIS", "TBCOL" => "TFIELDS", "ZCTYP" => "TFIELDS", "ZNAXIS" => "ZNAXIS", "ZTILE" => "ZNAXIS")
+const INDEXEDKEY = r"^([A-Z]+?)([0-9]+)$"
+
+#  Whether the index of a keyword is beyond its count, so that the keyword is not used
+function surplus(key::AbstractString, headers::AbstractDict...)
+	m = match(INDEXEDKEY, key)
+	(isnothing(m) || !haskey(COUNTKEYS, m[1])) && return false
+	for header in headers
+		N = get(header, COUNTKEYS[m[1]], nothing)
+		N isa Integer && return Base.parse(Int, m[2]) > N
+	end
+	false
+end
+
+#  A keyword beyond its count is not used, so neither is a value that is not of its type, whatever its rule
+function verifysurplus!(types::AbstractDict, header::AbstractDict, key::AbstractString, headers)
+	for (type, _) in specified(types, key)
+		haskey(header, key) && !conforms(type, header[key]) && mismatch!(Ignored(), header, key, type)
+	end
+	#  (a keyword that is not used is left out of every header, so it is named once)
+	haskey(header, key) || foreach(other -> delete!(other, key), headers)
+end
+
 #  Verify the types of the values of the keywords of the dictionaries of a header
 function verifytypes!(types::AbstractDict, headers::AbstractDict...)
 	for header in headers, key in collect(keys(header))
-		verifytype!(types, header, key)
+		surplus(key, headers...) ? verifysurplus!(types, header, key, headers) : verifytype!(types, header, key)
 	end
 	nothing
 end

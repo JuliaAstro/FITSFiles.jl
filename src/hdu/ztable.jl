@@ -65,8 +65,11 @@ keywords(::Type{ZTable}) = ZTABLETYPES
 #  The keywords that describe the compressed table are integers (Sect. 10.3.1), and the header is that of a binary table
 function verify!(::Type{ZTable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     cards = verify!(Bintable, cards, keptheap(mankeys, reskeys) ? filter(pair -> pair.first != "THEAP", mankeys) : mankeys, reskeys)
-    verifytypes!(keywords(ZTable), mankeys, reskeys)
+    #  (a table has two axes, which a compressed table does not have a keyword for)
+    axes_ = Dict{AbstractString, ValueType}("ZNAXIS" => 2)
+    verifytypes!(keywords(ZTable), axes_, mankeys, reskeys)
     verifymandatory(ZTable, cards, mankeys, reskeys)
+    verifyextent(axes_, mankeys, reskeys)
     verifycompressed(cards, mankeys, reskeys)
     cards
 end

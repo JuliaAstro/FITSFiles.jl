@@ -182,9 +182,24 @@
         end
 
         #  the rows of a table, whose fields the cards describe
-        cards = Card{<:Any}[Card("XTENSION", "TABLE"), Card("BITPIX", 8), Card("NAXIS", 2), Card("NAXIS1", 5), Card("NAXIS2", 2),
-            Card("PCOUNT", 0), Card("GCOUNT", 1), Card("TFIELDS", 1), Card("TFORM1", "I5"), Card("TBCOL1", 1), Card("TDMAX1", 9)]
-        @test_logs rewritten([HDU(Primary), HDU(Table, ["    1", "    4"], cards)])
+        described(form, more...) = Card{<:Any}[Card("XTENSION", "TABLE"), Card("BITPIX", 8), Card("NAXIS", 2), Card("NAXIS1", 5),
+            Card("NAXIS2", 2), Card("PCOUNT", 0), Card("GCOUNT", 1), Card("TFIELDS", 1), Card("TFORM1", form), Card("TBCOL1", 1),
+            more...]
+        ofrows(rows, cards) = [HDU(Primary), HDU(Table, rows, cards)]
+        cards = described("I5", Card("TDMIN1", 1), Card("TDMAX1", 9))
+        @test_logs rewritten(ofrows(["    1", "    4"], cards))
+        refused(ofrows(["    1", "   17"], cards))
+        @testthrows ArgumentError "TDMIN of field" rewritten(ofrows(["    0", "    4"], cards))
+        @test_logs (:warn, r"TDMAX of field") match_mode = :any rewritten(ofrows(["    1", "   17"], cards); check = false)
+        #  the physical values are those of TSCAL1 and TZERO1, and a real number without a point has the decimals of the format
+        refused(ofrows(["    1", "    8"], described("I5", Card("TSCAL1", 2), Card("TZERO1", 1), Card("TDMAX1", 9.0))))
+        real = described("F5.1", Card("TDMAX1", 9.0))
+        @test_logs rewritten(ofrows(["   17", "  4.0"], real))
+        refused(ofrows(["  170", "  4.0"], real))
+        #  undefined values, text that is not a number, and short rows
+        @test_logs rewritten(ofrows(["   99", "    4"], described("I5", Card("TNULL1", "   99"), Card("TDMAX1", 9))))
+        @test_logs rewritten(ofrows(["  abc", "4"], cards))
+        @test_logs rewritten(ofrows(["  abc", "  xyz"], described("A5", Card("TDMAX1", 9))))
 
         #  a column of a file that has physical values, which are changed
         hdus = reading(rewritten([HDU(Primary), HDU(Bintable, (a = Float32[1, 4],), scaled(0.5, 1.0))]))
@@ -198,6 +213,122 @@
             hdus = reading(bytes; record = true)
             hdus[2].data[2] = changed
             refused(hdus)
+        end
+    end
+
+    @testset "whole numbers of compressed data" begin
+        for (bytes, key, value) in ((zimage, "ZBITPIX", "16.0"), (zimage, "ZNAXIS", "2.0"), (zimage, "ZNAXIS1", "2.0"), (zimage, "ZTILE1", "2.0"),
+                (ztable, "ZNAXIS1", "8.0"), (ztable, "ZNAXIS2", "100.0"))
+            file = changed(setting(key, value), bytes)
+            for standard in (:cfitsio, :lenient)
+                hdus = @test_logs reading(file; standard)
+                @test hdus[2].data == reading(bytes)[2].data
+                @test rewritten(hdus) == file
+            end
+            message = "$key is $value, but its value is an integer (Sect. 4.2). It is read as $(chopsuffix(value, ".0"))."
+            hdus = @test_logs (:warn, message) match_mode = :any reading(file; standard = :fitsv4)
+            @testthrows ArgumentError "$key is $value" rewritten(hdus)
+            @test rewritten(hdus; check = false) == file
+        end
+        @testthrows ArgumentError "ZNAXIS1 must be an integer" reading(changed(setting("ZNAXIS1", "2.5"), zimage))
+    end
+
+    @testset "keywords beyond their count" begin
+        for (bytes, key) in ((image, "NAXIS3"), (table, "TBCOL7"), (zimage, "ZNAXIS3"), (zimage, "ZTILE3"), (ztable, "ZNAXIS3"))
+            file = changed(appended(key, "'a'"), bytes)
+            hdus = @test_logs (:warn, "$key must be an integer, but its value is \"a\", so it is not used.") match_mode = :any reading(file)
+            @testthrows ArgumentError "$key must be an integer" rewritten(hdus)
+            @test rewritten(hdus; check = false) == file
+        end
+        for (bytes, key) in ((zimage, "ZNAXIS3"), (zimage, "ZTILE3"), (ztable, "ZNAXIS3"))
+            @test_logs (:warn, "$key is beyond ZNAXIS 2, and is not used.") match_mode = :any reading(changed(appended(key, "4"), bytes))
+        end
+        #  the name of an algorithm of a field beyond TFIELDS
+        @test_logs reading(changed(appended("ZCTYP7", "'a'"), ztable))
+    end
+
+    @testset "names of extensions" begin
+        named_(name, bytes) = changed(setting("XTENSION", "'$(rpad(name, 8))'"), bytes)
+        #  cfitsio skips the blanks before a name, and reads IMAGE in any case
+        for (bytes, name, type) in ((image, " IMAGE", Image), (image, "image", Image), (table, " TABLE", Table), (bintable, " BINTABLE", Bintable))
+            file = named_(name, bytes)
+            hdus = @test_logs reading(file)
+            @test hdus[2] isa HDU{type}
+            @test hdus[2].data == reading(bytes)[2].data
+            @test rewritten(hdus) == file
+            hdus = @test_logs (:warn, r"XTENSION is ") match_mode = :any reading(file; standard = :fitsv4)
+            @test hdus[2] isa HDU{Conform}
+        end
+        for (bytes, name, type) in ((image, "image", Image), (table, "table", Table), (bintable, "bintable", Bintable))
+            hdus = @test_logs reading(named_(name, bytes); standard = :lenient)
+            @test hdus[2] isa HDU{type}
+        end
+        for (bytes, name) in ((table, "table"), (bintable, "bintable"), (image, ""), (table, ""), (bintable, "")), standard in (:cfitsio, :fitsv4)
+            file = named_(name, bytes)
+            hdus = @test_logs (:warn, r"XTENSION is ") match_mode = :any reading(file; standard)
+            @test hdus[2] isa HDU{Conform}
+            @testthrows ArgumentError "XTENSION is " rewritten(hdus)
+            #  (the header and the data, but not the fill, which of a conforming extension that is read from a stream is zeros)
+            kept = length(file) - 2880 + 6
+            @test rewritten(hdus; check = false)[1:kept] == file[1:kept]
+        end
+    end
+
+    @testset "XTENSION in a primary header" begin
+        file = changed(appended("XTENSION", "'IMAGE   '"), bytesof([HDU(Primary, x)]))
+        hdus = @test_logs (:warn, r"XTENSION must not appear in the primary header") match_mode = :any reading(file)
+        @test hdus[1] isa HDU{Primary}
+        @test hdus[1].data == x
+        @testthrows ArgumentError "XTENSION must not appear" rewritten(hdus)
+        @test rewritten(hdus; check = false) == file
+        @test HDU(x, Card{<:Any}[Card("SIMPLE", true), Card("XTENSION", "IMAGE")]) isa HDU{Primary}
+    end
+
+    @testset "scales of 0" begin
+        for (bytes, key, zero_) in ((bytesof([HDU(Primary, x)]), "BSCALE", "BZERO"), (table, "TSCAL1", "TZERO1"), (bintable, "TSCAL1", "TZERO1"))
+            file = changed(appended(key, "0.0"), bytes)
+            message = "$key is 0, so every physical value is its $zero_, and the stored values cannot be written from them. It is read as it is."
+            hdus = @test_logs (:warn, message) match_mode = :any reading(file)
+            @test rewritten(hdus) == file
+        end
+        hdus = @test_logs (:warn, r"TSCAL1 is 0") match_mode = :any reading(changed(appended("TSCAL1", "0.0"), bintable))
+        hdus[2].data.a[1] = 7
+        @testthrows ArgumentError "since TSCAL is 0" rewritten(hdus)
+    end
+
+    @testset "keywords of arrays in a binary table" begin
+        for (key, value) in (("BUNIT", "'Jy'"), ("DATAMIN", "1.0"), ("DATAMAX", "2.0"))
+            file = changed(appended(key, value), bintable)
+            hdus = @test_logs (:warn, r"must not be used in a BINTABLE") match_mode = :any reading(file)
+            @testthrows ArgumentError "$key must not be used in a BINTABLE" rewritten(hdus)
+            @test rewritten(hdus; check = false) == file
+        end
+    end
+
+    @testset "GROUPS that is not a logical" begin
+        for value in ("1", "'T'")
+            file = changed(setting("GROUPS", value), groups)
+            for standard in (:cfitsio, :fitsv4)
+                hdus = @test_logs (:warn, r"GROUPS must be a logical") match_mode = :any reading(file; standard)
+                @test hdus[1] isa HDU{Random}
+                @test rewritten(hdus; check = false) == file
+            end
+            hdus = @test_logs reading(file; standard = :lenient)
+            @test hdus[1] isa HDU{Random}
+        end
+    end
+
+    @testset "keywords of an HDU that is made" begin
+        made = (cards -> HDU(Primary, x, cards), cards -> HDU(Image, x, cards), cards -> HDU(Conform, x, [Card("XTENSION", "MYEXT"); cards]),
+            cards -> HDU(Random, (a = Int16[1, 2], data = x), [Card("PTYPE1", "a"); cards]), cards -> HDU(Table, (a = [1, 2],), cards),
+            cards -> HDU(Bintable, (a = Int32[1, 2],), cards), cards -> HDU(ZImage, x, cards), cards -> HDU(ZTable, (a = Int32[1, 2],), cards))
+        for make in made, (key, value, message) in (("EXTNAME", 5, r"EXTNAME must be a character string"), ("EXTLEVEL", 0, r"EXTLEVEL must be 1 or more"),
+                ("DATE", "junk", r"DATE must be a date"), ("BLANK", 100000, r"BLANK"))
+            @test_logs (:warn, message) match_mode = :any make(Card{<:Any}[Card(key, value)])
+        end
+        for (bytes, type) in ((image, Image), (table, Table), (bintable, Bintable), (zimage, ZImage), (ztable, ZTable))
+            hdu = reading(bytes)[2]
+            @test_logs HDU(type, hdu.data, hdu.cards)
         end
     end
 end

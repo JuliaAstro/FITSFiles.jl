@@ -755,7 +755,7 @@
         primary(pairs...) = HDU(Primary, missing, cards(pairs...))
         image(pairs...) = HDU(Image, ones(Int16, 3), cards(pairs...))
         table(pairs...) = HDU(Table, (a = Float32[1],), cards(pairs...))
-        #  (a binary table that is made from data is verified when it is written, and read)
+        #  (a binary table that is made from data is warned of when it is made, and when it is read again)
         function binary(pairs...)
             buffer = IOBuffer()
             hdu = HDU(Bintable, (a = Float32[1],), cards(pairs...))
@@ -779,7 +779,7 @@
             @test_logs (:warn, pattern) make(pairs...)
         end
         for (pattern, pairs) in (r"TREFPOS must be" => ["TREFPOS" => "MOON"], r"TIMEUNIT must be" => ["TIMEUNIT" => "weeks"])
-            @test_logs (:warn, pattern) binary(pairs...)
+            @test_logs (:warn, pattern) (:warn, pattern) binary(pairs...)
         end
         for make in (primary, image, table)
             @test_logs make("TIMESYS" => "TT", "MJDREF" => 55197.0, "TREFPOS" => "BARYCENTER", "TREFDIR" => "RA_OBJ, DEC_OBJ", "OBSGEO-X" => 1.0, "TSTART" => missing)
@@ -791,7 +791,7 @@
         @test_logs (:warn, r"TRPOS1 must be one of the reference positions") table("TRPOS1" => "MOON")
         @test_logs (:warn, r"TRDIR1 must be the names") table("TRDIR1" => "RA")
         @test_logs (:warn, r"TRPOS1 must be a character string") table("TRPOS1" => 5)
-        @test_logs (:warn, r"TRPOS1 must be one of the reference positions") binary("TRPOS1" => "MOON")
+        @test_logs (:warn, r"TRPOS1 must be one of") (:warn, r"TRPOS1 must be one of") binary("TRPOS1" => "MOON")
 
         #  they are warnings when a file is read, and errors when it is written, unless check = false
         for hdus in (() -> [primary("TREFPOS" => "MOON")], () -> [HDU(Primary), table("TREFPOS" => "MOON")])

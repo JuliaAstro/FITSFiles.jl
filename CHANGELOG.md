@@ -68,6 +68,14 @@
 
 ### Fixed
 
+- A compressed image or table with a `ZBITPIX`, `ZNAXIS`, `ZNAXISn`, `ZTILEn`, or `ZDITHER0` that is a whole floating-point number, e.g., `16.0`, is read, with a warning with `standard = :fitsv4`. It could not be read.
+- A `Conform`, `Bintable`, `ZImage`, or `ZTable` that is made with a keyword that it cannot be written with, e.g., `EXTNAME = 5`, is a warning, as of the other types, and so is a `BLANK` that is not a value of the data of any HDU that is made. Only the write failed.
+- A `NAXISn`, `TBCOLn`, `ZNAXISn`, or `ZTILEn` whose index is beyond the number of axes or fields, and whose value is not an integer, is a warning, and is not used. The file could not be read. A `ZNAXISn` or `ZTILEn` beyond `ZNAXIS` is a warning, as a `NAXISn` beyond `NAXIS` is.
+- With `standard = :cfitsio`, an `XTENSION` with blanks before its name, e.g., `' IMAGE'`, or `IMAGE` in lower case, is read as the extension of that name, as CFITSIO reads it, and `:lenient` reads every name in any case. They were conforming extensions, whose data are not scaled. Such a name with `:fitsv4`, a blank `XTENSION`, and `TABLE` or `BINTABLE` in lower case, are a warning, and an error when written unless `check = false`.
+- An `XTENSION` in a primary header is a warning, and is not used. The HDU was read as an IMAGE or another extension.
+- A `BUNIT`, `DATAMIN`, or `DATAMAX` of a binary table is a warning, and an error when written unless `check = false`, as of an ASCII table (Sect. 4.4.2.5).
+- A `BSCALE` or `TSCALn` of 0 is a warning, as a `PSCALn` of 0 is. The error of writing changed data of a binary table with `TSCALn = 0` named `BSCALE`.
+- With `GROUPS = 1` or `'T'` and `NAXIS1 = 0`, the HDU is read as random groups, with a warning. It was a primary array without data, and writing it with `check = false` lost the groups.
 - A `BYTEPIX`, `BLOCKSIZE`, `SMOOTH`, or `SCALE` of a compressed image of the wrong type, a `BLANK` of a floating-point compressed image, an `INHERIT` of a conforming
   extension that is not a logical, and a blank `TDIMn` are warnings. They were silent.
 - An IMAGE extension with a `PCOUNT` other than 0 or a `GCOUNT` other than 1 is not written, unless `check = false`.

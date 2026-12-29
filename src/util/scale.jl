@@ -267,7 +267,8 @@ end
 #  another type are the physical values that are read with the scale and the zero, so they are inverted. The data of the
 #  type of the HDU are the stored values, even when the scale and the zero are not 1 and 0, i.e., they were read unscaled, unless the
 #  array is a `ScaledArray`, which is the physical values of floating-point stored values.
-function storedvalues(data::AbstractArray, type::Type, scale::Real, zero::Real, miss; check::Bool = true, blank::AbstractString = "BLANK")
+function storedvalues(data::AbstractArray, type::Type, scale::Real, zero::Real, miss; check::Bool = true, keys = ("BSCALE", "BZERO"),
+    blank::AbstractString = "BLANK")
     kind = nonmissingtype(eltype(data))
     offset = offsettype(type, scale, zero)
     if !isnothing(offset) && kind == offset
@@ -277,10 +278,10 @@ function storedvalues(data::AbstractArray, type::Type, scale::Real, zero::Real, 
         (data.scale, data.zero) == (scale, zero) || throw(ArgumentError("The scale and the zero of the data, " *
             "$(data.scale) and $(data.zero), are not the BSCALE and the BZERO of the header, $scale and $zero."))
         warninexact(type, scale, zero; check)
-        map(x -> storedvalue(x, type, scale, zero, miss, check; blank), data)
+        map(x -> storedvalue(x, type, scale, zero, miss, check; keys, blank), data)
     elseif kind != type
         warninexact(type, scale, zero; check)
-        map(x -> storedvalue(x, type, scale, zero, miss, check; blank), data)
+        map(x -> storedvalue(x, type, scale, zero, miss, check; keys, blank), data)
     else
         #  The values of the type of the HDU are the stored values, so a value that is the undefined value is a value that was meant to be one, unless the
         #  data have the undefined value, `missing`, which says that the values are not

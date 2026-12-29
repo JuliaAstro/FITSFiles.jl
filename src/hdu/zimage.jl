@@ -140,8 +140,26 @@ function verifyaxes(mankeys::AbstractDict, reskeys::AbstractDict)
         value = get(() -> get(reskeys, "ZNAXIS$d", nothing), mankeys, "ZNAXIS$d")
         value isa Integer && value == 0 && @problem "ZNAXIS$d is 0, but the sizes of the axes of a compressed image are positive (Sect. 10.1.1). It is read as it is."
     end
+    verifyextent(mankeys, reskeys)
 end
-verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); verifyseed(mankeys, reskeys); verifyorigin(mankeys, reskeys); verifytypes!(keywords(ZImage), mankeys, reskeys); verifyparameters(reskeys); verifysentinel(reskeys, get(mankeys, "ZBITPIX", nothing)); cards)
+
+#  The axes and the sizes of the tiles beyond ZNAXIS are not used
+function verifyextent(headers::AbstractDict...)
+    for key in sort!(collect(union(keys.(headers)...)))
+        occursin(r"^(ZNAXIS|ZTILE)\d+$", key) && surplus(key, headers...) &&
+            @problem "$key is beyond ZNAXIS $(something((get(header, "ZNAXIS", nothing) for header in headers)...)), and is not used."
+    end
+end
+function verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat)
+    verifycommon(Bintable, cards, mankeys, reskeys)
+    verifytypes!(keywords(ZImage), mankeys, reskeys)
+    verifyaxes(mankeys, reskeys)
+    verifyseed(mankeys, reskeys)
+    verifyorigin(mankeys, reskeys)
+    verifyparameters(reskeys)
+    verifysentinel(reskeys, get(mankeys, "ZBITPIX", nothing))
+    cards
+end
 
 #  The values of a floating-point image that are dithered have the seed of the dither, ZDITHER0, without which they are not those that were quantized (Sect. 10.2.1)
 function verifyseed(mankeys::AbstractDict, reskeys::AbstractDict)

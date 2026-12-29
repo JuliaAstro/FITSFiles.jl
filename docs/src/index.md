@@ -30,10 +30,16 @@ table that are not changed are written as the bytes that they were read from.
 | `EXTVER`, `EXTLEVEL`, or `WCSAXES` that is not an integer, e.g., `1.0` or `'1'` | is that integer, with a warning | is that integer, with a warning |
 | `BLANK`, `DATAMIN`, or `DATAMAX` that is a word | is a warning, and is not used | is a warning, and is not used |
 | Integer of a header that an `Int64` does not hold, other than `BZERO`, `TZEROn`, and `PZEROn` | is a warning | is a warning |
-| `EXTEND` or `BLOCKED` in an extension, `BSCALE` or `BLANK` of a table | is a warning | is a warning |
+| `EXTEND` or `BLOCKED` in an extension; `BSCALE`, `BZERO`, `BUNIT`, `BLANK`, `DATAMIN`, or `DATAMAX` of a table | is a warning | is a warning |
+| `BSCALE` or `TSCALn` of 0 | is a warning | is a warning |
 | `CONTINUE` for a keyword that the Standard defines, e.g., `OBJECT` | is read | is a warning |
 | Last block that is short | is read | is a warning |
 | `XTENSION` of `IUEIMAGE`, `A3DTABLE`, `3DTABLE` | is an image or a binary table | is a conforming extension |
+| `XTENSION` with blanks before its name, or `IMAGE` in lower case (`:lenient` reads every name in any case) | is the extension of the name | is a warning, and is a conforming extension |
+| `XTENSION` that is blank, or `TABLE` or `BINTABLE` in lower case | is a warning, and is a conforming extension | is a warning, and is a conforming extension |
+| `XTENSION` in a primary header, which begins with `SIMPLE` | is a warning, and is not used | is a warning, and is not used |
+| `GROUPS` of `1` or `'T'` with `NAXIS1 = 0` | is random groups, with a warning | is random groups, with a warning |
+| `NAXISn`, `TBCOLn`, `ZNAXISn`, or `ZTILEn` whose index is beyond the number of axes or fields | is a warning, and is not used | is a warning, and is not used |
 | `TFORMn` in lower case or with spaces before it | is read | is read, with a warning |
 | Tab in commentary text, e.g., of `COMMENT` | is read | is a warning |
 | Other control character in commentary text | is a warning | is a warning |
@@ -46,7 +52,7 @@ table that are not changed are written as the bytes that they were read from.
 | The same that is not a number, e.g., `T` or `'two'` | is a warning, and is not used | is a warning, and is not used |
 | Record without `= `, e.g., `BLANK      2` | is commentary text, with a warning | is commentary text, with a warning |
 | `BSCALE` or `BZERO` of a quantized floating-point compressed image | is a warning, and is not used | is used |
-| Other numbers that are in a string, e.g., `ZBITPIX = '16'` | is that number | is that number, with a warning |
+| Other numbers that are in a string, e.g., `ZBITPIX = '16'`, and `ZBITPIX`, `ZNAXIS`, `ZNAXISn`, `ZTILEn`, or `ZDITHER0` that is a whole floating-point number, e.g., `16.0` | is that number | is that number, with a warning |
 | Names of the compression in lower case, e.g., `ZCMPTYPE = 'rice_1'` | is read, with a warning | is read, with a warning |
 | NUL in a string of an ASCII table | ends the string, with a warning | is kept, with a warning |
 | Spaces in a numeric field of an ASCII table | are not counted | are not counted, with a warning |
