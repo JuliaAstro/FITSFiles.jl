@@ -23,7 +23,7 @@ union!(RESERVEDKEYS, ["INHERIT", "BSCALE", "BZERO", "BUNIT", "BLANK", "DATAMAX",
 
 #  The keywords of the cards that are given with the data of an HDU that is made are verified (see `verifycardkeys`)
 verifycards!(::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) =
-    verifycardkeys(Image, cards, mankeys, reskeys)
+    verifycardkeys(Image, cards, mankeys, reskeys, format)
 
 #  The mandatory keywords of the header of an IMAGE extension, in the order that they must have (Sect. 7.1.1, Table 13)
 mandatory(::Type{Image}, mankeys::AbstractDict) = (header = "an IMAGE extension", section = "Sect. 7.1.1", order = "Sects. 4.4.1.2 and 7.1.1",

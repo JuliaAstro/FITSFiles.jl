@@ -19,6 +19,7 @@ function verify!(type::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict,
 	verifytypes!(keywords(type), mankeys, reskeys)
 	verifymandatory(type, cards, mankeys, reskeys)
 	verifyrange(cards)
+	verifyscales(reskeys)
 	#  The level of an extension is 1 for the highest level, and the levels of the extensions below it have higher values
 	#  (Sect. 4.4.2.6)
 	level = get(reskeys, "EXTLEVEL", 1)
@@ -57,6 +58,18 @@ function verifyrange(cards::Cards)
 	large = unique(card.key for card in cards if oversized(card.value) && !occursin(OFFSETKEYS, card.key))
 	isempty(large) || @problem "The integer value$(length(large) == 1 ? "" : "s") of $(listed(large)) $(length(large) == 1 ? "is" : "are") beyond " *
 		"those of an Int64, which the integers of a header are limited to (Sect. 4.2.3). It is read as it is."
+	nothing
+end
+
+#  A scale of 0 makes every physical value the zero, so the stored values cannot be written from them
+function verifyscales(reskeys::AbstractDict)
+	haskey(task_local_storage(), STRICTWRITE) && return nothing
+	for key in sort!(collect(keys(reskeys)))
+		value = reskeys[key]
+		occursin(r"^(BSCALE|TSCAL\d+)$", key) && value isa Real && iszero(value) || continue
+		zero_ = replace(key, "SCALE" => "ZERO", "SCAL" => "ZERO")
+		@warn "$key is 0, so every physical value is its $zero_, and the stored values cannot be written from them. It is read as it is."
+	end
 	nothing
 end
 
@@ -186,8 +199,53 @@ end
 
 #  The names of XTENSION that cfitsio takes for those of the standard, which are those of older images and binary tables
 const XTENSIONALIASES = Dict("IUEIMAGE" => "IMAGE", "A3DTABLE" => "BINTABLE", "3DTABLE" => "BINTABLE")
+#  The names of the extensions of the standard (Sect. 7)
+const XTENSIONNAMES = ("IMAGE", "TABLE", "BINTABLE")
+aliased(name::AbstractString) = get(XTENSIONALIASES, name, String(name))
+
+#  The name of an extension as the standard that is followed takes it. cfitsio skips the blanks before a name, and reads a name that it does not know as an
+#  image, so IMAGE may be in any case, and `standard = :lenient` takes every name in any case
+function extensionname(standard::Standard, value::AbstractString)
+	name = String(rstrip(value))
+	accepting(standard) || return name
+	form = aliased(strip(value))
+	form in XTENSIONNAMES && return form
+	form = aliased(uppercase(strip(value)))
+	form in XTENSIONNAMES && (silenced() || form == "IMAGE") ? form : name
+end
+
+#  GROUPS is T (Sect. 6.1.1). An integer that is not 0, and the string T, are read as T, so that the groups are not lost when the file is written
+grouped(value::Bool) = value
+grouped(value::Integer) = value != 0
+grouped(value::AbstractString) = strip(value) == "T"
+grouped(value) = false
+
+function verifygrouped!(mankeys::AbstractDict)
+	value = get(mankeys, "GROUPS", false)
+	(value isa Bool || !grouped(value) || !isequal(get(mankeys, "NAXIS1", nothing), 0)) && return nothing
+	mankeys["GROUPS"] = true
+	@problem "GROUPS must be a logical, T or F, but its value is $(repr(value)). It is read as T."
+end
+
+#  A name of an extension that is blank, or that is that of the standard in another case or after blanks, and that is not taken as it
+function verifyspelling!(mankeys::AbstractDict, standard::Standard)
+	value = get(mankeys, "XTENSION", nothing)
+	value isa AbstractString || return nothing
+	name, form = extensionname(standard, value), uppercase(strip(value))
+	name == rstrip(value) || (mankeys["XTENSION"] = name)
+	if isempty(form)
+		@problem "XTENSION is blank, which names no extension (Sect. 4.4.1.2). It is read as a Conform HDU, and its data are not scaled."
+	elseif form != rstrip(value) && !(name in XTENSIONNAMES) && aliased(form) in XTENSIONNAMES
+		@problem "XTENSION is $(repr(value)), but the names of the extensions are upper case, with no blanks before them (Sect. 4.4.1.2). " *
+			"It is read as a Conform HDU, and its data are not scaled."
+	end
+	nothing
+end
+
 #  The TFORMn of a binary table that cfitsio takes, which may be in lower case and have spaces before it
 const BINARYVARIANT = r"^\s*(\d*)\s*([PQpq]?)([LXBIJKAEDCMlxbijkaedcm])(.*)$"
+#  The integers of the structure of compressed data, which cfitsio takes from whole floating-point numbers
+const ZINTEGERKEYS = r"^(ZBITPIX|ZNAXIS\d*|ZTILE\d+|ZDITHER0)$"
 #  The keywords of numbers that the data are read with, which cfitsio takes from a string
 const NUMERICKEYS = r"^(BSCALE|BZERO|BLANK|DATAMIN|DATAMAX|PSCAL\d+|PZERO\d+|TSCAL\d+|TZERO\d+|TNULL\d+|THEAP|ZTHEAP|ZBITPIX|ZNAXIS\d*|ZTILE\d+|ZDITHER0)$"
 
@@ -331,7 +389,10 @@ function numbered(card::Card, extension::AbstractString)
 	number = datanumber(card.key, card.value)
 	isnothing(number) ? card : Card(card.key, number, card.comment)
 end
-numbered(cards::Cards, extension::AbstractString) = Card{<:Any}[numbered(card, extension) for card in cards]
+#  (a scale, a zero, or an undefined value that is not a number is not read, so it is left out)
+numbered(cards::Cards, extension::AbstractString) = Card{<:Any}[numbered(card, extension) for card in cards if !unnumbered(card, extension)]
+unnumbered(card::Card, extension::AbstractString) = occursin(CFITSIOKEYS, card.key) && !commentary(card) && !textkey(card.key, extension) &&
+	isnothing(datanumber(card.key, card.value))
 
 #  A card of those keywords that is repeated after it, so the data are not read with it
 function superseded(cards::Cards)
@@ -411,13 +472,18 @@ const WHOLEREAL = r"^([FED][0-9]+) *$"
 #  cfitsio does not read, and a BLANK, DATAMIN, or DATAMAX that is not a number that can be used is left out. The scales, the zeros, and the undefined values that the data
 #  are not read with are left out by `disuse!`. The cards are not changed, so they are written as they are
 function tolerate!(mankeys::AbstractDict, reskeys::AbstractDict, standard::Standard)
-	name = get(mankeys, "XTENSION", nothing)
-	accepting(standard) && name isa AbstractString && haskey(XTENSIONALIASES, rstrip(name)) && (mankeys["XTENSION"] = XTENSIONALIASES[rstrip(name)])
+	verifyspelling!(mankeys, standard)
+	verifygrouped!(mankeys)
+	zipped = any(key -> get(mankeys, key, get(reskeys, key, false)) === true, ("ZIMAGE", "ZTABLE"))
 	extension = rstrip(string(get(mankeys, "XTENSION", "")))
 	for keys in (mankeys, reskeys), (key, value) in collect(keys)
-		value isa AbstractString || continue
 		#  a keyword of both is a problem once
 		once = keys === reskeys || !haskey(reskeys, key)
+		if value isa AbstractFloat && zipped && occursin(ZINTEGERKEYS, key) && !isnothing(wholenumber(value))
+			keys[key] = wholenumber(value)
+			accepting(standard) || !once || @problem "$key is $value, but its value is an integer (Sect. 4.2). It is read as $(keys[key])."
+		end
+		value isa AbstractString || continue
 		if occursin(r"^TFORM\d+$", key)
 			keys[key] = plainform(Val(Symbol(extension)), value)
 			accepting(standard) || !once || rstrip(keys[key]) == rstrip(value) || @problem "$key is $(repr(value)), but the format codes are upper case, " *
@@ -430,7 +496,8 @@ function tolerate!(mankeys::AbstractDict, reskeys::AbstractDict, standard::Stand
 			keys[key] = form
 			silenced() || !once || @problem "$key is $(repr(value)), but the format codes are upper case (Sect. 7.3.1). It is read in upper case."
 		#  the algorithms of a compressed table too, which are read in upper case only with `standard = :lenient`
-		elseif occursin(r"^ZCTYP\d+$", key) && value != uppercase(value) && !silenced() && get(mankeys, "ZTABLE", get(reskeys, "ZTABLE", false)) === true
+		elseif occursin(r"^ZCTYP\d+$", key) && value != uppercase(value) && !silenced() && !surplus(key, mankeys, reskeys) &&
+			get(mankeys, "ZTABLE", get(reskeys, "ZTABLE", false)) === true
 			message = "$key is $(repr(value)), but the names of the algorithms are upper case (Sect. 10.3.5)."
 			haskey(task_local_storage(), STRICTWRITE) || throw(ArgumentError(message))
 			once && @problem message
@@ -725,9 +792,28 @@ end
 verifycards!(::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = cards
 #  The verification of the keywords of the cards of an HDU of the type `type` that is made, which a type that verifies them defines (see
 #  the files of Primary, Image, and Random), with the keywords of the first card that are made from the data left out.
-function verifycardkeys(type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-	keys = filter(pair -> first(pair) ∉ ("SIMPLE", "XTENSION"), mankeys)
+function verifycardkeys(type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat)
+	keys = madekeys(mankeys)
+	#  (BITPIX is that of the data, which BLANK is a value of)
+	haskey(TYPE2BITS, format.type) && (keys["BITPIX"] = TYPE2BITS[format.type])
 	verify!(type, cards, keys, reskeys)
+	verifyunused(type, cards)
+end
+
+#  The checks of every header, without those of the structure of its type, which is made from the data
+function verifycommon(type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+	invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, type, cards, madekeys(mankeys), reskeys)
+	verifyunused(type, cards)
+end
+
+madekeys(mankeys::AbstractDict) = filter(pair -> first(pair) ∉ ("SIMPLE", "XTENSION"), mankeys)
+
+#  The keywords that describe arrays are not used for a table (Sect. 4.4.2.5)
+function verifyarraykeys(cards::Cards, extension::AbstractString)
+	for key in ("BSCALE", "BZERO", "BUNIT", "BLANK", "DATAMIN", "DATAMAX")
+		haskey(cards, key) && @problem "$key must not be used in a $extension extension header (Sect. 4.4.2.5), since it describes " *
+			"an array, and the header describes a table. It is read as it is, and is not used."
+	end
 end
 
 #  The byte that fills the last data block after the data, and what it is called, and the section of the standard: zeros, except

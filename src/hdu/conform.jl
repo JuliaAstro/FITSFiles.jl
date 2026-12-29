@@ -125,6 +125,9 @@ function verifyarray(::Type{Conform}, mankeys::AbstractDict, reskeys::AbstractDi
     verifyblank(mankeys, reskeys)
 end
 
+verifycards!(::Type{Conform}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) =
+    verifycardkeys(Conform, cards, mankeys, reskeys, format)
+
 const CONFORMTYPES = merge(COMMONTYPES, ARRAYTYPES, Dict{String, Tuple}("INHERIT" => LOGICAL))
 keywords(::Type{Conform}) = CONFORMTYPES
 

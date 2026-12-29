@@ -573,14 +573,16 @@
         end
         #  an array that has no axes has no data
         @test ismissing(@test_logs(reading(filebytes([simple, bitpix, kw("NAXIS", 0)], UInt8[]))).data)
-        #  GROUPS must be a logical, and a value that is not is not the signature, even if it is equal to T
-        for groups in ("1", "'T'", "1.0")
-            value = groups == "'T'" ? "T" : groups == "1" ? 1 : 1.0f0
-            hdu = @test_logs (:warn, "GROUPS must be a logical, T or F, but its value is $(repr(value)). It is read as it is.") reading(
-                filebytes([simple, bitpix, kw("NAXIS", 2), kw("NAXIS1", 0), kw("NAXIS2", 3), kw("GROUPS", groups), counts...],
-                data))
-            @test hdu isa HDU{Primary} && hdu.data isa Matrix{Int16} && size(hdu.data) == (0, 3)
+        #  GROUPS must be a logical. An integer that is not 0, and the string T, are read as T, so that the groups are kept
+        signed(groups) = filebytes([simple, bitpix, kw("NAXIS", 2), kw("NAXIS1", 0), kw("NAXIS2", 3), kw("GROUPS", groups), counts...], data)
+        for (groups, value) in (("1", 1), ("'T'", "T"))
+            hdu = @test_logs (:warn, "GROUPS must be a logical, T or F, but its value is $(repr(value)). It is read as T.") match_mode = :any reading(
+                signed(groups))
+            @test hdu isa HDU{Random}
         end
+        #  another value that is not a logical is not the signature, even if it is equal to T
+        hdu = @test_logs (:warn, "GROUPS must be a logical, T or F, but its value is 1.0f0. It is read as it is.") reading(signed("1.0"))
+        @test hdu isa HDU{Primary} && hdu.data isa Matrix{Int16} && size(hdu.data) == (0, 3)
         #  GROUPS of F is not the signature, whatever NAXIS1 is
         hdu = @test_logs reading(filebytes([simple, bitpix, kw("NAXIS", 2), kw("NAXIS1", 3), kw("NAXIS2", 2),
             kw("GROUPS", "F")], data))

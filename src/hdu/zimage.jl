@@ -140,8 +140,26 @@ function verifyaxes(mankeys::AbstractDict, reskeys::AbstractDict)
         value = get(() -> get(reskeys, "ZNAXIS$d", nothing), mankeys, "ZNAXIS$d")
         value isa Integer && value == 0 && @problem "ZNAXIS$d is 0, but the sizes of the axes of a compressed image are positive (Sect. 10.1.1). It is read as it is."
     end
+    verifyextent(mankeys, reskeys)
 end
-verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); verifyseed(mankeys, reskeys); verifyorigin(mankeys, reskeys); verifytypes!(keywords(ZImage), mankeys, reskeys); verifyparameters(reskeys); verifysentinel(reskeys, get(mankeys, "ZBITPIX", nothing)); cards)
+
+#  The axes and the sizes of the tiles beyond ZNAXIS are not used
+function verifyextent(headers::AbstractDict...)
+    for key in sort!(collect(union(keys.(headers)...)))
+        occursin(r"^(ZNAXIS|ZTILE)\d+$", key) && surplus(key, headers...) &&
+            @problem "$key is beyond ZNAXIS $(something((get(header, "ZNAXIS", nothing) for header in headers)...)), and is not used."
+    end
+end
+function verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat)
+    verifycommon(Bintable, cards, mankeys, reskeys)
+    verifytypes!(keywords(ZImage), mankeys, reskeys)
+    verifyaxes(mankeys, reskeys)
+    verifyseed(mankeys, reskeys)
+    verifyorigin(mankeys, reskeys)
+    verifyparameters(reskeys)
+    verifysentinel(reskeys, get(mankeys, "ZBITPIX", nothing))
+    cards
+end
 
 #  The values of a floating-point image that are dithered have the seed of the dither, ZDITHER0, without which they are not those that were quantized (Sect. 10.2.1)
 function verifyseed(mankeys::AbstractDict, reskeys::AbstractDict)
@@ -270,7 +288,7 @@ DataFormat(::Type{ZImage}, data::Union{Missing, AbstractArray}, mankeys::Dict{S,
 verify!(::Type{ZImage}, cards::Cards, format::DataFormat, mankeys::AbstractDict) = verify!(Bintable, cards, format, mankeys)
 
 function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, data::Union{Missing, AbstractArray}; kwds...) where {S <: AbstractString, V <: ValueType}
-    table = FieldFormat(Bintable, format, reskeys, missing; kwds...)
+    table = FieldFormat(Bintable, format, filter(pair -> !ofbytes(first(pair), reskeys), reskeys), missing; kwds...)
     for key in ("ZBITPIX", "ZNAXIS", "ZCMPTYPE")
         haskey(reskeys, key) || throw(ArgumentError("$key is missing, but it is a mandatory keyword of a compressed image (Sect. 10.1.1)."))
     end
@@ -353,6 +371,25 @@ end
 const ZRANDOMLENGTH = 10000
 #  The columns of the compressed bytes of the tiles, and of their masks
 const ZBYTECOLUMNS = ("COMPRESSED_DATA", "GZIP_COMPRESSED_DATA", "NULL_PIXEL_MASK")
+
+#  A column of compressed bytes is read as it is, whatever the keywords say of how the values of its field are read
+const ZVALUEKEYS = r"^(TSCAL|TZERO|TNULL|TDIM)([0-9]+)$"
+function ofbytes(key::AbstractString, keywords)
+    m = match(ZVALUEKEYS, key)
+    isnothing(m) && return false
+    name = get(keywords, "TTYPE" * m[2], nothing)
+    name isa AbstractString && uppercase(strip(name)) in ZBYTECOLUMNS
+end
+
+#  cfitsio applies a TSCALn or a TZEROn that is a number to the compressed bytes too, so it cannot read the image
+function verifyunused(::Type{ZImage}, cards::Cards)
+    for card in cards
+        ofbytes(card.key, cards) && card.value isa Real || continue
+        unchanged = startswith(card.key, "TSCAL") ? 1 : startswith(card.key, "TZERO") ? 0 : nothing
+        isnothing(unchanged) || card.value == unchanged || @problem "$(card.key) is $(card.value), but its column holds the compressed " *
+            "bytes of the tiles, which are not scaled (Sect. 10.1.3). It is not used."
+    end
+end
 function zrandom()
     values = Vector{Float32}(undef, ZRANDOMLENGTH)
     seed = 1.0

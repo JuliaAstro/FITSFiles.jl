@@ -21,7 +21,7 @@ union!(RESERVEDKEYS, ["EXTEND", "BLOCKED", "BSCALE", "BZERO", "BUNIT", "BLANK", 
 
 #  The keywords of the cards that are given with the data of an HDU that is made are verified (see `verifycardkeys`)
 verifycards!(::Type{Primary}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) =
-    verifycardkeys(Primary, cards, mankeys, reskeys)
+    verifycardkeys(Primary, cards, mankeys, reskeys, format)
 
 #  (verifywcs verifies the time keywords)
 verifytime(::Type{Primary}, cards) = nothing

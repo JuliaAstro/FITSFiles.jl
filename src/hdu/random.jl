@@ -124,7 +124,7 @@ RandomField(name, index, type, slice, leng, shape, zero, scale, miss = nothing) 
 #  The keywords of the cards that are given with the data of an HDU that is made are verified (see `verifycardkeys`)
 #  The number of parameters of random groups is that of the data, and the keywords of the parameters are verified with it
 verifycards!(::Type{Random}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) =
-    verifycardkeys(Random, cards, merge(mankeys, Dict("PCOUNT" => format.param)), reskeys)
+    verifycardkeys(Random, cards, merge(mankeys, Dict("PCOUNT" => format.param)), reskeys, format)
 
 #  The fill after the data (see `verifyfill`)
 fillrule(::Type{Random}) = (0x00, "zeros", "Sect. 6.2")

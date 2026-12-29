@@ -398,15 +398,11 @@ function verify!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys:
     verifykeys(Bintable, cards, mankeys, reskeys)
 end
 
-#  The keywords that scale an array, and that of its undefined values, are not used for a table (Sect. 4.4.2.5), but the header of a compressed
-#  image has those of the image
-function verifyunused(::Type{Bintable}, cards::Cards)
-    get(cards, "ZIMAGE", false) === true && return nothing
-    for key in ("BSCALE", "BZERO", "BLANK")
-        haskey(cards, key) && @problem "$key must not be used in a BINTABLE extension header (Sect. 4.4.2.5), since it describes " *
-            "an array, and the header describes a table. It is read as it is, and is not used."
-    end
-end
+#  (the header of a compressed image has the keywords of the image)
+verifyunused(::Type{Bintable}, cards::Cards) = get(cards, "ZIMAGE", false) === true ? nothing : verifyarraykeys(cards, "BINTABLE")
+
+verifycards!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) =
+    verifycommon(Bintable, cards, mankeys, reskeys)
 
 mandatory(::Type{Bintable}, mankeys::AbstractDict) = (header = "a BINTABLE extension", section = "Sect. 7.3.1", order = "Sects. 4.4.1.2 and 7.3.1",
     ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT" => 0, "GCOUNT" => 1, "TFIELDS" => (0 => "the table has no fields")), others = ("TFORMn",), sequence = ())
@@ -537,9 +533,7 @@ stringkey(reskeys::AbstractDict, key::AbstractString, default::AbstractString) =
 #  The scale or the zero of a field, which the header has or the default is, and nothing for the fields of type A, L, and X, which do not have
 #  them (Sect. 7.3.2)
 scalekey(reskeys::AbstractDict, key::AbstractString, type::Type, default) =
-    type <: Union{Bool, BitVector, AbstractString} ? nothing : scalevalue(key, get(reskeys, key, default))
-scalevalue(key::AbstractString, value::Real) = leastfloat(value)
-scalevalue(key::AbstractString, value) = throw(ArgumentError("$key must be a number, but its value is $(repr(value))."))
+    type <: Union{Bool, BitVector, AbstractString} ? nothing : leastfloat(get(reskeys, key, default))
 
 #  A limit of the values of a field, or nothing if the header has none, or one that is not a number, which is not used
 limitkey(reskeys::AbstractDict, key::AbstractString) = limit(get(reskeys, key, nothing))
@@ -1657,7 +1651,7 @@ function storedcell(field::BinaryField, value; check::Bool = true, physical = no
     end
     storedasis(field) && return value isa AbstractArray && Missing <: eltype(value) ?
         checkblank(value, field.null, blankname(field); check) : value
-    stored(values) = storedvalues(values, field.type, field.scale, field.zero, field.null; check, blank = blankname(field))
+    stored(values) = storedvalues(values, field.type, field.scale, field.zero, field.null; check, keys = ("TSCAL", "TZERO"), blank = blankname(field))
     value isa AbstractArray ? stored(value) : only(stored([value]))
 end
 

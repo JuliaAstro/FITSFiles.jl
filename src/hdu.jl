@@ -189,7 +189,10 @@ function HDU(data::D = missing, cards::C = missing; record::B = false,
 	end
 
 	#  Detect HDU type from either data or cards
-	type = typeofhdu(data, getreservedkeys(kards)[1])
+	#  (a header that begins with SIMPLE is that of a primary HDU, whatever else it has)
+	mankeys = getreservedkeys(kards)[1]
+	isprimary(kards) && delete!(mankeys, "XTENSION")
+	type = typeofhdu(data, mankeys)
 	HDU(type, data, kards; wcs, kwds...)
 end
 
@@ -547,7 +550,7 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	standard = getfield(hdu, :standard)
 	#  (data that were changed and were read with `standard = :lenient` are the values of cards that the standard that they are written with may not use, so
 	#  those are written as every standard reads them)
-	lenientread(desc) && (cards = numbered(cards, rstrip(string(get(cards, "XTENSION", "")))))
+	lenientread(desc) && (cards = numbered(cards, extensionof(T, cards)))
 	HDU{T}(cards, data, getfield(hdu, :wcs), getfield(hdu, :compression), standard)
 end
 
@@ -600,6 +603,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 
 	#  Read data
 	#  (what of the keywords other readers take is read before the type of HDU is known, which it can name)
+	disclaim!(mankeys, cards)
 	tolerate!(mankeys, reskeys, Standard(something(standard, STANDARD)))
 	type_  = type === nothing ? typeofhdu(mankeys) : type
 	disuse!(mankeys, reskeys, cards, Standard(type_, cards, standard))
@@ -847,6 +851,7 @@ function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, stric
 	mankeys, reskeys = getreservedkeys(cards; unchecked = !get(kwds, :check, true) && recorded(lazysource(getfield(hdu, :data))))
 	followed = isnothing(standard) ? getfield(hdu, :standard) : Standard(standard)
 	strict && verifyhierarch(cards, followed)
+	disclaim!(mankeys, cards)
 	tolerate!(mankeys, reskeys, followed)
 	disuse!(mankeys, reskeys, cards, followed)
 
@@ -959,15 +964,14 @@ layout(::Type) = nothing
 
 #  The layout of the cards, or nothing if they have neither SIMPLE nor XTENSION, which say what they are
 function layout(cards::Cards, standard::Standard)
-	if haskey(cards, "XTENSION")
-		name = rstrip(string(cards["XTENSION"]))
-		accepting(standard) && (name = get(XTENSIONALIASES, name, name))
+	if haskey(cards, "XTENSION") && !isprimary(cards)
+		name = extensionname(standard, string(cards["XTENSION"]))
 		name == "IMAGE" && return :image
 		name == "TABLE" && return :table
 		name == "BINTABLE" || return :other
 		haskey(cards, "ZIMAGE") ? :compressed : :bintable
 	elseif haskey(cards, "SIMPLE")
-		get(cards, "GROUPS", false) === true && get(cards, "NAXIS1", nothing) == 0 ? :random : :image
+		grouped(get(cards, "GROUPS", false)) && get(cards, "NAXIS1", nothing) == 0 ? :random : :image
 	end
 end
 
@@ -1108,6 +1112,17 @@ function recordvalue(text)
 	text isa AbstractString || return nothing
 	body = strip(first(split(text, '/'; limit = 2)))
 	body == "T" ? true : body == "F" ? false : quotednumber(body)
+end
+
+#  The first keyword of a header says whether it is that of the primary HDU or of an extension (Sects. 4.4.1.1 and 4.4.1.2), as cfitsio takes it
+isprimary(cards::Cards) = !isempty(cards) && first(cards).key == "SIMPLE"
+
+#  XTENSION is not used in a primary header
+function disclaim!(mankeys::AbstractDict, cards::Cards)
+	isprimary(cards) && haskey(mankeys, "XTENSION") || return mankeys
+	@problem "XTENSION must not appear in the primary header (Sect. 4.4.1.1), whose first keyword is SIMPLE. It is read as it is, and is not used."
+	delete!(mankeys, "XTENSION")
+	mankeys
 end
 
 typeofhdu(::HDU{T}) where T = T

@@ -65,8 +65,11 @@ keywords(::Type{ZTable}) = ZTABLETYPES
 #  The keywords that describe the compressed table are integers (Sect. 10.3.1), and the header is that of a binary table
 function verify!(::Type{ZTable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     cards = verify!(Bintable, cards, keptheap(mankeys, reskeys) ? filter(pair -> pair.first != "THEAP", mankeys) : mankeys, reskeys)
-    verifytypes!(keywords(ZTable), mankeys, reskeys)
+    #  (a table has two axes, which a compressed table does not have a keyword for)
+    axes_ = Dict{AbstractString, ValueType}("ZNAXIS" => 2)
+    verifytypes!(keywords(ZTable), axes_, mankeys, reskeys)
     verifymandatory(ZTable, cards, mankeys, reskeys)
+    verifyextent(axes_, mankeys, reskeys)
     verifycompressed(cards, mankeys, reskeys)
     cards
 end
@@ -457,7 +460,7 @@ function originalcards(cards::Cards)
         key = card.key
         if isstandard(card)
         elseif key in ("NAXIS1", "NAXIS2", "PCOUNT")
-            haskey(zcards, "Z" * key) && push!(kards, rename(zcards["Z" * key], key))
+            haskey(zcards, "Z" * key) && push!(kards, integral(rename(zcards["Z" * key], key)))
         elseif (m = match(r"^TFORM(\d+)$", key); !isnothing(m))
             push!(kards, rename(get(zcards, "ZFORM" * m[1], card), key))
         elseif haskey(TABLERESTORED, key)
@@ -468,6 +471,24 @@ function originalcards(cards::Cards)
         end
     end
     kards
+end
+
+#  The sizes of a table are integers, which those of a compressed table may be written otherwise
+function integral(card::Card)
+    number = wholenumber(card.value)
+    isnothing(number) || number === card.value ? card : Card(card.key, number, card.comment)
+end
+
+#  The keywords of the cards of a header as they are read from a file, with `standard = :lenient` if `lenient` is true. What they have was warned
+#  of when the header was read
+function readkeys(cards::Cards, standard::Standard, lenient::Bool = false)
+    mankeys, reskeys = getreservedkeys(cards)
+    quietly(f) = lenient ? silence(f) : Logging.with_logger(f, Logging.NullLogger())
+    quietly() do
+        tolerate!(mankeys, reskeys, standard)
+        disuse!(mankeys, reskeys, cards, standard)
+    end
+    mankeys, reskeys
 end
 
 #  The algorithm of a column of a field from the algorithm that is requested for the table (Sect. 10.3.3 and 10.3.5): the lossless algorithm that is requested, or the algorithm that cfitsio
@@ -529,8 +550,7 @@ end
 
 #  The cards of the compressed table of a table whose header has the cards `header`, with the keywords of the compression that the arguments and the cards `cards` give
 function pack(header::Cards, cards::Cards, followed::Standard; compression = nothing, tilelen::Union{Integer, Nothing} = nothing)
-    mankeys, reskeys = getreservedkeys(header)
-    tolerate!(mankeys, reskeys, followed)
+    mankeys, reskeys = readkeys(header, followed)
     format = DataFormat(Bintable, missing, mankeys)
     fields = FieldFormat(Bintable, format, reskeys, missing)
     #  the algorithms of the columns, by the keyword, the keywords ZCTYPn of the cards, and the keywords FZALGn and FZALGOR of the cards
@@ -818,7 +838,8 @@ function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, standard::Un
         fields = FieldFormat(ZTable, format, reskeys, data)
         #  the table that is compressed is written as the table of the data, whose header says the structure of the compressed table
         buffer = IOBuffer()
-        write(buffer, originaltable(data, originalcards(cards)); kwds...)
+        #  (the table gives only the bytes of the values, so its cards are those that the values are read with)
+        write(buffer, originaltable(data, adapted(originalcards(cards), target, "BINTABLE", false)); kwds...)
         seekstart(buffer)
         ucards, umankeys, ureskeys = read(buffer, Card)
         uformat = DataFormat(Bintable, missing, umankeys)
@@ -888,7 +909,7 @@ end
 #  The Bintable HDU of the cards of the table that was compressed, whose data are the bytes of the table, which are decompressed from those of the compressed table
 function restore(source::LazyArray, cards::Cards, standard::Standard)
     table = decompress(source.fields, databytes(source), source.format, Standard(source.keywds.standard))
-    mankeys, reskeys = getreservedkeys(cards)
+    mankeys, reskeys = readkeys(cards, standard, lenientread(source))
     format = DataFormat(Bintable, missing, mankeys)
     fields = FieldFormat(Bintable, format, reskeys, missing)
     keywds = Base.structdiff(source.keywds, NamedTuple{(:standard,)})
@@ -918,7 +939,7 @@ function repack(source::LazyArray, cards::Cards; compression = nothing, tilelen:
     followed = Standard(ZTable, cards, standard)
     #  (the format and the fields of the compressed table of the cards)
     function described(kards)
-        mankeys, reskeys = getreservedkeys(kards)
+        mankeys, reskeys = readkeys(kards, followed, lenientread(source))
         format = DataFormat(ZTable, missing, mankeys)
         (format, FieldFormat(ZTable, format, reskeys, missing))
     end

@@ -1167,6 +1167,66 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		@test_throws ArgumentError HDU(FITSFiles.Conform, ["a"], [Card("XTENSION", "FOREIGN")])
 	end
 
+	#  the bytes with the card of the key in the header of the first extension replaced, or added
+	function recarded(bytes, key, value)
+		bytes = copy(bytes)
+		found = findfirst(codeunits(rpad(key, 8) * "="), bytes)
+		at = first(isnothing(found) ? findnext(codeunits(rpad("END", 80)), bytes, 2881) : found)
+		bytes[at:(at + 79)] = codeunits(rpad(rpad(key, 8) * "= " * value, 80))
+		isnothing(found) && (bytes[(at + 80):(at + 159)] = codeunits(rpad("END", 80)))
+		bytes
+	end
+	quietly(f) = with_logger(f, NullLogger())
+
+	@testset "a compressed table whose keywords are written otherwise is restored" begin
+		table = written([HDU(Primary), HDU(FITSFiles.ZTable, (a = Int32[1, 2], b = Float32[1, 2]))])
+		#  (a scale or a zero that is a string is not used by cfitsio, and is read as the number otherwise)
+		for (key, value, cfitsio, others) in (("TSCAL1", "'2'", [1, 2], [2, 4]), ("TZERO1", "'5'", [1, 2], [6, 7]), ("TSCAL1", "2", [2, 4], [2, 4]),
+				("TSCAL1", "'abc'", [1, 2], [1, 2]), ("TSCAL1", "", [1, 2], [1, 2]), ("TDMIN1", "'1'", [1, 2], [1, 2]),
+				("ZNAXIS1", "'8'", [1, 2], [1, 2]), ("ZNAXIS2", "2.0", [1, 2], [1, 2])), standard in (:cfitsio, :fitsv4, :lenient)
+			bytes = recarded(table, key, value)
+			a = standard == :cfitsio ? cfitsio : others
+			load(source) = quietly(() -> fits(IOBuffer(source); standard)[2])
+			@test quietly(() -> load(bytes).data.a) == a
+			restored = quietly(() -> HDU(Bintable, load(bytes)))
+			@test quietly(() -> restored.data.a) == a && restored.cards["NAXIS1"] === 8 && restored.cards["NAXIS2"] === 2
+			#  it is compressed again, from the bytes of the table
+			again = quietly(() -> HDU(FITSFiles.ZTable, restored; tilelen = 1))
+			@test quietly(() -> again.data.a) == a
+			@test quietly(() -> load(written([HDU(Primary), again]; check = false)).data.a) == a
+			#  and a table whose data are changed is written
+			changed = quietly() do
+				hdu = load(bytes)
+				hdu.data.a[1] = hdu.data.a[2]
+				load(written([HDU(Primary), hdu]; check = false)).data.a
+			end
+			@test changed == [a[2], a[2]]
+		end
+		#  a format in lower case, which :lenient reads
+		restored = quietly(() -> HDU(Bintable, fits(IOBuffer(recarded(table, "ZFORM1", "'1j'")); standard = :lenient)[2]))
+		@test restored.cards["TFORM1"] == "1j" && restored.data.a == [1, 2]
+		#  a zero of a compressed image that is not a number is not that of the image that is restored
+		image = written([HDU(Primary), HDU(FITSFiles.ZImage, Int16[1 2; 3 4])])
+		for standard in (:cfitsio, :fitsv4, :lenient)
+			restored = quietly(() -> HDU(Image, fits(IOBuffer(recarded(image, "BZERO", "'abc'")); standard)[2]))
+			@test restored.data == [1 2; 3 4]
+		end
+	end
+
+	@testset "the keywords of the columns of the compressed bytes of an image" begin
+		#  the integers are in COMPRESSED_DATA, and the small floating-point image is in GZIP_COMPRESSED_DATA
+		for (image, column) in ((Int16[1 2; 3 4], 1), (Float32[1.5 2.5; 3.5 4.5], 2)),
+				(root, value, scales) in (("TSCAL", "2", true), ("TZERO", "5", true), ("TSCAL", "1", false), ("TSCAL", "'2'", false),
+					("TNULL", "0", false), ("TDIM", "'(2,2)'", false)), standard in (:cfitsio, :fitsv4, :lenient)
+			bytes = recarded(written([HDU(Primary), HDU(FITSFiles.ZImage, image)]), "$root$column", value)
+			hdus, log = logged(bytes; standard)
+			@test hdus[2].data == image
+			@test occursin("holds the compressed bytes", log) == (scales && standard != :lenient)
+			scales && standard != :lenient && @test_throws ArgumentError quietly(() -> written(hdus))
+			@test quietly(() -> written(hdus; check = false)) == bytes
+		end
+	end
+
 	@testset "a copy whose keyword has a value of another kind" begin
 		for value in ("abc", missing, 1.0 + 2.0im)
 			@test_throws ArgumentError with_logger(() -> HDU(Bintable, (a = [1.5],), [Card("TSCAL1", value)]), NullLogger())

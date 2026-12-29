@@ -229,9 +229,11 @@ keywords(::Type{Table}) = TABLETYPES
 
 #  The keywords of the cards that are given with the data of an HDU that is made are verified (see `verifycardkeys`)
 verifycards!(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) =
-    verifycardkeys(Table, cards, mankeys, reskeys)
+    verifycardkeys(Table, cards, mankeys, reskeys, format)
 
 verifytime(::Type{Table}, cards) = verifytime(cards; table = true)
+
+verifyunused(::Type{Table}, cards::Cards) = verifyarraykeys(cards, "TABLE")
 
 function verify!(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     #  A header that is being created does not have the keywords yet, and is arranged when it is created.
@@ -261,11 +263,6 @@ function verifykeys(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys:
     for key in ("EXTEND", "BLOCKED")
         haskey(reskeys, key) && @problem "$key must not appear in a TABLE extension header (Sects. 4.4.2.1 and 7.2.2). " *
             "It is read as it is."
-    end
-    #  The keywords that describe arrays are not used for a table (Sect. 4.4.2.5)
-    for key in ("BSCALE", "BZERO", "BUNIT", "BLANK", "DATAMIN", "DATAMAX")
-        haskey(reskeys, key) && @problem "$key must not be used in a TABLE extension header (Sect. 4.4.2.5), since it describes " *
-            "an array, and the header describes a table. It is read as it is, and is not used."
     end
     verifyfieldkeys(Table, mankeys, reskeys)
     cards
@@ -448,9 +445,28 @@ function verifydata(::Type{Table}, data::Union{AbstractArray, Tuple, NamedTuple}
         end
     end
     for (k, field) in enumerate(fields)
-        (isnothing(field.dmin) && isnothing(field.dmax)) || verifylimits(field, physicalcolumn(data, field, k), "Sect. 7.2.2")
+        (isnothing(field.dmin) && isnothing(field.dmax)) || verifycolumn(data, field, k)
     end
     nothing
+end
+
+#  The limits of the column of field `k` of data that are written, whose rows that are strings have the stored values
+verifycolumn(data, field::TableField, k::Integer) = verifylimits(field, physicalcolumn(data, field, k), "Sect. 7.2.2")
+verifycolumn(data::AbstractArray{<:AbstractString}, field::TableField, k::Integer) =
+    verifyrange(field, [rowvalue(field, row) for row in data])
+
+#  The stored value of a numeric field in the text of a row, or missing if it is undefined or is not a number, which has no limits to check
+function rowvalue(field::TableField, row::AbstractString)
+    code, _, decimals = tableformat(field.form)
+    bytes = codeunits(row)
+    item = rpad(String(bytes[intersect(field.slice, eachindex(bytes))]), length(field.slice))
+    (code == "A" || isundefined(field, item)) && return missing
+    try
+        code == "I" ? parseinteger(field, item, 0; anycase = true) : parsereal(field, item, 0, decimals; anycase = true)
+    catch exception
+        exception isa ArgumentError || rethrow()
+        missing
+    end
 end
 
 ####    The format of the data
@@ -891,7 +907,6 @@ end
 columnof(data::NamedTuple, field::AbstractField, k::Integer) = get(data, Symbol(field.name), nothing)
 columnof(data::Tuple, field::AbstractField, k::Integer) = k <= length(data) ? data[k] : nothing
 columnof(data::AbstractArray, field::AbstractField, k::Integer) = map(record -> cellof(record, field, k), data)
-columnof(data::AbstractArray{<:AbstractString}, field::AbstractField, k::Integer) = nothing
 cellof(record, field::AbstractField, k::Integer) = record[k]
 cellof(record::NamedTuple, field::AbstractField, k::Integer) = record[Symbol(field.name)]
 
