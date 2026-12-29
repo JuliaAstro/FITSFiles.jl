@@ -1172,6 +1172,17 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			@test_throws ArgumentError with_logger(() -> HDU(Bintable, (a = [1.5],), [Card("TSCAL1", value)]), NullLogger())
 			@test with_logger(() -> HDU(Bintable, (a = [1.5],), [Card("TDMAX1", value)]), NullLogger()) isa HDU
 		end
+		#  a compressed table is restored with its cards as they are, whose limit may be a number in a string, and whose scale must be a number
+		function restored(key, value)
+			bytes = written([HDU(Primary), HDU(FITSFiles.ZTable, (a = Int32[1, 2],), [Card(key, 1)])])
+			at = first(findfirst(codeunits(rpad(key, 8) * "="), bytes))
+			bytes[at:(at + 79)] = codeunits(rpad(rpad(key, 8) * "= '$value'", 80))
+			hdus = logged(bytes)[1]
+			with_logger(() -> HDU(Bintable, hdus[2]), NullLogger())
+		end
+		limited = restored("TDMIN1", "1")
+		@test limited.cards["TDMIN1"] == "1" && limited.data == (a = Int32[1, 2],)
+		@test_throws ArgumentError restored("TSCAL1", "abc")
 		#  the compressed table of a table whose format is in lower case, which :lenient reads
 		bytes = written([HDU(Primary), HDU(FITSFiles.ZTable, (a = Int32[1, 2],))])
 		bytes[first(findfirst(codeunits("ZFORM1  = '1J"), bytes)) + 12] = UInt8('j')
