@@ -966,7 +966,8 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 	@testset "reserved keywords of another type" begin
 		for (bytes, message) in ((file(bintable(("1J",), 4, 1, val("ZIMAGE", 1.5)), zeros(UInt8, 4)), "ZIMAGE must be a logical"),
 				(file(asciitable(("I4",), (1,), 4, 1, val("INHERIT", 1.5)), Vector{UInt8}("  12"); byte = 0x20), "INHERIT must be a logical"),
-				(file(extension("IMAGE", (2,), val("XTENSION", 1.5)), UInt8[1, 2]), "XTENSION must be a character string"))
+				(file(extension("IMAGE", (2,), val("XTENSION", 1.5)), UInt8[1, 2]), "XTENSION must be a character string"),
+				(img(val("BLANK", "T")), "BLANK must be an integer, but its value is true"))
 			hdus, log = logged(bytes)
 			@test occursin(message, log)
 			@test_throws ArgumentError written(hdus)
@@ -1006,6 +1007,182 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		hdus, log = logged(change(table, "ZNAXIS1", 6))
 		@test occursin("ZNAXIS1 is 6, but the fields ZFORMn of the table have 4 bytes", log)
 		@test_throws ArgumentError written(hdus)
+	end
+
+	@testset "sizes that the file does not bound" begin
+		compressed(data) = written([HDU(Primary), HDU(FITSFiles.ZImage, data)])
+		image = compressed(Int16[1 2; 3 4])
+		table = written([HDU(Primary), HDU(FITSFiles.ZTable, (a = Int32[1:4;],))])
+		change(bytes, pairs...) = foldl((made, (key, value)) -> (at = first(findfirst(codeunits(rpad(key, 8) * "="), made));
+			[made[1:at-1]; codeunits(card(val(key, value))); made[at+80:end]]), pairs; init = bytes)
+		#  the tiles are the rows of the table, which is seen before the image is made
+		@test_throws ArgumentError logged(change(image, "ZNAXIS1" => 10^15))
+		#  and data that are more than the memory holds are not made
+		@test_throws ArgumentError logged(change(image, "ZNAXIS1" => 10^15, "ZTILE1" => 10^15))
+		@test_throws ArgumentError logged(change(table, "ZNAXIS1" => 10^15))
+		#  the blocks of the data of a file are at positions that an Int holds
+		for nrows in (typemax(Int), typemax(Int) - 2880)
+			@test_throws ArgumentError logged(file(asciitable(("I1",), (1,), 1, nrows), Vector{UInt8}("1"); byte = 0x20))
+		end
+		#  the rows of the table after the tiles of the image are not read
+		hdus, log = logged(change(compressed(Int16[1 2; 3 4]), "ZNAXIS2" => 1))
+		@test occursin("NAXIS2 of the compressed image is 2, but the image has 1 tiles", log) && hdus[2].data == reshape(Int16[1, 3], 2, 1)
+		@test_throws ArgumentError written(hdus)
+	end
+
+	@testset "a column of tiles that is not of arrays" begin
+		bytes = written([HDU(Primary), HDU(FITSFiles.ZImage, Float32[1 2; 3 4] ./ 7)])
+		#  TFORM1 = '1PB' as a column of logicals
+		bytes[first(findfirst(codeunits("TFORM1  = '1PB"), bytes)) + 11] = UInt8('L')
+		@test_throws "must be an array (Sect. 10.1.3)" logged(bytes)
+		#  TFORM2 = '1D' of ZSCALE as a column of no numbers
+		ramp = Float32[mod(7i + 3j * j, 50) / 7 for i in 1:40, j in 1:6]
+		bytes = written([HDU(Primary), HDU(FITSFiles.ZImage, ramp)])
+		bytes[first(findfirst(codeunits("TFORM2  = '1D"), bytes)) + 11] = UInt8('0')
+		@test_throws "ZSCALE of the compressed image has no value" logged(bytes)
+	end
+
+	@testset "a binary table without TFIELDS" begin
+		header = block(str("XTENSION", "BINTABLE"), val("BITPIX", 8), val("NAXIS", 2), val("NAXIS1", 0), val("NAXIS2", 0), val("PCOUNT", 0),
+			val("GCOUNT", 1))
+		bytes = vcat(primary(), header)
+		hdus, log = logged(bytes)
+		@test occursin("TFIELDS is missing, but it is a mandatory keyword of a BINTABLE extension", log)
+		@test_throws ArgumentError written(hdus)
+		@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+	end
+
+	@testset "bytes that are not ASCII" begin
+		#  a header of one pixel of 16 bits that is 1, with the records, one byte of which may not be of a character
+		pixel(images...; head = (val("SIMPLE", "T"), val("BITPIX", 16), val("NAXIS", 1), val("NAXIS1", 1))) =
+			vcat(block(head..., images...), fill_(UInt8[0x00, 0x01]))
+		required = (val("SIMPLE", "T"), val("BITPIX", 16) * " / \xb5m", val("NAXIS", 1), val("NAXIS1", 1) * " / µm")
+		for (standard, stored) in ((:cfitsio, 101), (:lenient, 101))
+			#  cfitsio reads the value of a record with such bytes in its comment, which is written as it was read
+			for bytes in (pixel(; head = required), pixel(val("BZERO", 100) * " / \xb5m"))
+				hdus, log = logged(bytes; standard)
+				@test occursin("not of the form of a keyword record", log) == (standard == :cfitsio) && hdus[1].data[1] in (1, stored)
+				@test_throws ArgumentError written(hdus)
+				@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+			end
+			hdus, _ = logged(pixel(val("BZERO", 100) * " / \xb5m", "OBJECT  = 'caf\xe9'"); standard)
+			@test hdus[1].data == [101] && hdus[1, "OBJECT"] == "caf?"
+		end
+		#  the standard does not have them
+		@test logged(pixel(val("BZERO", 100) * " / \xb5m"); standard = :fitsv4)[1][1].data == [1]
+		@test_throws ArgumentError logged(pixel(; head = required); standard = :fitsv4)
+		#  bytes that are not of a character are nowhere an error of their own
+		for record in ("CTYPE1  = 'RA\xb5--TAN'", "STANDARD= 'cfits\xff'", "OB\xffECT  = 1", "NAXIS\xff1 = 1", "COMMENT caf\xe9",
+			"HIERARCH a\xff = 1", val("BZERO", "1\xff"), "DATE    = '\xff'"), standard in (:cfitsio, :fitsv4, :lenient)
+			bytes = pixel(record)
+			hdus = logged(bytes; standard)[1]
+			@test with_logger(() -> (hdus[1].wcs; written(hdus; check = false)), NullLogger()) == bytes
+		end
+		#  an XTENSION with such a byte is not that of an extension of the standard
+		bytes = vcat(primary(), extension("IMAG\xff", (0,)))
+		hdus = logged(bytes)[1]
+		@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+	end
+
+	@testset "a header with neither SIMPLE nor XTENSION" begin
+		@test_throws ArgumentError logged(block(val("BITPIX", 8), val("NAXIS", 0)))
+	end
+
+	@testset "a WCS of a table whose TFIELDS is not a number" begin
+		bytes = vcat(primary(), block(str("XTENSION", "TABLE"), val("BITPIX", 8), val("NAXIS", 2), val("NAXIS1", 0), val("NAXIS2", 0),
+			val("PCOUNT", 0), val("GCOUNT", 1), str("TFIELDS", "none")))
+		@test_throws ArgumentError with_logger(() -> fits(IOBuffer(bytes))[2].wcs, NullLogger())
+	end
+
+	@testset "a TDIMn of one dimension" begin
+		for (form, row, data) in (("2I", 4, zeros(UInt8, 4)), ("2A", 2, Vector{UInt8}("ab")))
+			bytes = file(bintable((form,), row, 1, str("TDIM1", "(3)")), data)
+			hdus, log = logged(bytes)
+			@test occursin("TDIM1, 3, has 3 elements, more than the 2 of TFORM1", log)
+			@test_throws ArgumentError written(hdus)
+			@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+		end
+		#  and an array of variable length that is shorter than the dimension, which is said when it is read
+		bytes = file(bintable(("1PB",), 8, 1, str("TDIM1", "(3)"); pcount = 2), vcat(reinterpret(UInt8, hton.(Int32[2, 0])), UInt8[1, 2]))
+		@test occursin("has 3 elements, but 1 of its arrays has fewer", logged(bytes)[2])
+	end
+
+	@testset "the counts of a compressed IMAGE extension" begin
+		image = HDU(FITSFiles.Image, Int16[1 2; 3 4])
+		for (key, keyword, count) in (("ZPCOUNT", "PCOUNT", 0), ("ZGCOUNT", "GCOUNT", 1))
+			bytes = written([HDU(Primary), HDU(FITSFiles.ZImage, image)])
+			bytes[first(findfirst(codeunits(rpad(key, 8) * "="), bytes)) + 29] = UInt8('5')
+			hdus, log = logged(bytes)
+			@test occursin("$key is 5, but that of an IMAGE extension is $count", log)
+			@test_throws ArgumentError written(hdus)
+			@test with_logger(() -> HDU(hdus[2]).cards[keyword], NullLogger()) == count
+		end
+	end
+
+	@testset "celestial axes in another unit of angle than degrees" begin
+		axes = (val("BITPIX", 8), val("NAXIS", 2), val("NAXIS1", 1), val("NAXIS2", 1), str("CTYPE1", "RA---TAN"), str("CTYPE2", "DEC--TAN"),
+			str("CUNIT1", "arcsec"), str("CUNIT2", "arcsec"), val("CRVAL1", 36000.0), val("CRVAL2", 72000.0), val("CDELT1", 3600.0), val("CDELT2", 3600.0))
+		bytes = vcat(block(val("SIMPLE", "T"), axes...), fill_(UInt8[1]))
+		hdus, log = logged(bytes)
+		@test occursin("CUNIT1 is \"arcsec\", but celestial coordinates are in degrees", log)
+		wcs = hdus[1].wcs.default
+		@test wcs.cunit == ["deg", "deg"] && wcs.crval == [10.0, 20.0] && wcs.cdelt == [1.0, 1.0] && wcs([0.0, 0.0]) ≈ [10.0, 20.0]
+		@test written(hdus) == bytes
+	end
+
+	@testset "FELO of AIPS without a frame" begin
+		cards = [Card("CTYPE1", "FELO"), Card("CUNIT1", "m/s"), Card("CRVAL1", 1e5), Card("CDELT1", 2e3), Card("CRPIX1", 50.0), Card("RESTFRQ", 1.42040575e9)]
+		wcs = HDU(Primary, zeros(UInt8, 1), cards).wcs.default
+		@test wcs.ctype == ["VOPT-F2W"] && wcs([1.0]) ≈ [2032.0143516305]
+	end
+
+	@testset "parameters of a WCS with other numbers than 0 to 99" begin
+		for key in ("PV2_01", "PV2_100", "PS100_1", "PC01_1")
+			bytes = file(extension("IMAGE", (2,), val(key, 1.0)), UInt8[1, 2])
+			hdus, log = logged(bytes)
+			@test occursin("$key is not a keyword of a WCS", log)
+			@test_throws ArgumentError written(hdus)
+			@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+		end
+	end
+
+	@testset "a copy of a conforming extension" begin
+		for (header, data) in ((extension("FOREIGN", (2,)), UInt8[1, 2]), (extension("FOREIGN", (2,); pcount = 2), UInt8[1, 2, 3, 4]),
+			(extension("FOREIGN", (2, 2)), UInt8[1, 2, 3, 4]))
+			bytes = file(header, data)
+			hdus = logged(bytes)[1]
+			copied = HDU(FITSFiles.Conform, hdus[2].data, hdus[2].cards)
+			@test written([hdus[1], copied]) == bytes
+		end
+		@test_throws ArgumentError HDU(FITSFiles.Conform, ["a"], [Card("XTENSION", "FOREIGN")])
+	end
+
+	@testset "a copy whose keyword has a value of another kind" begin
+		for value in ("abc", missing, 1.0 + 2.0im)
+			@test_throws ArgumentError with_logger(() -> HDU(Bintable, (a = [1.5],), [Card("TSCAL1", value)]), NullLogger())
+			@test with_logger(() -> HDU(Bintable, (a = [1.5],), [Card("TDMAX1", value)]), NullLogger()) isa HDU
+		end
+		#  the compressed table of a table whose format is in lower case, which :lenient reads
+		bytes = written([HDU(Primary), HDU(FITSFiles.ZTable, (a = Int32[1, 2],))])
+		bytes[first(findfirst(codeunits("ZFORM1  = '1J"), bytes)) + 12] = UInt8('j')
+		hdus = logged(bytes; standard = :lenient)[1]
+		@test HDU(FITSFiles.ZTable, hdus[2].data, hdus[2].cards).data == (a = Int32[1, 2],)
+		#  a ZTHEAP that is a string, and a FZALGOR and a ZHECKSUM with no value
+		made = HDU(FITSFiles.ZTable, (a = Int32[1, 2],))
+		for card in (Card("ZTHEAP", "8"), Card("FZALGOR", missing), Card("ZHECKSUM", missing))
+			cards = [filter(c -> c.key != card.key, made.cards); card]
+			@test with_logger(() -> HDU(FITSFiles.ZTable, (a = Int32[1, 2],), cards), NullLogger()) isa HDU
+		end
+	end
+
+	@testset "a parameter of a compression without a value" begin
+		bytes = written([HDU(Primary), HDU(FITSFiles.ZImage, Int16[1 2; 3 4])])
+		at = first(findfirst(codeunits("ZVAL1   ="), bytes))
+		bytes[at+10:at+79] .= UInt8(' ')
+		for standard in (:cfitsio, :fitsv4)
+			hdus, log = logged(bytes; standard)
+			@test occursin("ZVAL1 has no value", log) && hdus[2].data == Int16[1 2; 3 4]
+		end
 	end
 
 	@testset "an HDU that is made with BLANK has no warning" begin

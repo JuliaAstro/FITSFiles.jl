@@ -101,7 +101,8 @@ CDELT, and the PC or CD matrix, or the CROTA of an old header, the world coordin
 are the intermediate coordinates and CRVAL, and a celestial pair of axes, e.g., `RA---TAN` and
 `DEC--TAN`, is the projection of the algorithm code of CTYPE (Table 23 of the standard), which has
 the parameters PVi_m, and the rotation of the native coordinates to the celestial coordinates, whose
-parameters are CRVAL, LONPOLE, LATPOLE, and PVi_m.
+parameters are CRVAL, LONPOLE, LATPOLE, and PVi_m. The celestial axes are in degrees: those whose `CUNIT` is another unit of angle, e.g.,
+`arcsec`, are converted to degrees, as WCSLIB does, with a warning.
 
 ## Spectral axes
 

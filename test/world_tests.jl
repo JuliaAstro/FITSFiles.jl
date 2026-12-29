@@ -108,8 +108,11 @@
         @test transform(cylindrical..., "PV1_4" => -90.0)([4.0, 5.0]) ≈ transform(cylindrical..., "LATPOLE" => -90.0)([4.0, 5.0])
         @test transform(cylindrical..., "LATPOLE" => -90.0)([4.0, 5.0]) != transform(cylindrical...)([4.0, 5.0])
         @test transform(cylindrical..., "LATPOLE" => -90.0)([1.0, 1.0]) ≈ [10.0, 20.0] && transform(cylindrical...)([1.0, 1.0]) ≈ [10.0, 20.0]
-        shifted = transform(cylindrical..., "PV1_1" => 5.0, "PV1_2" => 3.0)
+        #  the reference pixel is the fiducial point only if PV1_0 is not zero, and is the origin of the projection otherwise
+        shifted = transform(cylindrical..., "PV1_0" => 1.0, "PV1_1" => 5.0, "PV1_2" => 3.0)
         @test shifted([1.0, 1.0]) ≈ [10.0, 20.0] atol = 1e-8
+        unshifted = transform(cylindrical..., "PV1_1" => 5.0, "PV1_2" => 3.0)
+        @test unshifted([1.0, 1.0]) ≈ shifted([-4.0, -2.0]) && !(unshifted([1.0, 1.0]) ≈ [10.0, 20.0])
         #  the other celestial systems and the conic projections that have the latitude of the parameter
         galactic = transform("CTYPE1" => "GLON-TAN", "CTYPE2" => "GLAT-TAN", "CRPIX1" => 1.0, "CRPIX2" => 1.0, "CDELT1" => 0.01, "CDELT2" => 0.01, "CRVAL1" => 100.0, "CRVAL2" => 20.0)
         @test galactic([1.0, 1.0]) ≈ [100.0, 20.0]
@@ -1633,10 +1636,15 @@
     end
 
     @testset "a WCS replaces cards that cannot make one" begin
-        #  the number of axes is more than an Int64 holds
+        #  the number of axes is more than an array has
         wcs = HDU(Image, Int16[1, 2], Card[Card("CTYPE1", "X")]).wcs
         cards = Card{<:Any}[Card("WCSAXES", big(10)^30), Card("CTYPE1", "Y")]
         written = FITSFiles.writewcs(FITSFiles.Image, cards, wcs)
         @test written["WCSAXES"] == 1 && written["CTYPE1"] == "X"
+        #  the cross reference of the image in a column is to a coordinate system that the table does not have, so the keywords cannot be read
+        cards = Card{<:Any}[Card("TTYPE2", "image"), Card("TFORM2", "2E"), Card("WCSX2", "nowhere")]
+        wcs = (; image = (; default = WCS(; version = ' ', ctype = ["VELO"], columns = [2])))
+        written = FITSFiles.writewcs(FITSFiles.Bintable, cards, wcs)
+        @test !haskey(written, "WCSX2") && written["1CTYP2"] == "VELO"
     end
 end

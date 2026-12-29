@@ -417,6 +417,9 @@ function verifykeys(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reske
         haskey(mankeys, key) || @problem "$key is missing, but it is a mandatory keyword of a BINTABLE extension " *
             "(Sect. 7.3.1), and has the value $value. It is read as $value."
     end
+    #  A header without TFIELDS has no fields
+    haskey(mankeys, "TFIELDS") || @problem "TFIELDS is missing, but it is a mandatory keyword of a BINTABLE extension (Sect. 7.3.1), and " *
+        "the table has no fields. It is read as 0."
     #  The mandatory keywords are the first keywords, in order and in fixed format
     required = filter(key -> haskey(mankeys, key), ["XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT", "GCOUNT", "TFIELDS"])
     verifyorder(cards, required; section = "Sects. 4.4.1.2 and 7.3.1",
@@ -514,10 +517,10 @@ function FieldFormat(::Type{Bintable}, mankeys::DataFormat, reskeys::Dict{S, V},
         zero_ = offsetzero(type, scalekey(reskeys, "TZERO$j", type, 0.0f0))
         scale = scalekey(reskeys, "TSCAL$j", type, 1.0f0)
         null  = nullkey(reskeys, "TNULL$j", type)
-        dmin  = parsestring(get(reskeys, "TDMIN$j", nothing))
-        dmax  = parsestring(get(reskeys, "TDMAX$j", nothing))
-        lmin  = parsestring(get(reskeys, "TLMIN$j", nothing))
-        lmax  = parsestring(get(reskeys, "TLMAX$j", nothing))
+        dmin  = limitkey(reskeys, "TDMIN$j")
+        dmax  = limitkey(reskeys, "TDMAX$j")
+        lmin  = limitkey(reskeys, "TLMIN$j")
+        lmax  = limitkey(reskeys, "TLMAX$j")
 
         fields[j] = BinaryField(name, pntr, type, k+1:k+byts, leng, supp,
             unit_, disp, dims, zero_, scale, null, dmin, dmax, lmin, lmax)
@@ -552,7 +555,15 @@ stringkey(reskeys::AbstractDict, key::AbstractString, default::AbstractString) =
 #  The scale or the zero of a field, which the header has or the default is, and nothing for the fields of type A, L, and X, which do not have
 #  them (Sect. 7.3.2)
 scalekey(reskeys::AbstractDict, key::AbstractString, type::Type, default) =
-    type <: Union{Bool, BitVector, AbstractString} ? nothing : leastfloat(get(reskeys, key, default))
+    type <: Union{Bool, BitVector, AbstractString} ? nothing : scalevalue(key, get(reskeys, key, default))
+scalevalue(key::AbstractString, value::Real) = leastfloat(value)
+scalevalue(key::AbstractString, value) = throw(ArgumentError("$key must be a number, but its value is $(repr(value))."))
+
+#  A limit of the values of a field, or nothing if the header has none, or one that is not a number, which is not used
+limitkey(reskeys::AbstractDict, key::AbstractString) = limit(get(reskeys, key, nothing))
+limit(value::Real) = value
+limit(value::AbstractString) = quotednumber(value)
+limit(value) = nothing
 
 #  The integer of a field that stands for an undefined value, which only the fields of type B, I, J, and K have (Sect. 7.3.2)
 function nullkey(reskeys::AbstractDict, key::AbstractString, type::Type)
@@ -591,10 +602,10 @@ function FieldFormat(::Type{Bintable}, mankey::DataFormat, reskeys::Dict{S, V},
         zero_ = offsetzero(type, scalekey(reskeys, "TZERO$j", type, offset))
         scale = scalekey(reskeys, "TSCAL$j", type, 1.0f0)
         null  = nullkey(reskeys, "TNULL$j", type)
-        dmin  = get(reskeys, "TDMIN$j", nothing)
-        dmax  = get(reskeys, "TDMAX$j", nothing)
-        lmin  = get(reskeys, "TLMIN$j", nothing)
-        lmax  = get(reskeys, "TLMAX$j", nothing)
+        dmin  = limitkey(reskeys, "TDMIN$j")
+        dmax  = limitkey(reskeys, "TDMAX$j")
+        lmin  = limitkey(reskeys, "TLMIN$j")
+        lmax  = limitkey(reskeys, "TLMAX$j")
 
         fields[j] = BinaryField(name, pntr, type, k+1:k+byts, leng, supp,
             unit_, disp, dims, zero_, scale, null, dmin, dmax, lmin, lmax)
@@ -641,10 +652,10 @@ function FieldFormat(::Type{Bintable}, mankey::DataFormat, reskeys::Dict{S, V},
         zero_ = offsetzero(type, scalekey(reskeys, "TZERO$j", type, offset))
         scale = scalekey(reskeys, "TSCAL$j", type, 1.0f0)
         null  = nullkey(reskeys, "TNULL$j", type)
-        dmin  = get(reskeys, "TDMIN$j", nothing)
-        dmax  = get(reskeys, "TDMAX$j", nothing)
-        lmin  = get(reskeys, "TLMIN$j", nothing)
-        lmax  = get(reskeys, "TLMAX$j", nothing)
+        dmin  = limitkey(reskeys, "TDMIN$j")
+        dmax  = limitkey(reskeys, "TDMAX$j")
+        lmin  = limitkey(reskeys, "TLMIN$j")
+        lmax  = limitkey(reskeys, "TLMAX$j")
 
         fields[j] = BinaryField(name, pntr, type, k+1:k+byts, leng, supp,
             unit_, disp, dims, zero_, scale, null, dmin, dmax, lmin, lmax)
@@ -738,7 +749,7 @@ storedtype(values, keys, j::Integer) = something(scaledinteger(values, keys, j),
 function scaledinteger(values, keys, j::Integer)
     code = formcode(get(keys, "TFORM$j", nothing))
     (isnothing(code) || !haskey(NULLTYPES, code[3])) && return nothing
-    get(keys, "TSCAL$j", 1) == 1 && get(keys, "TZERO$j", 0) == 0 && return nothing
+    coalesce(get(keys, "TSCAL$j", 1) == 1, false) && coalesce(get(keys, "TZERO$j", 0) == 0, false) && return nothing
     numbertype(nonmissingtype(eltype(values))) <: AbstractFloat ? BINARYTYPE[code[3]] : nothing
 end
 #  The type of the numbers of the values of a column, or of the arrays of its cells
@@ -1469,13 +1480,14 @@ end
 #  elements than the field has, with a warning, and the elements of a row are a vector for a field of no more than one dimension.
 function applydims(column, field::BinaryField)
     dims = field.dims
-    (isnothing(dims) || length(dims) < 2 || field.type <: AbstractString) && return column
+    (isnothing(dims) || field.type <: AbstractString) && return column
     n = prod(dims)
     if column isa AbstractVector
         #  The cells of a variable-length array, or of a bit array, are the elements of the arrays that are the rows. An array has at least the
         #  elements that the dimensions have (Sect. 7.3.2), and is not reshaped if it has fewer, which is a warning, but not for an array of no
         #  elements, which TDIMn is not applicable to.
         isnothing(field.pntr) || warnshortarrays(field, dims, count(cell -> 0 < length(cell) < n, column))
+        length(dims) < 2 && return column
         return map(cell -> n <= length(cell) ? reshape(cell[1:n], dims) : cell, column)
     end
     isnothing(arraydims(field)) && return column
@@ -1957,13 +1969,13 @@ function verifyfieldkeys(::Type{Bintable}, mankeys::AbstractDict, reskeys::Abstr
 end
 
 #  The dimensions of TDIMn have no more elements than the field has, whose repeat count is that of its TFORMn (Sect. 7.3.2). An array of a
-#  variable-length field has as many elements as its row says, a field of one dimension or of no elements has no use of the dimensions, so they are
-#  not checked here. The bits of a field of type X are elements too, and the repeat count is the number of bits. A malformed value is not checked either, since `parsedims` says that it is not read.
+#  variable-length field has as many elements as its row says, and a field of no elements has no use of the dimensions, so they are not checked
+#  here. The bits of a field of type X are elements too, and the repeat count is the number of bits. A malformed value is not checked either, since `parsedims` says that it is not read.
 function verifydims(reskeys::AbstractDict, j::Integer, form::AbstractString)
     value = get(reskeys, "TDIM$j", nothing)
     value isa AbstractString || return
     dims = tdimshape(value)
-    (isnothing(dims) || length(dims) < 2) && return
+    isnothing(dims) && return
     count, pointer = match(TFORMFORM, rstrip(form))
     isempty(pointer) || return
     leng = isempty(count) ? 1 : parse(Int, count)

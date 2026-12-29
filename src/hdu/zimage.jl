@@ -99,11 +99,18 @@ const ZIMAGETYPES = merge(ARRAYTYPES, Dict{String, Tuple}("ZBITPIX" => INTEGER, 
     "ZSIMPLE" => LOGICAL, "ZEXTEND" => LOGICAL, "ZBLOCKED" => LOGICAL, "ZTENSION" => TEXT, "ZHECKSUM" => TEXT, "ZDATASUM" => TEXT))
 keywords(::Type{ZImage}) = ZIMAGETYPES
 
+#  The PCOUNT and the GCOUNT of an IMAGE extension (Sect. 7.1.1)
+const ZCOUNTS = Dict("ZPCOUNT" => 0, "ZGCOUNT" => 1)
+
 #  The keywords of the structure of the original image are those of a primary array, or those of an IMAGE extension, so a header does not have both (Sect. 10.1.2)
 function verifyorigin(mankeys::AbstractDict, reskeys::AbstractDict)
     present(keys) = filter(key -> haskey(mankeys, key) || haskey(reskeys, key), collect(keys))
     primary, extension = present(ZPRIMARYKEYS), present(ZEXTENSIONKEYS)
     isempty(primary) || isempty(extension) || @problem "The header has $(join(primary, ", ")) of a primary array, and $(join(extension, ", ")) of an IMAGE extension, but the image that was compressed was one of them (Sect. 10.1.2). It is read as it is, and restored as a primary array if it has ZSIMPLE."
+    for (key, value) in ZCOUNTS
+        given = get(mankeys, key, get(reskeys, key, value))
+        given isa Integer && given != value && @problem "$key is $given, but that of an IMAGE extension is $value (Sects. 7.1.1 and 10.1.2). It is read as it is, and $value is restored."
+    end
 end
 
 #  The sizes of the axes of the image are positive (Sect. 10.1.1). This is verified too when an HDU is made from an image (see `verifycards!`)
@@ -261,6 +268,9 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     all(d -> tile[d] >= 1 || shape[d] == 0, 1:naxis) || throw(ArgumentError("The tiles of a compressed image have 1 pixel or more on each axis, but ZTILEn are $(join(tile, ", ")) (Sect. 10.1.2)."))
     #  (an axis of no pixels has no tiles, whatever their size is said to be)
     tile = max.(tile, 1)
+    ntiles = naxis == 0 ? 0 : prod(d -> big(cld(shape[d], tile[d])), 1:naxis)
+    format.shape[2] > ntiles && @problem "NAXIS2 of the compressed image is $(format.shape[2]), but the image has $ntiles tiles, each of " *
+        "which is a row (Sect. 10.1). The rows after them are not read."
     algorithm = word(reskeys, "ZCMPTYPE")
     #  (the header of an image whose algorithm is not known is read, and its bytes are copied, but it cannot be decompressed)
     algorithm in ZIMAGEALGORITHMS || haskey(ZALIASES, algorithm) ||
@@ -268,6 +278,8 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     parameters = Dict{String, Any}()
     for k in 1:ZPARAMETERS
         haskey(reskeys, "ZNAME$k") || break
+        ismissing(get(reskeys, "ZVAL$k", nothing)) && @problem "ZVAL$k has no value, but it is that of the parameter ZNAME$k (Sect. 10.1.2), " *
+            "which has its default value."
         #  (cfitsio takes the names of the parameters in either case)
         parameters[word(reskeys, "ZNAME$k"; anycase = true)] = numeric(get(reskeys, "ZVAL$k", nothing))
     end
@@ -299,6 +311,8 @@ end
 
 #  The value of a parameter, which may be of any type (Sect. 10.1.2): a number that is written as a character string is that number
 numeric(value) = value
+#  (a parameter without a value is not given)
+numeric(::Missing) = nothing
 numeric(value::AbstractString) = something(tryparse(Int, strip(value)), tryparse(Float64, strip(value)), value)
 
 #  The value of a parameter of the algorithm that is a number, or the default if the header does not have it
@@ -508,7 +522,7 @@ unread(::FITSv4) = " The column UNCOMPRESSED_DATA of cfitsio is read with standa
 #  table has for the tiles that are not compressed by it, the pixels that are compressed by gzip (GZIP_COMPRESSED_DATA) and the pixels as they are (UNCOMPRESSED_DATA)
 function readtile!(pixels::AbstractArray{T}, reader::TileReader, space::TileSpace, row::Integer) where T
     columns = reader.columns
-    if !isempty(columns.compressed[row])
+    if hasvalues(columns.compressed, row, "COMPRESSED_DATA")
         values = resize!(space.values, length(pixels))
         unpack!(values, reader.compression, columns.compressed, row, space.workspace)
         reader.quantized || return store!(pixels, values, reader.offset, conversion(reader.compression, reader.standard, T))
@@ -519,9 +533,9 @@ function readtile!(pixels::AbstractArray{T}, reader::TileReader, space::TileSpac
         return dequantize!(pixels, values, scale, zero_, randoms, reader.second, blank, reader.standard)
     end
     gzipped, uncompressed = columns.gzipped, columns.uncompressed
-    values = if !isnothing(gzipped) && !isempty(gzipped[row])
+    values = if !isnothing(gzipped) && hasvalues(gzipped, row, "GZIP_COMPRESSED_DATA")
         decode(Gzip{T}(), tilearray(gzipped, UInt8, row, "GZIP_COMPRESSED_DATA"))
-    elseif !isnothing(uncompressed) && !isempty(uncompressed[row])
+    elseif !isnothing(uncompressed) && hasvalues(uncompressed, row, "UNCOMPRESSED_DATA")
         tilearray(uncompressed, Real, row, "UNCOMPRESSED_DATA")
     else
         throw(ArgumentError("The tile $row of the compressed image has no values: its row of $(emptycolumns(reader.standard)) (Sect. 10.1.3).$(unread(reader.standard))"))
@@ -545,14 +559,23 @@ end
 listtype(::CompressionType) = UInt8
 listtype(::PLIO) = Int16
 
+#  The value of the row `row` of a column, which has none if its TFORMn has no elements
+entry(column, row::Integer, name::AbstractString) = row <= length(column) ? column[row] :
+    throw(ArgumentError("The row $row of the column $name of the compressed image has no value (Sect. 10.1.3)."))
+
 #  The array of the row `row` of a column of the table of the tiles, whose elements are of the type `T`, and the number of the row of a column of numbers
 function tilearray(column, ::Type{T}, row::Integer, name::AbstractString) where T
-    array = column[row]
+    array = entry(column, row, name)
     array isa AbstractVector{<:T} || throw(ArgumentError("The row $row of the column $name of the compressed image must be an array of $T (Sect. 10.1.3), but it is a $(typeof(array))."))
     array
 end
+#  Whether the array of the row `row` of a column has values, which is an error if the column is not of arrays
+hasvalues(column, row::Integer, name::AbstractString) = hascells(entry(column, row, name), row, name)
+hascells(array::AbstractVector, row::Integer, name::AbstractString) = !isempty(array)
+hascells(value, row::Integer, name::AbstractString) = throw(ArgumentError("The row $row of the column $name of the compressed image must " *
+    "be an array (Sect. 10.1.3), but it is a $(typeof(value))."))
 function tilenumber(column, row::Integer, name::AbstractString)
-    value = column[row]
+    value = entry(column, row, name)
     value isa Real || throw(ArgumentError("The row $row of the column $name of the compressed image must be a number (Sect. 10.2), but it is a $(typeof(value))."))
     value
 end
@@ -561,7 +584,7 @@ end
 #  of the mask (0 for a pixel that is defined, and 1 for one that is not) compressed by the algorithm of ZMASKCMP, in an array that is empty for a tile that has no undefined pixels (Sects. 10.1.3
 #  and 10.2.2). The integers of the mask are the bytes of a gzip stream or of the tile as it is (of any size, which is the number of its bytes by the pixel), and are 8-bit integers of Rice
 function tilemask(fields::ZImageField, column, row::Integer, npix::Integer)
-    (isnothing(column) || row > length(column) || isempty(column[row])) && return nothing
+    (isnothing(column) || row > length(column) || !hasvalues(column, row, "NULL_PIXEL_MASK")) && return nothing
     algorithm = fields.maskcompression
     isnothing(algorithm) && throw(ArgumentError("The tile $row of the compressed image has a null pixel mask, but ZMASKCMP, the algorithm that compressed it, is missing (Sect. 10.2.2)."))
     #  (the arrays are the 16-bit integers of a PLIO list, the bytes of the other algorithms, or the integers of the mask as they are)
@@ -610,11 +633,12 @@ function decompress(fields::ZImageField, table::NamedTuple, standard::Standard)
     shape, tile = fields.shape, fields.tile
     N = length(shape)
     type = fields.image.type
-    image = Array{type, N}(undef, shape...)
-    ntiles = prod(ntuple(d -> cld(shape[d], tile[d]), N))
+    ntiles = prod(d -> big(cld(shape[d], tile[d])), 1:N)
     columns = TileColumns(table, standard)
     isnothing(columns.compressed) && throw(ArgumentError("The table of the compressed image has no column COMPRESSED_DATA (Sect. 10.1.3)."))
     length(columns.compressed) >= ntiles || throw(ArgumentError("The compressed image has $ntiles tiles, but its table has $(length(columns.compressed)) rows (Sect. 10.1)."))
+    verifymemory(sizeof(type) * prod(big, shape))
+    image = Array{type, N}(undef, shape...)
     scaled = type <: AbstractFloat && !unquantized(standard, fields.quantization)
     #  (the values that are quantized have both, without which the integers would be read as floating-point numbers)
     scaled && isnothing(columns.zscale) != isnothing(columns.zzero) && throw(ArgumentError("The table of the compressed image has one of the columns ZSCALE and ZZERO, but the values that are quantized have both (Sects. 10.1.3 and 10.2)."))
@@ -1435,7 +1459,7 @@ function HDU(type::Type{<:Union{Primary, Image}}, hdu::HDU{ZImage}; kwds...)
         key = card.key
         if isstandard(card) || added(getfield(hdu, :standard), card)
         elseif key in own
-            push!(kards, Card(ZRESTORED[key], card.value, card.comment))
+            push!(kards, Card(ZRESTORED[key], get(ZCOUNTS, key, card.value), card.comment))
         elseif occursin(ZSHAPEKEYS, key)
             #  (the keyword without its Z, whose value is that of the array)
             push!(kards, Card(chop(key; head = 1, tail = 0), something(wholenumber(card.value), card.value), card.comment))

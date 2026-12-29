@@ -442,7 +442,7 @@ function replacewcs!(cards::Vector{<:Card{<:Any}}, w::WCS, form::WCSForm, global
                 #  (the cards are read as those of a file are, whose problems are warnings, though they are read while the HDU is written)
                 task_local_storage(STRICTWRITE, nothing) do
                     Logging.with_logger(Logging.NullLogger()) do
-                        wcskeywords(list, version; form)
+                        degrees!(wcskeywords(list, version; form))
                     end
                 end
             catch e

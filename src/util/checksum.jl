@@ -109,7 +109,7 @@ const ZSUMS = ("ZHECKSUM" => "CHECKSUM", "ZDATASUM" => "DATASUM")
 
 #  ZHECKSUM and ZDATASUM are verbatim copies of the sums of the HDU that was compressed, unless its data were read from a file and are compressed again, or were changed, so that their values are
 #  blank (see `unsum`), or the sums are asked for
-outdated(cards::Cards, data, checksum::Bool) = any(((key, _),) -> haskey(cards, key) && (checksum || !isnothing(lazysource(data)) || cards[key] == ""), ZSUMS)
+outdated(cards::Cards, data, checksum::Bool) = any(((key, _),) -> haskey(cards, key) && (checksum || !isnothing(lazysource(data)) || isequal(cards[key], "")), ZSUMS)
 
 #  The cards with blank values of ZHECKSUM and ZDATASUM, which are not known, of an HDU whose data were changed
 function unsum(cards::Cards)

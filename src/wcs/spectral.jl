@@ -172,6 +172,8 @@ function translate!(ctype::Vector{String}, pv::Dict{Tuple{Int, Int}, Float64}, c
     frame = nothing
     for (i, type) in enumerate(ctype)
         coordinate, code = splitctype(type)
+        #  (FELO is the optical velocity regularly sampled in frequency, with or without a frame)
+        coordinate == "FELO" && isempty(code) && (ctype[i] = "VOPT-F2W")
         haskey(AIPSFRAMES, code) && coordinate in ("FELO", "VELO", "FREQ") || continue
         frame = AIPSFRAMES[code]
         radio = velref isa Integer && velref > AIPSRADIO

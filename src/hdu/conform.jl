@@ -196,6 +196,20 @@ function DataFormat(::Type{Conform}, data::Missing, mankeys::Dict{S, V}) where
     DataFormat(type, leng, shape, param, group, heap)
 end
 
+#  The data format of an array, which keeps the shape, PCOUNT, and GCOUNT of the header if the array has the shape of its data, e.g., the vector of
+#  a heap, and otherwise is that of the array
+function DataFormat(::Type{Conform}, data::AbstractArray, mankeys::Dict{S, V}) where
+    {S<:AbstractString, V<:ValueType}
+
+    type = eltype(data)
+    haskey(TYPE2BITS, type) || throw(ArgumentError("The data of a Conform HDU are of a type of BITPIX (Table 8), but they are of the type $type."))
+    if haskey(mankeys, "NAXIS")
+        format = DataFormat(Conform, missing, mankeys)
+        size(data) == datashape(format) && return DataFormat(type, format.leng, format.shape, format.param, format.group, format.heap)
+    end
+    DataFormat(type, length(data), size(data), 0, 1, 0)
+end
+
 #  The keywords BITPIX and NAXIS, and NAXISn of the shape of the data of a Conform HDU
 function shapekeys(::Type{Conform}, format::DataFormat)
     required = Pair{String, Any}["BITPIX" => TYPE2BITS[format.type], "NAXIS" => length(format.shape)]

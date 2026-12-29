@@ -206,12 +206,12 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::WCSForm = ImageFor
         @problem "$(keyword(found[k])) must be a character string, but its value is $(repr(value)). It is read as $(repr(default))."
         default
     end
-    function integer(k, default)
+    #  (that of WCSAXESa, which is nothing if the value is not a whole number)
+    function integer(k)
         value = values[k]
-        isint(value) && return Int(value)
+        value isa Integer && !(value isa Bool) && return value
         whole = wholenumber(value)
-        isint(whole) || (whole = default)
-        @problem "$(keyword(found[k])) must be an integer, but its value is $(repr(value)). It is read as $whole."
+        @problem "$(keyword(found[k])) must be an integer, but its value is $(repr(value)). It is read as $(something(whole, "the number of axes of the keywords"))."
         whole
     end
     #  The value of a global keyword, or the default, with the deprecated keyword of the primary description if the keyword is not there
@@ -227,7 +227,7 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::WCSForm = ImageFor
     #  The number of axes is WCSAXESa, or NAXIS and the largest axis that a keyword has (Sect. 8.2). The keywords of an axis that is more than WCSAXESa are
     #  not used
     k = lookup("WCSAXES")
-    declared = isnothing(k) ? nothing : integer(k, 0)
+    declared = isnothing(k) ? nothing : integer(k)
     if !isnothing(declared) && declared < 1
         @problem "WCSAXES$(version == ' ' ? "" : version) must be a positive integer (Sect. 8.2), but its value is $declared. It is read as the number of axes of the keywords."
         declared = nothing
@@ -244,7 +244,7 @@ function wcskeywords(cards::Cards, version::Char = ' '; form::WCSForm = ImageFor
     end
     #  (the number of a parameter, which PVi_ma and PSi_ma have as j, is not an axis)
     largest = maximum((wcs.name in ("PV", "PS") ? wcs.i : max(wcs.i, wcs.j) for wcs in found); init = 0)
-    naxes = isnothing(declared) ? max(dimensions, largest) : declared
+    naxes = isnothing(declared) ? max(dimensions, largest) : Int(declared)
     #  WCSAXESa must precede the other keywords of the WCS (Sect. 8.2)
     if !isnothing(k) && any(wcs -> wcs.index < found[k].index, found)
         @problem "WCSAXES$(version == ' ' ? "" : version) must precede the other keywords of the WCS (Sect. 8.2), but keyword $(found[k].index) of the header follows $(count(wcs -> wcs.index < found[k].index, found)) of them. It is read as it is."
