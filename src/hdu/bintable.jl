@@ -533,9 +533,7 @@ stringkey(reskeys::AbstractDict, key::AbstractString, default::AbstractString) =
 #  The scale or the zero of a field, which the header has or the default is, and nothing for the fields of type A, L, and X, which do not have
 #  them (Sect. 7.3.2)
 scalekey(reskeys::AbstractDict, key::AbstractString, type::Type, default) =
-    type <: Union{Bool, BitVector, AbstractString} ? nothing : scalevalue(key, get(reskeys, key, default))
-scalevalue(key::AbstractString, value::Real) = leastfloat(value)
-scalevalue(key::AbstractString, value) = throw(ArgumentError("$key must be a number, but its value is $(repr(value))."))
+    type <: Union{Bool, BitVector, AbstractString} ? nothing : leastfloat(get(reskeys, key, default))
 
 #  A limit of the values of a field, or nothing if the header has none, or one that is not a number, which is not used
 limitkey(reskeys::AbstractDict, key::AbstractString) = limit(get(reskeys, key, nothing))

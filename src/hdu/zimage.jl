@@ -288,7 +288,7 @@ DataFormat(::Type{ZImage}, data::Union{Missing, AbstractArray}, mankeys::Dict{S,
 verify!(::Type{ZImage}, cards::Cards, format::DataFormat, mankeys::AbstractDict) = verify!(Bintable, cards, format, mankeys)
 
 function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, data::Union{Missing, AbstractArray}; kwds...) where {S <: AbstractString, V <: ValueType}
-    table = FieldFormat(Bintable, format, reskeys, missing; kwds...)
+    table = FieldFormat(Bintable, format, filter(pair -> !ofbytes(first(pair), reskeys), reskeys), missing; kwds...)
     for key in ("ZBITPIX", "ZNAXIS", "ZCMPTYPE")
         haskey(reskeys, key) || throw(ArgumentError("$key is missing, but it is a mandatory keyword of a compressed image (Sect. 10.1.1)."))
     end
@@ -371,6 +371,25 @@ end
 const ZRANDOMLENGTH = 10000
 #  The columns of the compressed bytes of the tiles, and of their masks
 const ZBYTECOLUMNS = ("COMPRESSED_DATA", "GZIP_COMPRESSED_DATA", "NULL_PIXEL_MASK")
+
+#  A column of compressed bytes is read as it is, whatever the keywords say of how the values of its field are read
+const ZVALUEKEYS = r"^(TSCAL|TZERO|TNULL|TDIM)([0-9]+)$"
+function ofbytes(key::AbstractString, keywords)
+    m = match(ZVALUEKEYS, key)
+    isnothing(m) && return false
+    name = get(keywords, "TTYPE" * m[2], nothing)
+    name isa AbstractString && uppercase(strip(name)) in ZBYTECOLUMNS
+end
+
+#  cfitsio applies a TSCALn or a TZEROn that is a number to the compressed bytes too, so it cannot read the image
+function verifyunused(::Type{ZImage}, cards::Cards)
+    for card in cards
+        ofbytes(card.key, cards) && card.value isa Real || continue
+        unchanged = startswith(card.key, "TSCAL") ? 1 : startswith(card.key, "TZERO") ? 0 : nothing
+        isnothing(unchanged) || card.value == unchanged || @problem "$(card.key) is $(card.value), but its column holds the compressed " *
+            "bytes of the tiles, which are not scaled (Sect. 10.1.3). It is not used."
+    end
+end
 function zrandom()
     values = Vector{Float32}(undef, ZRANDOMLENGTH)
     seed = 1.0

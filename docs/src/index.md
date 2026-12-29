@@ -32,6 +32,7 @@ table that are not changed are written as the bytes that they were read from.
 | Integer of a header that an `Int64` does not hold, other than `BZERO`, `TZEROn`, and `PZEROn` | is a warning | is a warning |
 | `EXTEND` or `BLOCKED` in an extension; `BSCALE`, `BZERO`, `BUNIT`, `BLANK`, `DATAMIN`, or `DATAMAX` of a table | is a warning | is a warning |
 | `BSCALE` or `TSCALn` of 0 | is a warning | is a warning |
+| A `TSCALn` or `TZEROn` that is a number, of the compressed bytes of a compressed image | is a warning, and is not used | is a warning, and is not used |
 | `CONTINUE` for a keyword that the Standard defines, e.g., `OBJECT` | is read | is a warning |
 | Last block that is short | is read | is a warning |
 | `XTENSION` of `IUEIMAGE`, `A3DTABLE`, `3DTABLE` | is an image or a binary table | is a conforming extension |

@@ -389,7 +389,10 @@ function numbered(card::Card, extension::AbstractString)
 	number = datanumber(card.key, card.value)
 	isnothing(number) ? card : Card(card.key, number, card.comment)
 end
-numbered(cards::Cards, extension::AbstractString) = Card{<:Any}[numbered(card, extension) for card in cards]
+#  (a scale, a zero, or an undefined value that is not a number is not read, so it is left out)
+numbered(cards::Cards, extension::AbstractString) = Card{<:Any}[numbered(card, extension) for card in cards if !unnumbered(card, extension)]
+unnumbered(card::Card, extension::AbstractString) = occursin(CFITSIOKEYS, card.key) && !commentary(card) && !textkey(card.key, extension) &&
+	isnothing(datanumber(card.key, card.value))
 
 #  A card of those keywords that is repeated after it, so the data are not read with it
 function superseded(cards::Cards)

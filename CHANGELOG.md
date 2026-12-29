@@ -68,6 +68,9 @@
 
 ### Fixed
 
+- A compressed table with a `TSCALn` or `TZEROn` in a string, or one that is not a number, or a `ZNAXISn` in a string, is restored, compressed again, and written. Restoring it threw an error. The `NAXIS1`, `NAXIS2`, and `PCOUNT` of the table that is restored are integers.
+- A compressed image whose column of compressed bytes has a `TSCALn`, `TZEROn`, `TNULLn`, or `TDIMn` is read. The bytes are read as they are, and a scale or a zero that is a number, which CFITSIO applies to them, is a warning. It could not be read.
+- A compressed image whose `BZERO` is not a number, and that was read with `standard = :lenient`, is restored.
 - A compressed image or table with a `ZBITPIX`, `ZNAXIS`, `ZNAXISn`, `ZTILEn`, or `ZDITHER0` that is a whole floating-point number, e.g., `16.0`, is read, with a warning with `standard = :fitsv4`. It could not be read.
 - A `Conform`, `Bintable`, `ZImage`, or `ZTable` that is made with a keyword that it cannot be written with, e.g., `EXTNAME = 5`, is a warning, as of the other types, and so is a `BLANK` that is not a value of the data of any HDU that is made. Only the write failed.
 - A `NAXISn`, `TBCOLn`, `ZNAXISn`, or `ZTILEn` whose index is beyond the number of axes or fields, and whose value is not an integer, is a warning, and is not used. The file could not be read. A `ZNAXISn` or `ZTILEn` beyond `ZNAXIS` is a warning, as a `NAXISn` beyond `NAXIS` is.
