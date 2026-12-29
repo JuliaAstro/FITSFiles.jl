@@ -202,7 +202,7 @@ wcsrowname(name::AbstractString) = !isnothing(rowkeyword(name)) || haskey(WCSOBS
 #  The versions of the images of the columns of a table whose keywords have a value in each row, which are not those of a WCS of the header (see `WCS(hdu, column, row)`)
 function rowversions(cards::Cards)
     versions = Set{Tuple{Int, Char}}()
-    for n in 1:get(cards, "TFIELDS", 0)
+    for n in 1:wholenumber(cards, "TFIELDS", 0)
         name = get(cards, "TTYPE$n", nothing)
         name isa AbstractString || continue
         found = rowkeyword(strip(name))
@@ -222,13 +222,13 @@ function rowcards(hdu::HDU, row::Integer)
     cards = Card{<:Any}[original(typeofhdu(hdu), getfield(hdu, :cards))...]
     data = hdu.data
     data isa NamedTuple || throw(ArgumentError("The table does not have its columns as a NamedTuple, which the keywords that are columns need."))
-    rows = get(cards, "NAXIS2", 0)
+    rows = wholenumber(cards, "NAXIS2", 0)
     1 <= row <= rows || throw(ArgumentError("The row $row is not one of the $rows rows of the table."))
     function put(key, value)
         k = findfirst(card -> card.key == key, cards)
         isnothing(k) ? push!(cards, Card(key, value)) : (cards[k] = Card(key, value))
     end
-    for n in 1:get(cards, "TFIELDS", 0)
+    for n in 1:wholenumber(cards, "TFIELDS", 0)
         name = strip(string(get(cards, "TTYPE$n", "")))
         wcsrowname(name) && haskey(data, Symbol(name)) || continue
         value = rowvalue(data[Symbol(name)], row)
@@ -248,7 +248,7 @@ end
 #  The number of the column of a binary table that is given by the number or by the name (TTYPEn)
 function columnnumber(hdu::HDU, column)
     cards = getfield(hdu, :cards)
-    fields = get(cards, "TFIELDS", 0)
+    fields = wholenumber(cards, "TFIELDS", 0)
     if column isa Integer
         1 <= column <= fields || throw(ArgumentError("The column $column is not one of the $fields columns of the table."))
         return Int(column)

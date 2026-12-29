@@ -107,7 +107,7 @@ function FieldFormat(::Type{ZTable}, format::DataFormat, reskeys::Dict{S, V}, da
     ntiles = cld(nrows, tilelen)
     format.shape[2] > ntiles && @problem "NAXIS2 of the compressed table is $(format.shape[2]), but the table has $ntiles tiles of $tilelen rows, which are its rows (Sect. 10.3.1). The rows after them are not read."
     shape = (Int(width), Int(nrows))
-    original_format = DataFormat(UInt8, prod(shape) + param, shape, param, 1, Int(get(reskeys, "ZTHEAP", prod(shape))))
+    original_format = DataFormat(UInt8, prod(shape) + param, shape, param, 1, something(wholenumber(get(reskeys, "ZTHEAP", prod(shape))), prod(shape)))
     fields = FieldFormat(Bintable, original_format, original, missing; kwds...)
     nbytes = sum(length(field.slice) for field in fields; init = 0)
     nbytes <= width || throw(ArgumentError("ZNAXIS1 is $width, but the fields ZFORMn of the table have more bytes (Sect. 10.3.1)."))
@@ -382,12 +382,13 @@ isasis(::FITSv4, nbytes::Integer, original::Integer) = false
 function decompress(fields::ZTableField, bytes::Vector{UInt8}, format::DataFormat, standard::Standard)
     check(fields)
     width, nrows = fields.format.shape
-    buffer = zeros(UInt8, width * nrows + fields.format.param)
     tilelen = fields.tilelen
     ntiles = cld(nrows, tilelen)
     rowbytes = format.shape[1]
     length(bytes) >= rowbytes * format.shape[2] || throw(ArgumentError("The data of the compressed table have $(length(bytes)) bytes, but its table is $(rowbytes * format.shape[2])."))
     format.shape[2] >= ntiles || throw(ArgumentError("The compressed table has $(format.shape[2]) rows, but the table has $ntiles tiles of $tilelen rows (Sect. 10.3.1)."))
+    verifymemory(big(width) * nrows + fields.format.param)
+    buffer = zeros(UInt8, width * nrows + fields.format.param)
     #  the columns of the tiles are decompressed on the threads, and each puts its bytes in the places of its rows (the arrays of a column are in the places of the heap that the descriptors say)
     ncols = length(fields.fields)
     Threads.@threads for range in taskranges(ntiles * ncols)
@@ -514,6 +515,7 @@ end
 #  The cards of the compressed table of a table whose header has the cards `header`, with the keywords of the compression that the arguments and the cards `cards` give
 function pack(header::Cards, cards::Cards, followed::Standard; compression = nothing, tilelen::Union{Integer, Nothing} = nothing)
     mankeys, reskeys = getreservedkeys(header)
+    tolerate!(mankeys, reskeys, followed)
     format = DataFormat(Bintable, missing, mankeys)
     fields = FieldFormat(Bintable, format, reskeys, missing)
     #  the algorithms of the columns, by the keyword, the keywords ZCTYPn of the cards, and the keywords FZALGn and FZALGOR of the cards
@@ -576,7 +578,7 @@ end
 function directive(given::AbstractDict, key::AbstractString, standard::Standard)
     haskey(given, key) || return nothing
     name = aliased(standard, algorithmname(given[key]))
-    name in ZTABLEALGORITHMS && return name
+    any(isequal(name), ZTABLEALGORITHMS) && return name
     @warn "$key is $(repr(given[key])), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.3). It is disregarded."
     nothing
 end

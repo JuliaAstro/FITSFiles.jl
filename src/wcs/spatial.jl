@@ -31,6 +31,36 @@ function celestialaxes(keywords)
     (longitude[1], latitude[1], types[longitude[1]][2])
 end
 
+#  The longitude and latitude axes of a celestial system are in degrees (Sect. 8.2). Those of another unit of angle are converted, as WCSLIB does, and their
+#  CRVALia, CDELTia, rows of CDi_ja, and CUNITia are then those of degrees
+function degrees!(keywords, axes)
+    for i in axes
+        text = strip(keywords.cunit[i])
+        text in ("", "deg") && continue
+        given = try
+            parseunit(text)
+        catch
+            nothing
+        end
+        if !(given isa Unitful.Units && Unitful.dimension(given) == Unitful.NoDims)
+            @warn "CUNIT$i is $(repr(text)), but celestial coordinates are in degrees (Sect. 8.2). It is not a unit of angle, so it is read as degrees."
+            continue
+        end
+        factor = Float64(Unitful.ustrip(Unitful.uconvert(u"°", 1.0 * given)))
+        @warn "CUNIT$i is $(repr(text)), but celestial coordinates are in degrees (Sect. 8.2). It is converted to degrees."
+        keywords.crval[i] *= factor
+        keywords.cdelt[i] *= factor
+        isnothing(keywords.cd) || (keywords.cd[i, :] .*= factor)
+        keywords.cunit[i] = "deg"
+    end
+    keywords
+end
+
+function degrees!(keywords)
+    celestial = celestialaxes(keywords)
+    isnothing(celestial) ? keywords : degrees!(keywords, celestial[1:2])
+end
+
 #  The parameters of a projection, which PVi_m of the latitude axis i has, and their default values (Table 13 of Calabretta & Greisen 2002): a function of the
 #  value of the parameter m, and the default value of it, which makes the projection, for each algorithm code of Table 23. A parameter that has no default is an
 #  error if it is not there.
@@ -75,6 +105,7 @@ function transforms(keywords, tables = nothing)
     naxes = keywords.naxes
     naxes > 0 || throw(ArgumentError("The WCS of version $(repr(keywords.version)) has no axes."))
     celestial = celestialaxes(keywords)
+    isnothing(celestial) || degrees!(keywords, celestial[1:2])
     #  The convention of the SIP distortion is the suffix of both of the axes of the celestial system
     sipaxes = !isnothing(celestial) && hassip(keywords.ctype[celestial[1]]) && hassip(keywords.ctype[celestial[2]])
     #  The spectral axes that have an algorithm (the ones that cannot be made have been warned about, and are linear)
@@ -177,9 +208,9 @@ function celestialtransform(keywords, longitude::Integer, latitude::Integer, cod
     ϕp = something(keywords.lonpole, get(keywords.pv, (longitude, 3), nothing), WC.defaultlonpole(ϕ0, δ0, θ0))
     latpole = something(keywords.latpole, get(keywords.pv, (longitude, 4), nothing), Some(nothing))
     αp, δp = WC.nativepole(ϕ0, θ0, α0, δ0, ϕp; latpole)
-    #  The fiducial point is the origin of the plane of the projection, which is the projection of (ϕ0, θ0) if the header gives them (Calabretta & Greisen 2002,
-    #  Sect. 2.5), and is the origin for the default fiducial points of Table 23
-    plane = WC.project(projection)((ϕ = ϕ0, θ = θ0))
+    #  The reference point is the origin of the plane of the projection, and is moved to the fiducial point only if PVi_0 of the longitude axis is not zero
+    #  (Calabretta & Greisen 2002, Sect. 2.5). The default fiducial points of Table 23 are at the origin.
+    plane = iszero(get(keywords.pv, (longitude, 0), 0.0)) ? (x = 0.0, y = 0.0) : WC.project(projection)((ϕ = ϕ0, θ = θ0))
     origin = WC.Affine([-plane.x, -plane.y], [1.0 0.0; 0.0 1.0], [1.0, 1.0])
     WC.affine(origin) ∘ WC.project(projection) ∘ WC.rotate(WC.Spherical(ϕ0, θ0, α0, δ0, ϕp, δp, αp, δp))
 end

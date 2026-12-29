@@ -44,17 +44,13 @@ end
 describe(::Type{Integer}) = "an integer"
 describe(::Type{Int}) = "an integer of at most 64 bits"
 describe(::Type{Real}) = "a number"
-describe(::Type{AbstractFloat}) = "a floating-point number"
 describe(::Type{AbstractString}) = "a character string"
 describe(::Type{Bool}) = "a logical, T or F"
 describe(::Type{Sentinel}) = "an integer"
 describe(::Type{Datetime}) = "a date of the form YYYY-MM-DD[Thh:mm:ss[.sss]] (Sect. 4.4.2.1)"
 describe(::Type{Units}) = "a units string (Sect. 4.3)"
 
-shown(type::Type, value) = repr(value)
-shown(::Type{AbstractFloat}, value::Integer) = "the integer $value"
-
-complaint(key::AbstractString, type::Type, value) = "$key must be $(describe(type)), but its value is $(shown(type, value))"
+complaint(key::AbstractString, type::Type, value) = "$key must be $(describe(type)), but its value is $(repr(value))"
 
 mismatch!(::Required, header::AbstractDict, key, type) = throw(ArgumentError(complaint(key, type, header[key]) * "."))
 mismatch!(::Used, header::AbstractDict, key, type) = @problem complaint(key, type, header[key]) * ". It is read as it is."
@@ -115,7 +111,7 @@ const COMMONTYPES = Dict{String, Tuple}(
 	"CHECKSUM" => TEXT, "DATASUM" => TEXT, "XTENSION" => TEXT,
 	"DATE" => DATE, "DATE-OBS" => DATE, "DATE-BEG" => DATE, "DATE-AVG" => DATE, "DATE-END" => DATE, "DATEREF" => DATE,
 	"MJDREFI" => (Integer => IsInteger(),), "JDREFI" => (Integer => IsInteger(),),
-	("WCSAXES$version" => COUNT for version in ["", string.('A':'Z')...])...)
+	(("WCSAXES" .* ["", string.('A':'Z')...]) .=> Ref(COUNT))...)
 
 #  The keywords that describe an array (Sect. 4.4.2.5)
 const ARRAYTYPES = Dict{String, Tuple}("BLANK" => (Sentinel => Ignored(), Integer => Required()), "BSCALE" => SCALING, "BZERO" => SCALING,
@@ -124,6 +120,3 @@ const ARRAYTYPES = Dict{String, Tuple}("BLANK" => (Sentinel => Ignored(), Intege
 #  The keywords of the fields that both types of table have (Sects. 7.2 and 7.3)
 const FIELDTYPES = Dict{String, Tuple}("TFIELDS" => INTEGER, "TTYPEn" => TEXT, "TUNITn" => UNITSTRING, "TDISPn" => TEXT,
 	"TSCALn" => SCALING, "TZEROn" => SCALING, "TDMINn" => LIMIT, "TDMAXn" => LIMIT, "TLMINn" => LIMIT, "TLMAXn" => LIMIT)
-
-#  The table of the keywords of a type of HDU
-keywords(::Type{<:AbstractHDU}) = COMMONTYPES

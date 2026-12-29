@@ -625,6 +625,9 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 		#  The data begin at the position, and the next HDU begins after the blocks of the data
 		pos = position(io)
 		N = sizeof(format.type)*format.leng
+		#  (the positions of the blocks of data must be integers that an Int holds)
+		N <= typemax(Int) - pos - BLOCKLEN || throw(ArgumentError("The data of the HDU are $N bytes, as its header says, which is more than " *
+			"a file can have."))
 		if !known || io isa IOStream && access != :memory
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
 			data = lazyarray(io, format, fields, remembered(reading))
@@ -1114,7 +1117,7 @@ function typeofhdu(mankeys::Dict{S, V}) where {S <: AbstractString, V <: ValueTy
 		message = misfit(type, mankeys)
 		isnothing(message) || @warn message
 	end
-	error("Unknown HDU")
+	throw(ArgumentError("The type of the HDU cannot be determined from its header, which has neither SIMPLE nor XTENSION (Sect. 4.4.1)."))
 end
 
 function typeofhdu(data::U, mankeys::Dict{S, V}) where
@@ -1128,8 +1131,6 @@ function typeofhdu(data::U, mankeys::Dict{S, V}) where
 	end
 	error("Unknown HDU")
 end
-
-parsestring(value) = value isa String ? parsenumber(value) : value
 
 ####    Array-like Functions
 
@@ -1154,6 +1155,14 @@ end
 unreadbytes(io::IOBuffer) = bytesavailable(io)
 unreadbytes(io::IOStream) = filesize(io) - position(io)
 unreadbytes(io::IO) = typemax(Int)
+
+#  Data that are decompressed are made in memory from sizes that the header says, which the file does not bound, so more than the memory of the
+#  machine holds are an error
+function verifymemory(nbytes::Integer)
+	nbytes <= Sys.total_memory() || throw(ArgumentError("The data of the HDU are $nbytes bytes decompressed, as its header says, which is more " *
+		"than the $(Sys.total_memory()) bytes of memory of the machine."))
+	nothing
+end
 
 """
 	readbytes(io, n)

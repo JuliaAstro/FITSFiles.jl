@@ -104,6 +104,11 @@ check is turned off (see `problem`).
 function verifyindexes(cards::Cards)
 	for card in cards
 		key = card.key
+		if occursin(r"^(PC|CD|PV|PS)\d+_\d+[A-Z]?$", key) && !occursin(WCSMATRIXPATTERN, key) && !occursin(WCSPARAMETERPATTERN, key)
+			@problem "$key is not a keyword of a WCS, whose axes are from 1 to 99 and parameters from 0 to 99, without leading zeros (Sect. 8.2). It is read as " *
+				"an ordinary keyword."
+			continue
+		end
 		#  (the keywords of a WCS may have a version letter after the index)
 		m = match(r"^(.*?)(0[0-9]+)([A-Z]?)$", key)
 		isnothing(m) && continue
@@ -118,7 +123,9 @@ end
 
 #  Whether the standard that is followed has the card as it is: not an invalid card, nor one that is read in a form that other readers take (see `repair`) and
 #  that it does not take
-readable(card::Card, standard::Standard) = typename(card) != Invalid && (isempty(card.format.image) || tolerated(standard, card.format.image)) && textual(card, standard)
+readable(card::Card, standard::Standard) = valued(card, standard) && isascii(card.format.image) && textual(card, standard)
+#  Whether the standard takes the value of the card, which cfitsio does where the comment or the string has bytes that are not ASCII
+valued(card::Card, standard::Standard) = typename(card) != Invalid && (isempty(card.format.image) || tolerated(standard, card.format.image))
 #  Commentary text is printable ASCII (Sect. 4.1.2.3), in which cfitsio takes tabs too
 textual(card::Card, standard::Standard) = !(typename(card) <: Union{Comment, History}) || printable(standard, card.value)
 printable(::Cfitsio, text) = all(c -> ' ' <= c <= '~' || c == '\t', text)
@@ -244,7 +251,7 @@ disused(::Cfitsio, card, what::Symbol, compressed::Bool) =
 function disused(card, standard::Standard, extension::AbstractString, compressed::Bool)
 	occursin(DATAKEYS, card.key) || return false
 	silenced() && return occursin(CFITSIOKEYS, card.key) && !textkey(card.key, extension) && isnothing(datanumber(card.key, card.value))
-	!readable(card, standard) || disused(standard, card, oddity(card, extension), compressed)
+	!valued(card, standard) || disused(standard, card, oddity(card, extension), compressed)
 end
 
 #  cfitsio reads a quantized floating-point image by the ZSCALE and ZZERO of its tiles, without its BSCALE and BZERO

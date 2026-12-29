@@ -65,6 +65,21 @@
 - The integers of a header are limited to those of an `Int64` (Sect. 4.2.3), except `BZERO`, `TZEROn`, and `PZEROn`, which are 2^63 for unsigned 64-bit integers. A larger one is a warning when read or made, and an error when written, unless `check = false`. `standard = :lenient` takes it. The integer fields of an ASCII table are not limited.
 - Random groups whose `PCOUNT` is more than 999, and more parameters than the bytes of the file hold, are an `ArgumentError`. Reading a header such as `PCOUNT = 999999999` hung.
 - A `DATAMIN`, `DATAMAX`, `TDMINn`, `TDMAXn`, `TLMINn`, or `TLMAXn` that is not a number, e.g., one without a value, is a warning when it is read, and is not used. The file could not be read.
+- A keyword record with bytes that are not ASCII in its value or comment, e.g., a `µ`, is read with `:cfitsio` and `:lenient` as CFITSIO reads it, with a `?` for each such byte of a string or comment. It is still a warning (not with `:lenient`), an error when written unless `check = false`, and written as it was read. It was an invalid record, so such a comment of `BITPIX`, `NAXIS`, or `NAXISn` made the file unreadable, and such a `BZERO` or `BSCALE` was not used.
+- Reading a header with bytes that are not UTF-8, or making its WCS, could be an `InvalidCharError`, and the WCS of a table whose `TFIELDS` is not a number was a `MethodError`.
+- A compressed image whose column of tiles is not of arrays, or whose `ZSCALE`, `ZZERO`, or `ZBLANK` column has no numbers, is an error that says so. It could be a `MethodError` or a `BoundsError`.
+- A conforming extension can be made from the data and the cards of one, e.g., to copy it. It was a `MethodError`.
+- A keyword with a value of another kind than its own was a `TypeError`, `MethodError`, or `InexactError` when an HDU was copied: a `TSCALn` or `TZEROn` that is not a number is now an `ArgumentError`; a `TDMINn`, `TDMAXn`, `TLMINn`, or `TLMAXn` that is not a number is not used; a quoted `ZTHEAP` is read; and a `FZALGOR`, `ZHECKSUM`, or `ZDATASUM` without a value is not used. A `ZVALi` without a value is a warning, and its parameter has its default. A table with a `ZFORMn` in lower case that `:lenient` reads can be copied.
+- A binary table without `TFIELDS`, which is mandatory (Sect. 7.3.1), is a warning, as an ASCII table is. It was not checked.
+- A header with neither `SIMPLE` nor `XTENSION` is an `ArgumentError`.
+- A compressed image with more rows than tiles is a warning, since the rows after its tiles are not read (Sect. 10.1).
+- Celestial axes whose `CUNIT` is another unit of angle than degrees, e.g., `arcsec`, are converted to degrees, as WCSLIB does, with a warning (Sect. 8.2). The unit was ignored, so the coordinates were wrong.
+- The reference pixel of a celestial WCS is moved to the fiducial point of `PVi_1` and `PVi_2` of the longitude axis only if its `PVi_0` is not zero, as the standard and WCSLIB have it (Sect. 2.5 of WCS Paper II). It was always moved, so the coordinates of such headers were wrong.
+- `CTYPEi = 'FELO'` of AIPS without a frame is read with `:cfitsio` and `:lenient` as `VOPT-F2W`, as with a frame. It was a linear axis.
+- A `PCi_j`, `CDi_j`, `PVi_m`, or `PSi_m` with a number that has leading zeros or is above 99 is a warning, and an error when written unless `check = false` (Sect. 8.2). It was ignored silently.
+- A `ZPCOUNT` other than 0 or a `ZGCOUNT` other than 1 of a compressed image is a warning, and an error when written unless `check = false` (Sects. 7.1.1 and 10.1.2), and 0 and 1 are restored. The image could not be restored.
+- A `TDIMn` of one dimension that has more elements than `TFORMn`, or than a variable-length array of its field, is a warning (Sect. 7.3.2), and the first is an error when written unless `check = false`. Only those of two or more dimensions were checked.
+- Compressed data of more bytes than the memory of the machine, and data of more bytes than a file can have, are an `ArgumentError`. A large `ZNAXISn` allocated the memory, and `NAXIS2 = 9223372036854775807` was an `InexactError`.
 - A `THEAP` that is not an integer is a warning, and is not used, if `PCOUNT` is 0, since there is no heap. The file could not be read.
 - A `PCOUNT`, `GCOUNT`, or `NAXIS1` without a value is an error that names it. It was a `TypeError`. A `THEAP` in random groups, an image, or a conforming extension, which have no heap, is not used. It could be an error.
 - An `XTENSION`, `ZIMAGE`, `ZTABLE`, `ZSIMPLE`, `ZEXTEND`, `ZBLOCKED`, `ZTENSION`, `ZHECKSUM`, `ZDATASUM`, or `INHERIT` of a table that has another type than the standard gives it is a warning. It was not checked.
@@ -141,7 +156,7 @@
 - An integer `DATAMIN` or `DATAMAX` is not a warning, since a floating-point number may be written without its decimal point (Sect. 4.2.4). It was, and the HDU was written only with `check = false`.
 - A header integer that is too large for an `Int`, e.g., of `BLANK`, `TNULLn`, `THEAP`, `WCSAXES`, or a size of a compressed HDU, or a float such as `EXTVER = 1E300`, was an `InexactError`. It is a warning, and is not used, or, for a size or an offset that the data need, an `ArgumentError`.
 - A compressed table whose `ZNAXIS1` is more than the bytes of its fields is a warning when read and an error when written, unless `check = false`, as `NAXIS1` of a binary table is. It was not checked.
-- A `WCSAXES` that is more than 999, the most axes of an array, is a warning, and the axes are those of the keywords.
+- A `WCSAXES` that is more than 999, the most axes of an array, or is not a whole number, is a warning, and the axes are those of the keywords.
 - A `ZNAXIS` that is not from 0 to 999 is an `ArgumentError`, as `NAXIS` is.
 - An image made with a negative `BLANK` no longer warns that `BLANK` is for integer data only.
 - A control character in commentary text, e.g., `COMMENT`, is a warning, and is written only with `check = false`; a tab is one with `standard = :fitsv4` only. A tab at the end of commentary text is kept, and was lost when the header was written again.

@@ -160,7 +160,7 @@
 
     #  data with missing values are an image, and a header without SIMPLE or XTENSION is not an HDU
     @test FITSFiles.typeofhdu(Union{Int16, Missing}[1, missing], Dict{AbstractString, FITSFiles.ValueType}()) == Primary
-    @test_throws ErrorException("Unknown HDU") FITSFiles.typeofhdu(Dict{AbstractString, FITSFiles.ValueType}("NAXIS" => 0))
+    @test_throws ArgumentError FITSFiles.typeofhdu(Dict{AbstractString, FITSFiles.ValueType}("NAXIS" => 0))
     ###  test the data that have no columns, which are a table of no fields, and not an array or a table of strings
 
     mankeys, reskeys = FITSFiles.getreservedkeys(Card[])

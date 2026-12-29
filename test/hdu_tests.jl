@@ -130,7 +130,7 @@
     @test verified(Bintable, structureheader(Bintable, "PCOUNT" => 0)) isa Any
     #  a whole floating-point value of MJDREFI or JDREFI is a warning (Sect. 9.2.2), and is read as it is
     for key in ("MJDREFI", "JDREFI")
-        cards = structureheader(Bintable, key => 3.0)
+        cards = structureheader(Bintable, "TFIELDS" => 0, key => 3.0)
         @test (@test_logs (:warn, "$key must be an integer, but its value is 3.0. It is read as it is.") verified(Bintable,
             cards)) === cards
     end

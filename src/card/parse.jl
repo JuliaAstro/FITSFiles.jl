@@ -31,7 +31,9 @@ end
 #  Whether the card that was parsed from the image as the standard says may be a card that other readers read: an invalid card, a CONTINUE card without a string, or a
 #  record that is commentary text although it has an equals sign after its keyword
 function tolerable(card::Card, image::AbstractString)
-	(length(image) == CARDLENGTH && isascii(image)) || return false
+	ncodeunits(image) == CARDLENGTH || return false
+	#  cfitsio reads bytes that are not ASCII in the value and the comment of a keyword, but not in the keyword
+	isascii(image) || return all(<(0x80), view(codeunits(image), 1:KEYLENGTH)) && !(uppercase(card.key) in COMMENTARY)
 	type = typename(card)
 	type == Invalid && return true
 	type == Comment || return false
@@ -53,7 +55,7 @@ end
 #  The image in the form that the standard has of a card that other readers read: a tab is a space, the keyword is in upper case, a space follows the equals sign,
 #  and a string without a closing quote ends at the end of the card. With `lenient`, other control characters are spaces, and a logical may be in lower case
 function repair(image::AbstractString; lenient::Bool = false)
-	text = replace(image, (lenient ? CONTROL_CHARS : '\t') => ' ')
+	text = replace(isascii(image) ? image : String(map(b -> b < 0x80 ? b : UInt8('?'), codeunits(image))), (lenient ? CONTROL_CHARS : '\t') => ' ')
 	#  (the card that is repaired has the length of a card, whose trailing spaces are not text)
 	fitted(text) = rpad(rstrip(text), CARDLENGTH)
 	key, rest = text[1:KEYLENGTH], text[(KEYLENGTH+1):end]
@@ -121,8 +123,11 @@ function parsecard(image::AbstractString; strict::Bool, units::Union{Bool, Modul
 				"", CardFormat())
 		end
 	else
-		card = Card(Invalid, rstrip(first(image, KEYLENGTH)),
-			chop(image; head = min(length(image), KEYLENGTH), tail = 0), "", CardFormat())
+		#  Bytes that are not of a character cannot be compared or changed in case, so the card has a ? for them, and is written as its image
+		text = isvalid(image) ? image : map(c -> isvalid(c) ? c : '?', image)
+		card = Card(Invalid, rstrip(first(text, KEYLENGTH)),
+			chop(text; head = min(length(text), KEYLENGTH), tail = 0), "", CardFormat())
+		isvalid(image) || ncodeunits(image) != CARDLENGTH || (card.format.image = String(image))
 	end
 	card
 end
