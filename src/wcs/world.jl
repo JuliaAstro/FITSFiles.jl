@@ -136,7 +136,16 @@ reference pixel `r` (`crpix`) (Eqs. 9 to 11 of the standard): the `cd` matrix, w
 """
 linearmatrix(wcs::Union{WCS, NamedTuple}) = isnothing(wcs.cd) ? wcs.cdelt .* wcs.pc : copy(wcs.cd)
 
-(wcs::WCS)(pixel::AbstractVector{<:Real}) = wcs.forward(pixel)
+#  A position that the transformation does not define is NaN, which a logarithm, an arcsine, a power, or a rounding to an integer of a number outside of its domain
+#  would otherwise throw
+function (wcs::WCS)(pixel::AbstractVector{<:Real})
+    try
+        wcs.forward(pixel)
+    catch error
+        error isa Union{DomainError, InexactError} || rethrow()
+        pixel .* NaN
+    end
+end
 
 #  The inverse of a `WCS` is the transformation of the world coordinates to the pixel coordinates, and the inverse of that is the `WCS`
 WC.inverse(wcs::WCS) = WCS((getfield(wcs, i) for i in 1:fieldcount(WCS) - 2)..., wcs.backward, wcs.forward)

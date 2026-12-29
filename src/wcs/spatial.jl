@@ -189,8 +189,8 @@ end
 
 #  The native fiducial point of the projection, and the rotation of the native coordinates to the celestial coordinates, and the projection (Sect. 8.3, and
 #  Calabretta & Greisen 2002, Sects. 2.2 to 2.5): the native longitude and latitude, PVi_1 and PVi_2 of the longitude axis, have the defaults of Table 23, the
-#  native longitude of the celestial pole is LONPOLEa, or PVi_3 of the longitude axis, and has the default of Sect. 8.3, and the native latitude, LATPOLEa, or PVi_4,
-#  chooses between two solutions.
+#  native longitude of the celestial pole is PVi_3 of the longitude axis, or LONPOLEa, and has the default of Sect. 8.3, and the native latitude, PVi_4, or LATPOLEa,
+#  chooses between two solutions. PVi_3 and PVi_4 have precedence over the keywords (Calabretta & Greisen 2002, Sect. 2.5).
 function celestialtransform(keywords, longitude::Integer, latitude::Integer, code::AbstractString)
     haskey(WCSPROJECTIONS, code) || throw(ArgumentError("The algorithm code $code of CTYPE$longitude, $(repr(keywords.ctype[longitude])), is not a celestial " *
         "projection of Table 23 of the standard."))
@@ -205,8 +205,8 @@ function celestialtransform(keywords, longitude::Integer, latitude::Integer, cod
     θ0 = get(keywords.pv, (longitude, 2),
         code in WCSZENITHAL ? 90.0 : code in WCSCONIC ? Float64(parameter(1, nothing)) : 0.0)
     α0, δ0 = keywords.crval[longitude], keywords.crval[latitude]
-    ϕp = something(keywords.lonpole, get(keywords.pv, (longitude, 3), nothing), WC.defaultlonpole(ϕ0, δ0, θ0))
-    latpole = something(keywords.latpole, get(keywords.pv, (longitude, 4), nothing), Some(nothing))
+    ϕp = something(get(keywords.pv, (longitude, 3), nothing), keywords.lonpole, WC.defaultlonpole(ϕ0, δ0, θ0))
+    latpole = something(get(keywords.pv, (longitude, 4), nothing), keywords.latpole, Some(nothing))
     αp, δp = WC.nativepole(ϕ0, θ0, α0, δ0, ϕp; latpole)
     #  The reference point is the origin of the plane of the projection, and is moved to the fiducial point only if PVi_0 of the longitude axis is not zero
     #  (Calabretta & Greisen 2002, Sect. 2.5). The default fiducial points of Table 23 are at the origin.

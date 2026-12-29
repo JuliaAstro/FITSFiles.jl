@@ -107,6 +107,9 @@
         cylindrical = ("CTYPE1" => "RA---CAR", "CTYPE2" => "DEC--CAR", "CRPIX1" => 1.0, "CRPIX2" => 1.0, "CDELT1" => 1.0, "CDELT2" => 1.0, "CRVAL1" => 10.0, "CRVAL2" => 20.0)
         @test transform(cylindrical..., "PV1_4" => -90.0)([4.0, 5.0]) ≈ transform(cylindrical..., "LATPOLE" => -90.0)([4.0, 5.0])
         @test transform(cylindrical..., "LATPOLE" => -90.0)([4.0, 5.0]) != transform(cylindrical...)([4.0, 5.0])
+        #  the parameters have precedence over the keywords (Calabretta & Greisen 2002, Sect. 2.5)
+        @test transform(base..., "LONPOLE" => 150.0, "PV1_3" => 170.0)([4.0, 5.0]) == transform(base..., "PV1_3" => 170.0)([4.0, 5.0])
+        @test transform(cylindrical..., "LATPOLE" => 90.0, "PV1_4" => -90.0)([4.0, 5.0]) == transform(cylindrical..., "PV1_4" => -90.0)([4.0, 5.0])
         @test transform(cylindrical..., "LATPOLE" => -90.0)([1.0, 1.0]) ≈ [10.0, 20.0] && transform(cylindrical...)([1.0, 1.0]) ≈ [10.0, 20.0]
         #  the reference pixel is the fiducial point only if PV1_0 is not zero, and is the origin of the projection otherwise
         shifted = transform(cylindrical..., "PV1_0" => 1.0, "PV1_1" => 5.0, "PV1_2" => 3.0)
@@ -705,10 +708,13 @@
         #  the time keywords have the precedence of Sect. 9.2.2: MJDREF, JDREF, DATEREF, the single value, and the integer and fractional parts, and 0.0
         reference(pairs...) = timereference(WCS(; ctype = ["TIME"], time = pairs))
         @test reference() == (0, 0.0) && reference("MJDREF" => 54746.25) == (54746, 0.25) && reference("MJDREFI" => 54746, "MJDREFF" => 0.25) == (54746, 0.25)
-        @test reference("MJDREF" => 1.5, "MJDREFI" => 54746, "MJDREFF" => 0.25) == (1, 0.5) && reference("MJDREFI" => 54746) == (54746, 0.0) && reference("MJDREFF" => 0.5) == (0, 0.5)
+        @test reference("MJDREF" => 1.5, "MJDREFI" => 54746, "MJDREFF" => 0.25) == (54746, 0.25) && reference("MJDREF" => 1.5, "MJDREFI" => 54746) == (1, 0.5) && reference("MJDREFI" => 54746) == (54746, 0.0) && reference("MJDREFF" => 0.5) == (0, 0.5)
         @test reference("JDREF" => 2454746.75)[1] == 54746 && reference("JDREF" => 2454746.75)[2] ≈ 0.25 && reference("JDREFI" => 2454746, "JDREFF" => 0.75)[2] ≈ 0.25
         @test reference("JDREF" => 2454746.75, "MJDREF" => 3.0, "DATEREF" => "2010-01-01") == (3, 0.0) && reference("JDREF" => 2400001.5, "DATEREF" => "2010-01-01") == (1, 0.0)
-        @test reference("DATEREF" => "2012-04-30T12:00:00") == (56047, 0.5) && reference("DATEREF" => "not a date") == (0, 0.0)
+        @test reference("JDREF" => 1.5, "JDREFI" => 2454746, "JDREFF" => 0.75) == (54746, 0.25)
+#  the parts are not added into one number, so a fraction keeps its precision
+@test reference("MJDREFI" => 54746, "MJDREFF" => 1e-12) == (54746, 1e-12) && reference("JDREFI" => 2454746, "JDREFF" => 0.5 + 2^-40) == (54746, 2^-40)
+@test reference("DATEREF" => "2012-04-30T12:00:00") == (56047, 0.5) && reference("DATEREF" => "not a date") == (0, 0.0)
 
         #  the keywords are written with the cards, in the order of the standard, and the phase axis has its zero point and period
         generated = FITSFiles.wcscards(WCS(; ctype = ["PHASE", "UTC"], cunit = ["deg", "s"], time = ["TIMESYS" => "TT", "TIMEUNIT" => "d", "MJDREFI" => 55197, "MJDREFF" => 0.5, "TREFPOS" => "BARYCENTER", "TSTART" => 1.5],
@@ -1537,6 +1543,16 @@
         #  (a cylindrical projection has the longitudes of 180° or more from the reference invalid only if they are beyond 180° of the native longitude)
         car = WCS(; ctype = ["RA---CAR", "DEC--CAR"], crpix = [1.0, 1.0], crval = [0.0, 0.0], cdelt = [-1.0, 1.0])
         @test all(isfinite, car([100.0, 10.0])) && all(isnan, car([400.0, 10.0])) && all(isnan, car([10.0, 200.0]))
+        #  a position outside of the domain of a logarithm, an arcsine, or a fractional power, and a pixel that is too far to round, are NaN
+        logarithmic = WCS(; ctype = ["WAVE-LOG"], cunit = ["nm"], crpix = [1.0], crval = [500.0], cdelt = [1.0])
+        @test all(isfinite, inverse(logarithmic)([510.0])) && all(isnan, inverse(logarithmic)([-5.0]))
+        grism = WCS(; ctype = ["WAVE-GRI"], cunit = ["nm"], crpix = [1.0], crval = [500.0], cdelt = [1.0], pv = [(1, 0) => 4.5e5, (1, 1) => 1.0, (1, 2) => 27.0])
+        @test all(isfinite, inverse(grism)([510.0])) && all(isnan, inverse(grism)([5000.0]))
+        power = WCS(; ctype = ["X", "Y"], distortions = [(:prior, 1) => (code = "Polynomial", parameters = ["NAXES" => 2, "NAUX" => 1, "AUX.1.COEFF.1" => 1.0,
+            "AUX.1.POWER.1" => 0.5, "NTERMS" => 1, "TERM.1.COEFF" => 1.0, "TERM.1.AUX.1" => 1])])
+        @test all(isfinite, power([4.0, 1.0])) && all(isnan, power([-4.0, 1.0]))
+        hpx = WCS(; ctype = ["RA---HPX", "DEC--HPX"], crpix = [1.0, 1.0], cdelt = [-1.0, 1.0])
+        @test all(isnan, hpx([-1e300, -1000.0]))
     end
 
     @testset "DSS plate solution" begin
