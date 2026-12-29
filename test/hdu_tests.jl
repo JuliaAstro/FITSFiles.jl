@@ -94,8 +94,8 @@
         cards = structureheader(type, "NAXIS" => 0)
         if type === Image
             #  and they are keywords between NAXIS and PCOUNT, which the mandatory keywords of an IMAGE header do not have
-            @test_logs (:warn, r"NAXIS1 is beyond NAXIS 0") (:warn, r"NAXIS2 is beyond NAXIS 0") (:warn,
-                r"Keyword 4 of the header is NAXIS1, but the Standard requires PCOUNT") verified(type, cards)
+            @test_logs (:warn, r"Keyword 4 of the header is NAXIS1, but the Standard requires PCOUNT") (:warn,
+                r"NAXIS1 is beyond NAXIS 0") (:warn, r"NAXIS2 is beyond NAXIS 0") verified(type, cards)
         else
             @test_logs (:warn, r"NAXIS1 is beyond NAXIS 0") (:warn, r"NAXIS2 is beyond NAXIS 0") verified(type, cards)
         end
@@ -107,7 +107,7 @@
         elseif type === FITSFiles.Primary
             @test_throws ArgumentError("NAXIS is missing, but it is a mandatory keyword of the primary header (Sect. 4.4.1.1).") verified(type, cards)
         else
-            @test_logs (:warn, r"Keyword 3 of the header is NAXIS1, but the Standard requires NAXIS") verified(type, cards)
+            @test_throws ArgumentError("NAXIS is missing, but it is a mandatory keyword of the primary header (Sect. 4.4.1.1).") verified(type, cards)
         end
     end
     invalidstructure(Image, "PCOUNT must be the integer 0, but its value is 3.", "PCOUNT" => 3)
@@ -121,7 +121,8 @@
     for type in (Table, Bintable)
         invalidstructure(type, "BITPIX must be the integer 8, but its value is 16.", "BITPIX" => 16)
         invalidstructure(type, "NAXIS must be the integer 2, but its value is 3.", "NAXIS" => 3)
-        invalidstructure(type, "NAXIS2 is missing, but NAXIS is 2.", "NAXIS2" => nothing)
+        header = type === Table ? "a TABLE extension (Sect. 7.2.1)" : "a BINTABLE extension (Sect. 7.3.1)"
+        invalidstructure(type, "NAXIS2 is missing, but it is a mandatory keyword of $header.", "NAXIS2" => nothing)
         invalidstructure(type, "NAXIS1 must be non-negative, but its value is -1.", "NAXIS1" => -1)
         invalidstructure(type, "GCOUNT must be the integer 1, but its value is 2.", "GCOUNT" => 2)
     end
@@ -204,15 +205,11 @@
         @test FITSFiles.verifyfields!(Bintable, cards, keys("TFORM3" => "I4")) === cards
         @test FITSFiles.verifyfields!(Bintable, cards, keys("TFIELDS" => 0)) === cards
 
-        #  TFIELDS is not negative, and TFORMn is present for each field of both types of table, and TBCOLn for an ASCII table
+        #  TFIELDS is not negative
         for type in (Table, Bintable)
             @test_throws ArgumentError("TFIELDS must be non-negative, but its value is -1.") FITSFiles.verifyfields!(
                 type, cards, keys("TFIELDS" => -1))
-            @test_throws ArgumentError("TFORM2 is missing, but TFIELDS is 2.") FITSFiles.verifyfields!(
-                type, cards, keys("TFIELDS" => 2, "TFORM1" => "I4", "TBCOL1" => 1, "TBCOL2" => 5))
         end
-        @test_throws ArgumentError("TBCOL2 is missing, but TFIELDS is 2.") FITSFiles.verifyfields!(
-            Table, cards, delete!(copy(ok), "TBCOL2"))
         @test FITSFiles.verifyfields!(Bintable, cards, delete!(copy(ok), "TBCOL2")) === cards
 
         #  the first column of a row of an ASCII table is 1
@@ -754,16 +751,15 @@
 
     ####    Test the verification that each type of HDU has of its own    ####
 
-    @testset "verifyconform and verifyrows" begin
-        #  a Conform HDU verifies the order and the format of its mandatory keywords, as a primary HDU does, with its own function
+    @testset "verifymandatory and verifyrows" begin
+        #  the order of the mandatory keywords of a Conform HDU is that of a primary HDU
         simple, bitpix, naxis = Card("SIMPLE", false), Card("BITPIX", 16), Card("NAXIS", 0)
-        mankeys, _ = FITSFiles.getreservedkeys(Card{<:Any}[simple, bitpix, naxis])
         cards = Card{<:Any}[simple, bitpix, naxis]
-        @test FITSFiles.verifyconform(cards, mankeys) === cards
+        mankeys, reskeys = FITSFiles.getreservedkeys(cards)
+        @test_logs FITSFiles.verifymandatory(FITSFiles.Conform, cards, mankeys, reskeys)
         misordered = Card{<:Any}[Card("OBJECT", "x"), simple, bitpix, naxis]
-        @test_logs (:warn, r"Keyword 1 of the header is OBJECT, but the Standard requires SIMPLE") FITSFiles.verifyconform(
-            misordered, mankeys)
-        @test FITSFiles.verifyconform(misordered, Dict{AbstractString, FITSFiles.ValueType}("BITPIX" => 16)) === misordered
+        @test_logs (:warn, r"Keyword 1 of the header is OBJECT, but the Standard requires SIMPLE") FITSFiles.verifymandatory(
+            FITSFiles.Conform, misordered, mankeys, reskeys)
         #  and the tables verify the structure of their rows, each with its own function
         for (type, xtension) in ((Table, "TABLE"), (Bintable, "BINTABLE"))
             ok = Dict{AbstractString, FITSFiles.ValueType}("BITPIX" => 8, "NAXIS" => 2, "NAXIS1" => 20, "NAXIS2" => 3)
@@ -871,7 +867,7 @@
         @testthrows ArgumentError r"have SIMPLE = F, or an XTENSION" HDU(FITSFiles.Conform)
         @testthrows ArgumentError r"have SIMPLE = F, or an XTENSION" HDU(FITSFiles.Conform, missing, Card{<:Any}[Card("BITPIX", 8)])
         @testthrows ArgumentError r"have SIMPLE = F, or an XTENSION" HDU(FITSFiles.Conform, missing, Card{<:Any}[Card("SIMPLE", true)])
-        hdu = @test_logs (:warn, r"SIMPLE is F") (:warn, r"Keyword 2 of the header is END") HDU(FITSFiles.Conform, missing, Card{<:Any}[Card("SIMPLE", false)])
+        hdu = @test_logs (:warn, r"SIMPLE is F") HDU(FITSFiles.Conform, missing, Card{<:Any}[Card("SIMPLE", false)])
         @test hdu.cards["SIMPLE"] === false && hdu.cards["BITPIX"] == 32
         #  and one with an XTENSION is arranged with its mandatory keywords
         hdu = @test_logs (:warn, r"PCOUNT is missing") (:warn, r"GCOUNT is missing") HDU(FITSFiles.Conform, missing,

@@ -15,9 +15,6 @@ frommandatory(::Type{Image}, mankeys) = isequal(xtensionvalue(mankeys), "IMAGE")
 #  An IMAGE extension has a PCOUNT of 0 and a GCOUNT of 1, if it has them (Sect. 7.1.1), and a header that has the XTENSION of one and other values is not
 #  one: it is read as a Conform HDU, so that the data, which are not the array of the NAXISn only, are read and written as they are
 imagecounts(mankeys) = isequal(get(mankeys, "PCOUNT", 0), 0) && isequal(get(mankeys, "GCOUNT", 1), 1)
-misfit(::Type{Image}, mankeys) = isequal(xtensionvalue(mankeys), "IMAGE") && !imagecounts(mankeys) ?
-    "XTENSION is IMAGE, but PCOUNT is $(repr(get(mankeys, "PCOUNT", 0))) and GCOUNT is $(repr(get(mankeys, "GCOUNT", 1))), and an IMAGE extension has " *
-    "PCOUNT 0 and GCOUNT 1 (Sect. 7.1.1). It is read as a Conform HDU, and its data are not scaled." : nothing
 registerhdu!(Image)
 
 #  The mandatory and reserved keywords of the HDU (see `getreservedkeys`)
@@ -29,20 +26,13 @@ verifycards!(::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::Abstra
     verifycardkeys(Image, cards, mankeys, reskeys)
 
 #  The mandatory keywords of the header of an IMAGE extension, in the order that they must have (Sect. 7.1.1, Table 13)
-imagekeys(mankeys::AbstractDict) =
-    vcat(["XTENSION", "BITPIX", "NAXIS"], ["NAXIS$j" for j = 1:get(mankeys, "NAXIS", 0)], ["PCOUNT", "GCOUNT"])
+mandatory(::Type{Image}, mankeys::AbstractDict) = (header = "an IMAGE extension", section = "Sect. 7.1.1", order = "Sects. 4.4.1.2 and 7.1.1",
+    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXISn", "PCOUNT" => 0, "GCOUNT" => 1), others = (), sequence = ())
 
 #  (verifywcs verifies the time keywords)
 verifytime(::Type{Image}, cards) = nothing
 
 function verify!(::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    #  A header that is being created does not have the keywords yet, and is arranged when it is created.
-    created = !haskey(mankeys, "XTENSION")
-    #  BITPIX and NAXIS describe the data, so the data cannot be read without them (Sect. 7.1.1)
-    for key in ("BITPIX", "NAXIS")
-        created || haskey(mankeys, key) || throw(ArgumentError(
-            "$key is missing, but it is a mandatory keyword of an IMAGE extension (Sect. 7.1.1)."))
-    end
     cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Image, cards,
         mankeys, reskeys)
     verifyarray(Image, mankeys, reskeys)
@@ -50,30 +40,12 @@ function verify!(::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::Ab
     #  An IMAGE extension has a single array and no parameters (Sect. 7.1.1)
     verifyvalue(mankeys, "PCOUNT", 0:0, "the integer 0")
     verifyvalue(mankeys, "GCOUNT", 1:1, "the integer 1")
-    created && return cards
-    #  PCOUNT and GCOUNT have the values 0 and 1, so the data can be read without them
-    for (key, value) in ("PCOUNT" => 0, "GCOUNT" => 1)
-        haskey(mankeys, key) || @problem "$key is missing, but it is a mandatory keyword of an IMAGE extension " *
-            "(Sect. 7.1.1), and has the value $value. It is read as $value."
-    end
-    #  The mandatory keywords are the first keywords, in order and in fixed format (Sects. 4.4 and 7.1.1)
-    #  (a keyword that is missing is warned about above, and is not in the order)
-    required = filter(key -> haskey(mankeys, key), imagekeys(mankeys))
-    verifyorder(cards, required; section = "Sects. 4.4.1.2 and 7.1.1",
-        names = "XTENSION, BITPIX, NAXIS, the NAXISn, PCOUNT, and GCOUNT")
-    verifyfixed(cards, required)
     #  The keywords of the primary header, and of the physical blocks, are not in an extension (Sects. 4.4.1.1, 4.4.2.1,
     #  and 7.1.2)
     haskey(mankeys, "SIMPLE") && @problem "SIMPLE must not appear in an extension header (Sect. 4.4.1.1). It is read as it is."
     for key in ("EXTEND", "BLOCKED")
         haskey(reskeys, key) && @problem "$key must not appear in an IMAGE extension header (Sects. 4.4.2.1 and 7.1.2). " *
             "It is read as it is."
-    end
-    #  INHERIT is a logical that is immediately after the mandatory keywords (Sect. 4.4.2.6 and Appendix K)
-        j = Base.findfirst("INHERIT", cards)
-    if !ismissing(j) && j != length(required) + 1
-        @problem "INHERIT must be the keyword immediately after the mandatory keywords, keyword $(length(required) + 1) " *
-            "of this header (Sect. 4.4.2.6 and Appendix K), but it is keyword $j. It is read as it is."
     end
     cards
 end

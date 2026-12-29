@@ -25,7 +25,8 @@ table that are not changed are written as the bytes that they were read from.
 | `KEY     =1`, with no space after `=` | is 1 | is commentary text |
 | Logical `t` or `f` | is a warning (`:lenient` reads it) | is a warning |
 | HIERARCH keyword with lower case or dots | is read | is a warning, and is written only with `strict = false` |
-| Mandatory keyword that is repeated, index with a leading zero (`CRVAL01`) | is a warning | is a warning |
+| Mandatory keyword that is repeated (the first is used), index with a leading zero (`CRVAL01`) | is a warning | is a warning |
+| `GROUPS`, `PCOUNT`, and `GCOUNT` of random groups not in the order of Table 12 | is read | is a warning |
 | `EXTVER`, `EXTLEVEL`, or `WCSAXES` that is not an integer, e.g., `1.0` or `'1'` | is that integer, with a warning | is that integer, with a warning |
 | `BLANK`, `DATAMIN`, or `DATAMAX` that is a word | is a warning, and is not used | is a warning, and is not used |
 | Integer of a header that an `Int64` does not hold, other than `BZERO`, `TZEROn`, and `PZEROn` | is a warning | is a warning |
@@ -55,6 +56,10 @@ table that are not changed are written as the bytes that they were read from.
 | Array longer than the emax of `TFORMn`, bits after the end of a bit array | is a warning | is a warning |
 | `RA---NCP`, and `FELO`, `VELO`, `FREQ` with `-LSR`, `-HEL`, or `-OBS` (AIPS) | are read as `SIN`, and as the types of the Standard | are not translated |
 | SIP, TPV, TNX, ZPX, and the plate solutions of the DSS | are read | are read, with a warning |
+
+The mandatory keywords of each HDU must all be present, in order, and in fixed format (Sects. 4.4 and 7). A header without one that the data cannot be
+read without is an error. Other departures are warnings, and errors when written, unless `check = false`. The values of the columns of a table that are
+read or made are held to `TDMINn` and `TDMAXn` in the same way.
 
 The HIERARCH convention is taken to be part of FITS 4.0. Compressed images and tables differ in more ways, see [CFITSIO and the FITS Standard](compression.md#CFITSIO-and-the-FITS-Standard).
 

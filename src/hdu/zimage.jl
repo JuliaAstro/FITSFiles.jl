@@ -86,11 +86,30 @@ end
 function verify!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     cards = verify!(Bintable, cards, mankeys, reskeys)
     verifytypes!(keywords(ZImage), mankeys, reskeys)
+    verifymandatory(ZImage, cards, mankeys, reskeys)
     verifyaxes(mankeys, reskeys)
+    verifyparameters(reskeys)
     verifyseed(mankeys, reskeys)
     verifyorigin(mankeys, reskeys)
     verifysentinel(reskeys, get(mankeys, "ZBITPIX", nothing))
     cards
+end
+
+#  The keywords of a compressed image that are mandatory besides those of its table (Sect. 10.1.1), which are anywhere in the header
+mandatory(::Type{ZImage}, mankeys::AbstractDict) = (header = "a compressed image", section = "Sect. 10.1.1",
+    ordered = (), others = ("ZIMAGE", "ZBITPIX", "ZNAXIS", "ZNAXISn", "ZCMPTYPE"), sequence = ())
+
+#  The types of the values of the parameters of the algorithms (Table 37), ZVALi, which the names ZNAMEi give. A value that is a string is
+#  checked when it is used (see `numeric`)
+const ZPARAMETERTYPES = Dict{String, Tuple}("BLOCKSIZE" => (Integer => Used(),), "BYTEPIX" => (Integer => Used(),),
+    "SMOOTH" => (Integer => Used(),), "SCALE" => (Real => Used(),))
+
+function verifyparameters(reskeys::AbstractDict)
+    for k in 1:ZPARAMETERS
+        name, value = get(reskeys, "ZNAME$k", nothing), get(reskeys, "ZVAL$k", nothing)
+        name isa AbstractString && !isnothing(value) && !ismissing(value) && !(value isa AbstractString) || continue
+        verifytypes!(ZPARAMETERTYPES, Dict(uppercase(strip(name)) => value))
+    end
 end
 
 #  The keywords of a compressed image, which are those of the image and of its tiles (Sect. 10.1), besides those of the binary table that holds them
@@ -122,7 +141,7 @@ function verifyaxes(mankeys::AbstractDict, reskeys::AbstractDict)
         value isa Integer && value == 0 && @problem "ZNAXIS$d is 0, but the sizes of the axes of a compressed image are positive (Sect. 10.1.1). It is read as it is."
     end
 end
-verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); verifyseed(mankeys, reskeys); verifyorigin(mankeys, reskeys); verifytypes!(keywords(ZImage), mankeys, reskeys); verifysentinel(reskeys, get(mankeys, "ZBITPIX", nothing)); cards)
+verifycards!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, format::DataFormat) = (verifyaxes(mankeys, reskeys); verifyseed(mankeys, reskeys); verifyorigin(mankeys, reskeys); verifytypes!(keywords(ZImage), mankeys, reskeys); verifyparameters(reskeys); verifysentinel(reskeys, get(mankeys, "ZBITPIX", nothing)); cards)
 
 #  The values of a floating-point image that are dithered have the seed of the dither, ZDITHER0, without which they are not those that were quantized (Sect. 10.2.1)
 function verifyseed(mankeys::AbstractDict, reskeys::AbstractDict)
@@ -1373,7 +1392,7 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
     image, target = written(hdu, standard)
     if isnothing(lazysource(image)) && !ismissing(image)
         cards = writewcs(ZImage, getfield(hdu, :cards), getfield(hdu, :wcs))
-        mankeys, reskeys = getreservedkeys(cards)
+        mankeys, reskeys = getreservedkeys(cards; unchecked = !get(kwds, :check, true))
         tolerate!(mankeys, reskeys, target)
         disuse!(mankeys, reskeys, cards, target)
         cards = follow(verify!, target, ZImage, cards, mankeys, reskeys)

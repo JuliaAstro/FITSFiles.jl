@@ -10,9 +10,8 @@ const BITS2TYPE = Dict(8 => UInt8, 16 => Int16, 32 => Int32, 64 => Int64,
 const TYPE2BITS = Dict(UInt8 => 8, Int16 => 16, Int32 => 32, Int64 => 64,
 	Float32 => -32, Float64 => -64)
 
-#  The valid values of BITPIX, and the largest number of axes
+#  The valid values of BITPIX
 const BITPIXVALUES = (8, 16, 32, 64, -32, -64)
-const MAXAXES = 999
 
 const MISSTYPE = (UInt8, Int16, Int32, Int64)
 #  The unsigned integers and the signed bytes are stored as the integers of the same size with an offset in

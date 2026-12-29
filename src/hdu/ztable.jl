@@ -66,7 +66,30 @@ keywords(::Type{ZTable}) = ZTABLETYPES
 function verify!(::Type{ZTable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     cards = verify!(Bintable, cards, keptheap(mankeys, reskeys) ? filter(pair -> pair.first != "THEAP", mankeys) : mankeys, reskeys)
     verifytypes!(keywords(ZTable), mankeys, reskeys)
+    verifymandatory(ZTable, cards, mankeys, reskeys)
+    verifycompressed(cards, mankeys, reskeys)
     cards
+end
+
+#  The keywords of a compressed table that are mandatory besides those of its binary table (Sect. 10.3.1), which are anywhere in the header
+mandatory(::Type{ZTable}, mankeys::AbstractDict) = (header = "a compressed table", section = "Sect. 10.3.1",
+    ordered = (), others = ("ZTABLE", "ZNAXIS1", "ZNAXIS2", "ZTILELEN", "ZFORMn"), sequence = ())
+
+#  ZPCOUNT, the size of the heap of the table, which a table that has columns of arrays cannot be read without, and ZCTYPn, which cfitsio does not
+#  write for a field of no bytes, are mandatory too (Sect. 10.3.1)
+function verifycompressed(cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+    haskey(mankeys, "XTENSION") || return nothing
+    has(key) = haskey(mankeys, key) || haskey(reskeys, key)
+    valueof(key) = get(() -> get(reskeys, key, nothing), mankeys, key)
+    ncols = get(mankeys, "TFIELDS", 0)
+    for j in 1:ncols
+        has("ZCTYP$j") || tformbytes("ZFORM$j", valueof("ZFORM$j")) == 0 ||
+            throw(ArgumentError("ZCTYP$j is missing, but TFIELDS is $ncols (Sect. 10.3.1)."))
+    end
+    has("ZPCOUNT") && return nothing
+    message = "ZPCOUNT is missing, but it is a mandatory keyword of a compressed table (Sect. 10.3.1)."
+    any(j -> isvariable(valueof("ZFORM$j")), 1:ncols) && throw(ArgumentError("$message The arrays of the table are in the heap, whose size it is."))
+    @problem "$message It is read as 0."
 end
 
 #  The keywords that describe arrays are not used for a table, compressed or not
@@ -101,7 +124,7 @@ function FieldFormat(::Type{ZTable}, format::DataFormat, reskeys::Dict{S, V}, da
             @problem "ZCTYP$j is $(repr(algorithm)), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5). It is read as it is, but its table cannot be decompressed."
         push!(algorithms, algorithm)
     end
-    param = heapsize(reskeys, original, length(table))
+    param = Int(get(reskeys, "ZPCOUNT", 0))
     param >= 0 || throw(ArgumentError("ZPCOUNT is the number of bytes of the heap of the table, which is not negative, but it is $param (Sect. 10.3.1)."))
     nrows == 0 || width <= (typemax(Int) - param) ÷ nrows || throw(ArgumentError("The table of ZNAXIS2 = $nrows rows of ZNAXIS1 = $width bytes has more bytes than can be read (Sect. 10.3.1)."))
     ntiles = cld(nrows, tilelen)
@@ -170,14 +193,6 @@ function check(fields::ZTableField)
     isnothing(j) || throw(ArgumentError("The table cannot be decompressed: ZCTYP$j is $(repr(fields.algorithms[j])), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5)."))
 end
 
-#  ZPCOUNT, the size of the heap of the table, which is mandatory (Sect. 10.3.1): a table that has columns of arrays, which are in the heap, cannot be read without it
-function heapsize(reskeys::AbstractDict, original::AbstractDict, ncols::Integer)
-    haskey(reskeys, "ZPCOUNT") && return Int(reskeys["ZPCOUNT"])
-    message = "ZPCOUNT is missing, but it is a mandatory keyword of a compressed table (Sect. 10.3.1)."
-    any(j -> isvariable(original["TFORM$j"]), 1:ncols) && throw(ArgumentError("$message The arrays of the table are in the heap, whose size it is."))
-    @problem "$message It is read as 0."
-    0
-end
 isvariable(form) = form isa AbstractString && occursin(r"^\s*\d*[PQ]", form)
 
 #  RICE_1 is for the integers that the standard that is followed compresses by it (see `isrice`), whose bytes are read all the same

@@ -381,7 +381,8 @@
             bytes = filebytes(cards, reduce(vcat, [UInt8[0, k] for k = 1:n]))
             hdu = @test_logs (:warn, message) reading(bytes)
             @test hdu isa HDU{Conform} && hdu.data == Int16.(1:n)
-            @test @test_logs(written(hdu)) == codeunits(bytes)
+            @test @test_logs((:warn, message), written(hdu)) == codeunits(bytes)
+            @testthrows ArgumentError "an IMAGE extension has PCOUNT 0 and GCOUNT 1" written(hdu; check = true)
         end
         #  and an HDU that is made as an IMAGE extension has the PCOUNT and the GCOUNT of one
         @test_throws ArgumentError("PCOUNT must be the integer 0, but its value is 4.") HDU(Image, Int16[1 2], Card{<:Any}[Card("PCOUNT", 4)])

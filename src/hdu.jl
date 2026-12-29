@@ -115,9 +115,6 @@ const HDUTYPES = Type[]
 detectpriority(::Type{<:AbstractHDU}) = 0
 fromdata(::Type{<:AbstractHDU}, data) = false
 frommandatory(::Type{<:AbstractHDU}, mankeys) = false
-#  The warning of mandatory keywords that have the XTENSION of a type of HDU, but not the values that the type requires, so that they are read as the type
-#  of another HDU (a Conform HDU), or nothing
-misfit(::Type{<:AbstractHDU}, mankeys) = nothing
 
 function registerhdu!(type::Type{<:AbstractHDU})
 	index = findfirst(other -> detectpriority(other) < detectpriority(type), HDUTYPES)
@@ -220,6 +217,7 @@ function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing,
 
 	#  Create dictionaries of mandatory and reserved keywords
 	mankeys, reskeys = getreservedkeys(kards)
+	foreach(pair -> get!(mankeys, first(pair), last(pair)), assumed(type))
 	verifyhierarch(kards, given)
 	tolerate!(mankeys, reskeys, given)
 
@@ -401,12 +399,12 @@ Briefly describe the header-data unit.
 """
 function info(hdu::HDU, n::Integer = 0)
 	cards = getfield(hdu, :cards)
-	N = cards["NAXIS"]
+	N = datadims(cards)
 	typ = rpad(typeofhdu(hdu), INFOTYPELEN)
 	nam = rpad(extname(hdu), INFONAMELEN)
 	ver = lpad(extver(hdu), INFOVERSLEN)
 	crd = lpad(length(cards), INFOCARDLEN)
-	siz = join([string(cards["NAXIS$j"])
+	siz = join([string(keyvalue(cards, "NAXIS$j", 0))
 				for j ∈ firstaxis(typeofhdu(hdu)):N], " × ")
 	eltype = lpad(datatype(cards), INFOTYPELEN)
 	print(stdout, "$(n == 0 ? "   " : lpad(n, 3))   $typ  $nam  $ver  $crd  $eltype   $siz\n")
@@ -420,12 +418,12 @@ and ZTable) is followed by the names, the units, and the first rows of its field
 """
 function Base.show(io::IO, ::MIME"text/plain", hdu::HDU)
 	cards = getfield(hdu, :cards)
-	N = cards["NAXIS"]
+	N = datadims(cards)
 	typ = rpad(typeofhdu(hdu), INFOTYPELEN)
 	nam = rpad(extname(hdu), INFONAMELEN)
 	ver = lpad(extver(hdu), INFOVERSLEN)
 	crd = lpad(length(cards), INFOCARDLEN)
-	siz = join([string(cards["NAXIS$j"])
+	siz = join([string(keyvalue(cards, "NAXIS$j", 0))
 				for j ∈ firstaxis(typeofhdu(hdu)):N], " × ")
 	eltype = lpad(datatype(cards), INFOTYPELEN)
 	print(io, "      $typ  $nam  $ver  $crd  $eltype   $siz")
@@ -541,7 +539,7 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	desc isa LazyArray || return hdu
 	data = desc.cache[]
 	isnothing(data) && return hdu
-	mankeys, _ = getreservedkeys(getfield(hdu, :cards))
+	mankeys, _ = getreservedkeys(getfield(hdu, :cards); unchecked = lenientread(desc))
 	#  (the warnings of the data were given when they were first read)
 	agrees(T, DataFormat(T, missing, mankeys), desc.format) && !rescaled(T, data, desc, getfield(hdu, :cards)) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
 		return hdu
@@ -846,7 +844,7 @@ function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, stric
 	#  The cards of the WCSs that the HDU was given, or that are not the cards of the header, are made when the HDU is written
 	#  (the WCSs are compared with the cards as they were made from them, with the standard of the HDU)
 	cards = follow(writewcs, getfield(hdu, :standard), typeofhdu(hdu), getfield(hdu, :cards), getfield(hdu, :wcs))
-	mankeys, reskeys = getreservedkeys(cards)
+	mankeys, reskeys = getreservedkeys(cards; unchecked = !get(kwds, :check, true) && recorded(lazysource(getfield(hdu, :data))))
 	followed = isnothing(standard) ? getfield(hdu, :standard) : Standard(standard)
 	strict && verifyhierarch(cards, followed)
 	tolerate!(mankeys, reskeys, followed)
@@ -1069,20 +1067,47 @@ function isrootkey(roots::AbstractVector{<:AbstractString}, key::AbstractString)
 	occursin(KEYVERSION, key)
 end
 
-function getreservedkeys(cards::Cards)
+#  A mandatory keyword, or one of a compression, that is repeated has the value of the first of its cards, as cfitsio reads it, and another has that
+#  of the last. A header that was read with `standard = :lenient` is written (`unchecked`) with the numbers of its mandatory keywords that have no
+#  value indicator, which it was read with
+function getreservedkeys(cards::Cards; unchecked::Bool = false)
 	mankeys = Dict{AbstractString, ValueType}()
 	reskeys = Dict{AbstractString, ValueType}()
+	records = Int[]
 	for (j, card) in enumerate(cards)
 		#  (a record without a value indicator has no value, but `standard = :lenient` reads the number that it has)
-		commentary(card) && !silenced() && continue
-		if isrootkey(MANDATORYKEYS, card.key)
-			mankeys[card.key] = joinvalue(cards, j)
+		if commentary(card)
+			(silenced() || unchecked) && push!(records, j)
+			continue
 		end
-		if isrootkey(RESERVEDKEYS, card.key)
-			reskeys[card.key] = joinvalue(cards, j)
-		end
+		mandatorykey = isrootkey(MANDATORYKEYS, card.key)
+		first_ = mandatorykey || occursin(ZCOMPRESSIONKEYS, card.key)
+		mandatorykey && !haskey(mankeys, card.key) && (mankeys[card.key] = joinvalue(cards, j))
+		isrootkey(RESERVEDKEYS, card.key) && !(first_ && haskey(reskeys, card.key)) && (reskeys[card.key] = joinvalue(cards, j))
+	end
+	for j in records
+		key, text = cards[j].key, joinvalue(cards, j)
+		mandatorykey = isrootkey(MANDATORYKEYS, key)
+		number = mandatorykey ? recordvalue(text) : nothing
+		#  (a record of a header that is written has a value only if it is the number or the logical of a mandatory keyword)
+		silenced() || !isnothing(number) || continue
+		value = something(number, text)
+		mandatorykey && !haskey(mankeys, key) && (mankeys[key] = value)
+		isrootkey(RESERVEDKEYS, key) && !haskey(reskeys, key) && (reskeys[key] = value)
 	end
 	(mankeys, reskeys)
+end
+
+#  Whether the header of the data may have the numbers of such records: that of data that are not read yet says whether it was read with
+#  `standard = :lenient`, and data that are in memory, e.g., random groups that are read, do not say
+recorded(source) = lenientread(source)
+recorded(::Nothing) = true
+
+#  The number or the logical of the text of a record that has no value indicator, before its comment, or nothing
+function recordvalue(text)
+	text isa AbstractString || return nothing
+	body = strip(first(split(text, '/'; limit = 2)))
+	body == "T" ? true : body == "F" ? false : quotednumber(body)
 end
 
 typeofhdu(::HDU{T}) where T = T
@@ -1114,8 +1139,6 @@ function typeofhdu(mankeys::Dict{S, V}) where {S <: AbstractString, V <: ValueTy
 	end
 	for type in HDUTYPES
 		frommandatory(type, mankeys) && return type
-		message = misfit(type, mankeys)
-		isnothing(message) || @warn message
 	end
 	throw(ArgumentError("The type of the HDU cannot be determined from its header, which has neither SIMPLE nor XTENSION (Sect. 4.4.1)."))
 end
@@ -1140,13 +1163,19 @@ function datasize(mankeys::Dict, start::Integer = 1)
 	N > 0 ? Tuple(mankeys["NAXIS$j"] for j ∈ start:N) : ()
 end
 
-datatype(cards::Cards) = BITS2TYPE[get(cards, "BITPIX", 32)]
-datadims(cards::Cards) = get(cards, "NAXIS", 0)
+#  The value of a mandatory keyword of the cards, which `standard = :lenient` reads from a record that has no value indicator too
+function keyvalue(cards::Cards, key::AbstractString, default)
+	value = get(cards, key, default)
+	value isa AbstractString ? something(recordvalue(value), value) : value
+end
+
+datatype(cards::Cards) = BITS2TYPE[keyvalue(cards, "BITPIX", 32)]
+datadims(cards::Cards) = keyvalue(cards, "NAXIS", 0)
 
 function datasize(cards::Cards, start::Integer = 1)
 	#  Determine the shape of the array
 	N = datadims(cards)
-	N > 0 ? Tuple(cards["NAXIS$j"] for j ∈ start:N) : ()
+	N > 0 ? Tuple(keyvalue(cards, "NAXIS$j", 0) for j ∈ start:N) : ()
 end
 
 ####    Generic IO Functions

@@ -2278,7 +2278,7 @@
         card(s) = rpad(s, 80)
         kw(key, value) = key * repeat(" ", 8 - length(key)) * "= " * (value isa AbstractString ? "'" * rpad(value, 8) * "'" : lpad(value, 20))
         function tablebytes(cards, naxis1)
-            header = vcat(["XTENSION= 'BINTABLE'", kw("BITPIX", 8), kw("NAXIS", 2), kw("NAXIS1", naxis1), kw("NAXIS2", 1), kw("PCOUNT", 0),
+            header = vcat(["XTENSION= 'BINTABLE'", kw("BITPIX", 8), kw("NAXIS", 2), kw("NAXIS1", naxis1), kw("NAXIS2", 0), kw("PCOUNT", 0),
                 kw("GCOUNT", 1), kw("TFIELDS", 1)], cards, ["END"])
             vcat(collect(codeunits(rpad(join(card.(header)), 2880 * cld(80 * length(header), 2880)))), zeros(UInt8, 2880))
         end

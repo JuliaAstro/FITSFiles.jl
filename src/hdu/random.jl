@@ -787,14 +787,8 @@ function verify!(::Type{Random}, cards::Cards, mankeys::AbstractDict, reskeys::A
     #  header of random groups
     verifyblank(mankeys, reskeys)
     verifyrandomkeys(reskeys)
-    #  BITPIX, NAXIS, PCOUNT, and GCOUNT give the size of the data (Eq. 4 of the standard), which cannot be read
-    #  without them, and they are mandatory (Sect. 6.1.1). A header that is being created does not have the keywords
-    #  yet, and is arranged when it is created.
+    #  A header that is being created does not have the keywords yet, and is arranged when it is created.
     created = !haskey(mankeys, "SIMPLE")
-    for key in ("BITPIX", "NAXIS", "PCOUNT", "GCOUNT")
-        created || haskey(mankeys, key) || throw(ArgumentError(
-            "$key is missing, but it is a mandatory keyword of random groups (Sect. 6.1.1, Table 12)."))
-    end
     #  NAXIS1 is 0, and NAXIS2 to NAXIS are the axes of the array of a group. PCOUNT is the number of parameters
     #  and GCOUNT is the number of groups (Sect. 6.1.1).
     verifybitpix(mankeys)
@@ -804,19 +798,15 @@ function verify!(::Type{Random}, cards::Cards, mankeys::AbstractDict, reskeys::A
     verifyvalue(mankeys, "PCOUNT", 0:typemax(Int), "non-negative")
     verifyvalue(mankeys, "GCOUNT", 0:typemax(Int), "non-negative")
     created || verifygroupsize(mankeys)
-    #  The mandatory keywords of the primary header come first, in order, and the keywords of random groups, GROUPS, PCOUNT, and
-    #  GCOUNT, are anywhere after them (Sect. 6.1.1, Table 12). The values of the mandatory keywords are in fixed format
-    #  (Sect. 4.4.1).
-    if !created
-        required = vcat(["SIMPLE", "BITPIX", "NAXIS"], ["NAXIS$j" for j = 1:get(mankeys, "NAXIS", 0)])
-        verifyorder(cards, required; section = "Sects. 4.4.1.1 and 6.1.1",
-            names = "SIMPLE, BITPIX, NAXIS, NAXIS1 of 0, and the NAXISn")
-        verifyfixed(cards, [required; "GROUPS"; "PCOUNT"; "GCOUNT"])
-    end
     verifyparamkeys(reskeys, get(mankeys, "PCOUNT", 0))
     verifyparams(reskeys, get(mankeys, "PCOUNT", 0))
     cards
 end
+
+#  GROUPS, PCOUNT, and GCOUNT are anywhere after the NAXISn, in the order of Table 12
+mandatory(::Type{Random}, mankeys::AbstractDict) = (header = "random groups", section = "Sect. 6.1.1, Table 12",
+    order = "Sects. 4.4.1.1 and 6.1.1", names = "SIMPLE, BITPIX, NAXIS, NAXIS1 of 0, and the NAXISn",
+    ordered = ("SIMPLE", "BITPIX", "NAXIS", "NAXISn"), others = ("GROUPS", "PCOUNT", "GCOUNT"), sequence = ("GROUPS", "PCOUNT", "GCOUNT"))
 
 #  Verify the NAXISn keywords of the shape of the data, which begin at NAXIS2, since NAXIS1 of random groups is 0 (Sect. 6.1.1)
 function verifyaxes(::Type{Random}, mankeys::AbstractDict)
@@ -869,7 +859,7 @@ of the array of a group (NAXIS2 to NAXIS), so that the size of an HDU whose data
 them. It is the size of the `data` array of the data. A group that has no axes, which a header with a NAXIS of 1 has, has one value, and the size
 is the number of groups, `(GCOUNT,)`.
 """
-Base.size(hdu::HDU{Random}) = (get(getfield(hdu, :cards), "GCOUNT", 0), datasize(getfield(hdu, :cards), 2)...)
+Base.size(hdu::HDU{Random}) = (keyvalue(getfield(hdu, :cards), "GCOUNT", 0), datasize(getfield(hdu, :cards), 2)...)
 
 #  The random groups that are read from a file, memory-mapped (see `mapdata`), whose data are a named tuple of the parameters and the array of a
 #  group, in the order of the groups, the array that is read, as the data of a file that is read by `read` are, and the values are those that are read.
