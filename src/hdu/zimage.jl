@@ -180,7 +180,7 @@ end
 #  not a value of the type is not used (cfitsio takes its low bits, which are those of other values). (`blank` is BLANK, `zblank` the keyword ZBLANK, and `column` whether the table has a
 #  column ZBLANK)
 sentinel(::Standard, type::Type, blank, zblank, column::Bool) = blank
-function sentinel(::Cfitsio, type::Type{<:Integer}, blank, zblank, column::Bool)
+function sentinel(::CFITSio, type::Type{<:Integer}, blank, zblank, column::Bool)
     column && return something(blank, Int(type <: Signed ? typemin(type) : typemax(type)))
     !isnothing(zblank) && typemin(type) <= zblank <= typemax(type) ? Int(zblank) : blank
 end
@@ -212,7 +212,7 @@ end
 
 #  What of the header of a compressed image is that of one standard only is said when it is read with the other. An integer image whose undefined pixels cfitsio takes from ZBLANK is read as
 #  cfitsio reads it, which is said too, and the Rice of 64-bit integers, which cfitsio does not have, is read as the standard has it
-function verify(::Type{ZImage}, cards::Cards, fields::ZImageField, standard::Cfitsio)
+function verify(::Type{ZImage}, cards::Cards, fields::ZImageField, standard::CFITSio)
     bytepix = get(fields.parameters, "BYTEPIX", nothing)
     canonical(standard, fields.algorithm) == "RICE_1" && bytepix isa Integer && bytepix > ricelimit(standard) &&
         @warn "BYTEPIX is $bytepix, but cfitsio has no Rice of 64-bit integers. It is read as the standard has it (Table 37)."
@@ -405,7 +405,7 @@ const ZRANDOM = zrandom()
 
 #  The compression of a tile that has `npix` values of the type `type`: the algorithm of ZCMPTYPE with its parameters, whose values that the tile does not say are the type of the values
 #  (the quantized values are 32-bit integers) and the number of pixels, and the level of gzip is that of the compression that the HDU was made with
-function tilecompression(fields::ZImageField, npix::Integer, type::Type, standard::Standard = Cfitsio(); level::Integer = GZIPLEVEL)
+function tilecompression(fields::ZImageField, npix::Integer, type::Type, standard::Standard = CFITSio(); level::Integer = GZIPLEVEL)
     algorithm = canonical(standard, fields.algorithm)
     if algorithm == "RICE_1"
         Rice{integertype(whole(fields, "BYTEPIX", 4))}(; blocksize = whole(fields, "BLOCKSIZE", 32), npix)
@@ -427,18 +427,18 @@ function tilecompression(fields::ZImageField, npix::Integer, type::Type, standar
 end
 
 #  SMOOTH, the smoothing of the values of a lossy H-compress, is a parameter of cfitsio, which Table 39 of the standard does not have
-smoothed(::Cfitsio, fields::ZImageField) = number(fields, "SMOOTH", 0) != 0
+smoothed(::CFITSio, fields::ZImageField) = number(fields, "SMOOTH", 0) != 0
 smoothed(::FITSv4, fields::ZImageField) = false
 
 #  The shift of the integers of a PLIO tile: PLIO has no negative integers, so cfitsio adds 32768 to the stored integers of the unsigned 16-bit images (BZERO = 32768) before it compresses them, and the
 #  reader subtracts it. The standard does not have it, so its images of that type have no stored integers that are negative. It is 0 for other images and algorithms
 const PLIOSHIFT = 32768
 shifted(fields::ZImageField) = fields.algorithm == "PLIO_1" && fields.image.type == Int16 && fields.image.zero == PLIOSHIFT
-pliooffset(::Cfitsio, fields::ZImageField) = shifted(fields) ? PLIOSHIFT : 0
+pliooffset(::CFITSio, fields::ZImageField) = shifted(fields) ? PLIOSHIFT : 0
 pliooffset(::FITSv4, fields::ZImageField) = 0
 
 #  Whether the standard can compress the stored integers of an image by the algorithm
-checkshift(::Cfitsio, fields::ZImageField, image::AbstractArray) = nothing
+checkshift(::CFITSio, fields::ZImageField, image::AbstractArray) = nothing
 checkshift(::FITSv4, fields::ZImageField, image::AbstractArray) = shifted(fields) && any(<(0), image) &&
     throw(ArgumentError("PLIO_1 compresses the integers from 0 (Sect. 10.4.3), but the unsigned 16-bit image has values below $PLIOSHIFT, whose stored integers are negative. " *
         "Use another compression, or standard = :cfitsio, which shifts them."))
@@ -453,19 +453,19 @@ end
 
 #  The index (from 0) of the random number that gives the first offset of a tile of the row `row` of the table, I0 of Eq. 15, which is `row - 1 + ZDITHER0`. The files of cfitsio begin one place
 #  earlier, which a file that cfitsio wrote shows
-onset(::Cfitsio, row::Integer, seed::Integer) = mod(row - 2 + seed, ZRANDOMLENGTH)
+onset(::CFITSio, row::Integer, seed::Integer) = mod(row - 2 + seed, ZRANDOMLENGTH)
 onset(::FITSv4, row::Integer, seed::Integer) = mod(row - 1 + seed, ZRANDOMLENGTH)
 #  The offsets of a tile are less than 500 (Eq. 16)
 const ZOFFSETS = 500
 #  The index at which the random numbers of a tile are started again, at the offset of the next of the first numbers: the standard says at 500, and cfitsio goes on to the end of the numbers,
 #  which a tile of more than 500 pixels shows
-bound(::Cfitsio) = ZRANDOMLENGTH
+bound(::CFITSio) = ZRANDOMLENGTH
 bound(::FITSv4) = ZOFFSETS
 
 #  The random numbers of the subtractive dither of the tile of the row `row` of the table, for each of its `n` pixels (Appendix I and Sect. 10.2.1)
-ditherrandoms(n::Integer, row::Integer, seed::Integer, standard::Standard = Cfitsio()) = ditherrandoms!(Vector{Float64}(undef, n), row, seed, standard)
+ditherrandoms(n::Integer, row::Integer, seed::Integer, standard::Standard = CFITSio()) = ditherrandoms!(Vector{Float64}(undef, n), row, seed, standard)
 
-function ditherrandoms!(randoms::AbstractVector{Float64}, row::Integer, seed::Integer, standard::Standard = Cfitsio())
+function ditherrandoms!(randoms::AbstractVector{Float64}, row::Integer, seed::Integer, standard::Standard = CFITSio())
     i0 = onset(standard, row, seed)
     i1 = trunc(Int, ZRANDOM[i0 + 1] * ZOFFSETS)
     for k in eachindex(randoms)
@@ -485,7 +485,7 @@ end
 #  the pixels of ZBLANK are NaN, and, if `second` is true, which is the second dither, the integer of `iszeropixel` is the pixel of 0.0
 #  (the multiplication and the addition are fused, as cfitsio has them, which matters if the zero is near the integers: those near the undefined pixels)
 function dequantize!(pixels::AbstractArray{T}, ints::AbstractVector{<:Integer}, zscale::Float64, zzero::Float64, randoms::AbstractVector{Float64}, second::Bool,
-    blank::Union{Integer, Nothing}, standard::Standard = Cfitsio()) where T
+    blank::Union{Integer, Nothing}, standard::Standard = CFITSio()) where T
 
     dithered = !isempty(randoms)
     k = 0
@@ -569,9 +569,9 @@ checktile(n::Integer, row::Integer, pixels::AbstractArray) = n == length(pixels)
     throw(ArgumentError("The tile $row of the compressed image has $n values, but its size is $(join(size(pixels), "×")) (Sect. 10.1)."))
 
 #  The columns of a tile that has no values, and the column that is not read
-emptycolumns(::Cfitsio) = "COMPRESSED_DATA, GZIP_COMPRESSED_DATA, and UNCOMPRESSED_DATA are empty"
+emptycolumns(::CFITSio) = "COMPRESSED_DATA, GZIP_COMPRESSED_DATA, and UNCOMPRESSED_DATA are empty"
 emptycolumns(::FITSv4) = "COMPRESSED_DATA and GZIP_COMPRESSED_DATA are empty"
-unread(::Cfitsio) = ""
+unread(::CFITSio) = ""
 unread(::FITSv4) = " The column UNCOMPRESSED_DATA of cfitsio is read with standard = :cfitsio."
 
 #  The values of the tile of the row `row` of the table, in `pixels`, which is the part of the image of the tile: the compressed bytes of the row, decompressed by the algorithm, or the pixels that the
@@ -664,7 +664,7 @@ end
 
 #  The pixels of a tile of an integer image that are the ZBLANK of its row are undefined for cfitsio, and are given the value of the undefined pixels of the image (see `sentinel`)
 mark!(pixels::AbstractArray, ::Standard, miss, column, row::Integer) = pixels
-function mark!(pixels::AbstractArray{T}, ::Cfitsio, miss::Integer, column, row::Integer) where T <: Integer
+function mark!(pixels::AbstractArray{T}, ::CFITSio, miss::Integer, column, row::Integer) where T <: Integer
     zblank = tilenumber(column, row, "ZBLANK")
     replace!(value -> value == zblank ? miss % T : value, pixels)
 end
@@ -802,7 +802,7 @@ defaultcompression(::Type{T}) where T <: Integer = Rice{signed(T)}(; npix = 1)
 defaultcompression(::Type) = Rice{Int32}(; npix = 1)
 #  cfitsio has no Rice of 64-bit integers, so they are compressed by GZIP_2 for it
 defaultcompression(::Standard, ::Type{T}) where T = defaultcompression(T)
-defaultcompression(::Cfitsio, ::Type{Int64}) = Gzip{Int64}(; shuffle = true)
+defaultcompression(::CFITSio, ::Type{Int64}) = Gzip{Int64}(; shuffle = true)
 
 #  The columns of the table of the tiles of an image of `shape` that has `rows` tiles, with no values, which have the structure of the table of the keywords of an HDU that is made
 function tilecolumns(compressed, rows::Integer, quantized::Bool)
@@ -834,12 +834,12 @@ end
 #  Whether the last tile of an axis of `n` pixels in tiles of `size` has too few pixels for cfitsio
 isshort(n::Integer, size::Integer) = 0 < n % size < HCOMPRESSLEAST
 
-istilesize(::Cfitsio, shape::Tuple, tile::Tuple) = length(shape) >= 2 && all(d -> tile[d] >= HCOMPRESSLEAST && !isshort(shape[d], tile[d]), 1:2)
+istilesize(::CFITSio, shape::Tuple, tile::Tuple) = length(shape) >= 2 && all(d -> tile[d] >= HCOMPRESSLEAST && !isshort(shape[d], tile[d]), 1:2)
 
 istilesize(::FITSv4, shape::Tuple, tile::Tuple) = true
 
 checktilesize(::FITSv4, shape::Tuple, tile::Tuple) = nothing
-function checktilesize(::Cfitsio, shape::Tuple, tile::Tuple)
+function checktilesize(::CFITSio, shape::Tuple, tile::Tuple)
     hint = "Use standard = :fitsv4, which has any size."
     all(>=(HCOMPRESSLEAST), tile[1:2]) || throw(ArgumentError("The H-compress compression is of tiles of two dimensions of $HCOMPRESSLEAST pixels or more, as cfitsio has it, but the tile has the size $(tile[1:2]) for the image of size $shape. $hint"))
     for d in 1:2
@@ -1054,15 +1054,15 @@ function headercompression(standard::Standard, cards::Cards, type::Type, values:
     end
 end
 
-headerhcompress(::Cfitsio, scale::Real, divisor::Integer, smooth::Bool) = HCompress(; scale, divisor, smooth)
+headerhcompress(::CFITSio, scale::Real, divisor::Integer, smooth::Bool) = HCompress(; scale, divisor, smooth)
 headerhcompress(::FITSv4, scale::Real, divisor::Integer, smooth::Bool) = divisor > 0 ? HCompress() : HCompress(; scale)
 
 #  The most bytes of the integers of Rice: BYTEPIX is 1, 2, 4, or 8 (Table 37), and cfitsio has no 8
-ricelimit(::Cfitsio) = sizeof(Int32)
+ricelimit(::CFITSio) = sizeof(Int32)
 ricelimit(::FITSv4) = sizeof(Int64)
 
 #  cfitsio does not allow the second dither with H-compress, and the standard keeps its pixels of 0.0 where the compression is without loss
-keepszeros(::Cfitsio, ::HCompress) = false
+keepszeros(::CFITSio, ::HCompress) = false
 keepszeros(::FITSv4, hcompress::HCompress) = !lossy(hcompress)
 
 #  The seed of the dither of an image, if none is given: it is from the bytes of its values, so that an image is written the same each time, and different images have different dithers
@@ -1076,13 +1076,13 @@ bytesum(value::AbstractFloat) = sum(reinterpret(NTuple{sizeof(value), UInt8}, va
 const NULLVALUE = -2147483647
 const ZEROVALUE = -2147483646
 const RESERVEDVALUES = 10
-nullvalue(::Cfitsio) = NULLVALUE
+nullvalue(::CFITSio) = NULLVALUE
 nullvalue(::FITSv4) = Int(typemin(Int32))
-zerovalue(::Cfitsio) = ZEROVALUE
+zerovalue(::CFITSio) = ZEROVALUE
 zerovalue(::FITSv4) = NULLVALUE
 
 #  Whether the integer of a tile of the second dither is a pixel of 0.0. cfitsio reads that of the standard as 0.0 too
-iszeropixel(::Cfitsio, integer::Integer) = integer == ZEROVALUE || integer == NULLVALUE
+iszeropixel(::CFITSio, integer::Integer) = integer == ZEROVALUE || integer == NULLVALUE
 iszeropixel(standard::FITSv4, integer::Integer) = integer == zerovalue(standard)
 
 #  The arrays that a tile is quantized with: those of its noise, the random numbers of its dither, and its integers
@@ -1149,7 +1149,7 @@ end
 #  pixels. The result is nothing if the values cannot be quantized (a tile of one pixel, an infinite value, or a noise that is 0 or not finite, or a range of more than 2^32 of the scale), which are compressed
 #  without loss.
 function quantizetile(values::AbstractVector{T}, nx::Integer, quantize::Real, dither::Integer, row::Integer, seed::Integer, space::QuantizeSpace{T} = QuantizeSpace{T}(),
-    standard::Standard = Cfitsio()) where T <: AbstractFloat
+    standard::Standard = CFITSio()) where T <: AbstractFloat
 
     npix = length(values)
     npix <= 1 && return nothing
@@ -1380,7 +1380,7 @@ function tablecards(cards::Cards, fields::ZImageField, blank::Union{Integer, Not
 end
 
 #  cfitsio writes ZQUANTIZ = 'NONE' for the values that are not quantized, which the standard does not have, and which says no more than that the image has no columns ZSCALE and ZZERO
-omitted(::Cfitsio, card) = false
+omitted(::CFITSio, card) = false
 omitted(::FITSv4, card) = card.key == "ZQUANTIZ" && uppercase(strip(card.value)) == ZUNQUANTIZED
 
 #  The compression that an image that was read is compressed again by is that of its header, or, where the standard of the write does not have it, another: cfitsio has no Rice of
@@ -1394,10 +1394,10 @@ function revised(standard::Standard, rice::Rice{T}, fields::ZImageField) where T
     type <: AbstractFloat || sizeof(type) <= ricelimit(standard) ? Rice{integertype(ricelimit(standard))}(; blocksize, rice.npix) : Gzip{type}(; shuffle = true)
 end
 revised(::FITSv4, hcompress::HCompress, fields::ZImageField) = hcompress.divisor > 0 ? HCompress() : HCompress(; hcompress.scale)
-revised(standard::Cfitsio, hcompress::HCompress, fields::ZImageField) =
+revised(standard::CFITSio, hcompress::HCompress, fields::ZImageField) =
     istilesize(standard, fields.shape, fields.tile) ? hcompress : defaultcompression(standard, fields.image.type)
 
-isblocksize(::Cfitsio, blocksize::Integer) = true
+isblocksize(::CFITSio, blocksize::Integer) = true
 isblocksize(::FITSv4, blocksize::Integer) = blocksize in RICEBLOCKSIZES
 
 #  Whether the header has a parameter that the standard does not have, though the compression is the same: GZIP and PLIO have none (Sects. 10.4.2 and 10.4.3)
@@ -1488,7 +1488,7 @@ const ZEXTENSIONKEYS = ("ZTENSION", "ZPCOUNT", "ZGCOUNT")
 
 #  cfitsio names an image that it compresses and that has no name COMPRESSED_IMAGE, which is not a keyword of the image, so it is not restored, as cfitsio does not restore it. The standard
 #  does not have the name
-added(::Cfitsio, card::Card) = card.key == "EXTNAME" && card.value == "COMPRESSED_IMAGE"
+added(::CFITSio, card::Card) = card.key == "EXTNAME" && card.value == "COMPRESSED_IMAGE"
 added(::FITSv4, card::Card) = false
 
 """

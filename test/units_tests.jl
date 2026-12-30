@@ -536,7 +536,7 @@ end
     end
 
     #  random groups that are made from their data take the keyword too
-    @test quietly(() -> HDU(Random, random, bunit; standard = :cfitsio)).standard isa FITSFiles.Cfitsio
+    @test quietly(() -> HDU(Random, random, bunit; standard = :cfitsio)).standard isa FITSFiles.CFITSio
     hdu = @test_logs (:warn, r"BUNIT must be a units string") HDU(Random, random, bunit; standard = :fitsv4)
     @test hdu.standard isa FITSFiles.FITSv4
     @testthrows ArgumentError "BUNIT must be a units string" bytes([hdu])
@@ -606,7 +606,7 @@ end
         @test HDU(back === ZImage ? Image : Bintable, hdus[2]).standard isa FITSFiles.FITSv4
     end
     for (compressed, kind) in ((HDU(ZImage, Int32[1 2; 3 4]), Image), (HDU(ZTable, (; x = Float32[1, 2])), Bintable))
-        @test HDU(kind, compressed).standard isa FITSFiles.Cfitsio
+        @test HDU(kind, compressed).standard isa FITSFiles.CFITSio
     end
     #  the units of CUNITn are those of the standard of the HDU
     frequency = Card{<:Any}[Card("CTYPE1", "FREQ"), Card("CUNIT1", "HZ"), Card("CRVAL1", 1.4e9), Card("CDELT1", 1.0e6), Card("CRPIX1", 1.0)]
@@ -619,5 +619,5 @@ end
     spectral = Card{<:Any}[Card("CTYPE1", "WAVE-F2W"), Card("RESTFRQ", 1.4e9), Card("CUNIT1", "METERS"), Card("CRVAL1", 1.0), Card("CDELT1", 0.1), Card("CRPIX1", 1.0)]
     quietly(() -> HDU(Primary, Float32[1, 2], spectral))
     @test_logs (:warn, r"CUNIT1 is \"METERS\", which is not a unit") match_mode = :any HDU(Primary, Float32[1, 2], spectral; standard = :fitsv4)
-    @test FITSFiles.governing() isa FITSFiles.Cfitsio
+    @test FITSFiles.governing() isa FITSFiles.CFITSio
 end

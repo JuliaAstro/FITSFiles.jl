@@ -23,8 +23,13 @@ table that are not changed are written as the bytes that they were read from.
 |:--|:--|:--|
 | Keyword in lower case, number with a lower case exponent, tab, string without a closing quote | is read | is a warning, and the value is not read |
 | `KEY     =1`, with no space after `=` | is 1 | is commentary text |
+| Tab in the keyword field, e.g., after `KEY` | is a space, with a warning | is a warning, and the value is not read |
+| Control character or byte that is not ASCII in a keyword field, e.g., `DÉTE` | is part of the name, with a warning, and is written only with `check = false` | is a warning, and the value is not read |
+| NUL in a keyword field, or such a byte after the eighth of a name | is a warning, and is not used | is a warning, and is not used |
+| `comment` or `history` in lower case, with or without `=` | is commentary text | is a warning |
+| Record whose equals sign does not follow its keyword, e.g., `KE Y    = 1`, or `hierarch` in lower case | is a warning, and is not used (`:lenient` reads what it can) | is a warning, and is not used |
 | Logical `t` or `f` | is a warning (`:lenient` reads it) | is a warning |
-| HIERARCH keyword with lower case or dots | is read | is a warning, and is written only with `strict = false` |
+| HIERARCH keyword with lower case or dots | is read | is a warning, and is not written without `check = false` |
 | Mandatory keyword that is repeated (the first is used), index with a leading zero (`CRVAL01`) | is a warning | is a warning |
 | `GROUPS`, `PCOUNT`, and `GCOUNT` of random groups not in the order of Table 12 | is read | is a warning |
 | `EXTVER`, `EXTLEVEL`, or `WCSAXES` that is not an integer, e.g., `1.0` or `'1'` | is that integer, with a warning | is that integer, with a warning |

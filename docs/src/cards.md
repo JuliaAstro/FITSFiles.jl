@@ -107,7 +107,7 @@ KEY     = 'abc&'               / comment
 
 `setvalue!` has the same keyword arguments, except `warn`, and the default of a layout keyword
 argument is the layout of the card, see [Changing the value](#Changing-the-value). The function
-`parse` has the keywords `strict`, which reads what CFITSIO reads if `false`, e.g., a lower case exponent letter, `lenient`, and
+`parse` has the keywords `standard`, see [Standards of a card](#Standards-of-a-card), and
 `units`, which reads the units from the comment if `true`, see
 [Parsing an image](#Parsing-an-image).
 
@@ -392,7 +392,7 @@ without a value, e.g., `HIERARCH some text`, is commentary text.
 
 Other readers, e.g., CFITSIO and astropy, accept any printable ASCII character but the equals sign in the tokens, and so do the reading and the making of a card: such a
 keyword keeps its case, and a lookup is without regard to case. Such a keyword does not follow the convention, so with `standard = :fitsv4` reading a header that has one, and
-making an HDU that has one, are warnings, and writing it is an error, unless `strict = false` is given to `write`.
+making an HDU that has one, are warnings, and writing it is an error, unless `check = false` is given to `write`, or it is written with `standard = :cfitsio`.
 
 ```jldoctest cards; filter = r"└ @ FITSFiles .*"
 julia> card = parse(Card, rpad("HIERARCH key.subkey = 'value' / dotted key", 80));
@@ -404,14 +404,14 @@ julia> show_(Card("HIERARCH", "eso.det gain", 2.5, ""))
 HIERARCH eso.det gain = 2.5
 
 julia> hdu = HDU(Int16[1 2; 3 4], Card{<:Any}[Card("HIERARCH", "key.subkey", 1, "")]; standard = :fitsv4);
-┌ Warning: The HIERARCH keyword "key.subkey" has other characters than A-Z, 0-9, - and _, which the convention does not allow, so the header is written only if strict = false is given to write.
+┌ Warning: The HIERARCH keyword "key.subkey" has other characters than A-Z, 0-9, - and _, which the convention does not allow with standard = :fitsv4.
 └ @ FITSFiles src/hdu.jl
 
 julia> write(IOBuffer(), hdu)
-ERROR: ArgumentError: The HIERARCH keyword "key.subkey" has other characters than A-Z, 0-9, - and _, which the convention does not allow, so the header is written only if strict = false is given to write. Use check = false to write it as it is.
+ERROR: ArgumentError: The HIERARCH keyword "key.subkey" has other characters than A-Z, 0-9, - and _, which the convention does not allow with standard = :fitsv4. Use check = false to write it as it is.
 [...]
 
-julia> write(IOBuffer(), hdu; strict = false);
+julia> write(IOBuffer(), hdu; standard = :cfitsio);
 ```
 
 ## Long strings
@@ -500,39 +500,83 @@ text, e.g., `0.5` is a `Float32`, but `0.1` and `266.4` are a `Float64`. An inte
 an `Int128`, or a `BigInt`.
 
 A record with a malformed value is an `Invalid` card, which keeps the text of the record
-and is written as it was read. Only a record that is not a value, e.g., a keyword without the
-value indicator `= ` in bytes 9 and 10, is commentary text.
+and is written as it was read. Only a record that is not a value, e.g., a keyword without an
+equals sign, is commentary text.
 
 ```jldoctest cards
-julia> card = parse(Card, rpad("KEY     = 1 2 3", 80));
+julia> card = parse(Card, rpad("KEY     = 1 2 3", 80); standard = :lenient);
 
 julia> typeof(card), card.key
 (Card{Invalid}, "KEY")
 
-julia> typeof(parse(Card, rpad("HIERARCH ESO A = 1 2 3", 80)))
-Card{Invalid}
-
-julia> typeof(parse(Card, rpad("KEY=  1", 80)))
+julia> typeof(parse(Card, rpad("HIERARCH ESO A = 1 2 3", 80); standard = :lenient))
 Card{Invalid}
 
 julia> typeof(parse(Card, rpad("HIERARCH some text", 80)))
 Card{Comment}
 ```
 
-The Standard allows an upper case `E` or `D` for the exponent. A number with a lower case
-letter is an invalid card, unless the keyword `strict = false` is given.
+### Standards of a card
+
+A card is read with the first of three syntaxes that reads it, which is its field `standard`:
+
+- `:fitsv4`, that of the FITS Standard 4.0 (Sects. 4.1 and 4.2),
+- `:cfitsio`, what CFITSIO reads, but not what it reads as a wrong value,
+- `:lenient`, whatever can be understood.
+
+The keyword `standard` of `parse` and `Card` (`:cfitsio` by default) is the syntax that the card is to have, and a card that does not have it is a warning, except with
+`:lenient`. Where the syntaxes give a record different meanings, the keyword decides:
+
+| Record | `:fitsv4` | `:cfitsio` | `:lenient` |
+|:--|:--|:--|:--|
+| `KEY     =1` | commentary | `KEY` is 1 | `KEY` is 1 |
+| `KEY=1` | invalid | commentary | `KEY` is 1 |
+| `key     = 1`, `KE.Y    = 1`, `LONGKEYWORD = 1` | invalid or commentary | a value | a value |
+| ` KEY    = 1`, `hierarch eso det = 1` | invalid | invalid | a value |
+| `KE Y    = 1` | invalid | invalid | commentary |
+| `comment = 1` | invalid | commentary | commentary |
+| `HIERARCHD = 1` | commentary | `HIERARCHD` is 1 | `HIERARCHD` is 1 |
+| `DATE` and a control character, `= 1` | invalid | a value, but not of `DATE` | `DATE` is 1 |
+| `DÉTE    = 1` | invalid | `DÉTE` is 1 | `DÉTE` is 1 |
+| A NUL in the keyword field, or a byte that is not printable ASCII after the eighth of a name | invalid or commentary | not read | a value |
+
+A tab in the keyword field, up to the equals sign, is read as a space, with a warning with `:fitsv4` and `:cfitsio`.
+
+The other bytes of a keyword field that are not printable ASCII (Sect. 3.2), i.e., control characters and bytes that are not ASCII, are part of the name to CFITSIO.
+So with `:cfitsio` they are part of the name, with a warning, and `:lenient` reads a control character as a space. CFITSIO ends a card at a NUL, and refuses a header
+that has such a byte after the eighth of a name, so `:cfitsio` does not read such a card. A header that has a card with such a byte in a keyword field, other than a
+tab, is written only with `check = false`. The keyword, string, and comment of a parsed card have the characters of its record that are not ASCII if their bytes are
+UTF-8, and otherwise a `?` for each such byte. Either way, the card is written with the bytes that were read.
+
+A name that begins with `CONTINUE`, e.g., `continue_x`, is commentary when it is written as `CONTINUE_X= 2`, so a card of such a name whose value is changed is written
+as a HIERARCH card.
 
 ```jldoctest cards
-julia> typeof(parse(Card, rpad("KEY     = 1.5e3", 80)))
-Card{Invalid}
+julia> card = parse(Card, rpad("key     = 1", 80));
 
-julia> card = parse(Card, rpad("KEY     = 1.5e3", 80); strict = false);
+julia> card.key, card.value, card.standard
+("KEY", 1, :cfitsio)
+
+julia> card = parse(Card, rpad("KEY=1", 80); standard = :lenient);
+
+julia> card.value, card.standard
+(1, :lenient)
+```
+
+With `standard = :fitsv4`, only the syntax of the FITS Standard is read. The Standard allows an upper case `E` or `D` for the
+exponent, so a number with a lower case letter is read with the syntax of CFITSIO only.
+
+```jldoctest cards
+julia> typeof(parse(Card, rpad("HIERARCH ESO A = 1.5E3", 80); standard = :fitsv4))
+Card{Hierarch{Float32}}
+
+julia> card = parse(Card, rpad("KEY     = 1.5e3", 80));
 
 julia> card.value
 1500.0f0
 
 julia> show_(card)
-KEY     = 1.5E3
+KEY     = 1.5e3
 ```
 
 A CONTINUE card continues a string only if the card before it is a string that ends with an

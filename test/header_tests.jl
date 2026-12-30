@@ -81,34 +81,34 @@
     @test hdu.cards["key.subkey"] == "value" && hdu.cards["KEY.SUBKEY"] == "value"
     @test hdu.cards["ESO DET GAIN"] == 2.5f0 && hdu.cards["ESO DET (X)"] == 1 && hdu.cards["KEY.SUB2"] == 3
 
-    #  writing them is an error, unless strict or check is false, and the header is then written as it is read.
+    #  writing them is an error, unless check is false or the standard is :cfitsio, and the header is then written as it is read.
     bytes = take!(header(images...))
     io = IOBuffer()
-    @testthrows ArgumentError "only if strict = false is given to write" write(io, hdu)
-    @testthrows ArgumentError "only if strict = false is given to write" write(io, [hdu])
+    @testthrows ArgumentError "does not allow with standard = :fitsv4" write(io, hdu)
+    @testthrows ArgumentError "does not allow with standard = :fitsv4" write(io, [hdu])
     mktempdir() do dir
         file = joinpath(dir, "hierarch.fits")
-        @testthrows ArgumentError "only if strict = false" write(file, [hdu])
+        @testthrows ArgumentError "does not allow with standard = :fitsv4" write(file, [hdu])
         @test !isfile(file)
-        write(file, [hdu]; strict = false)
+        write(file, [hdu]; standard = :cfitsio)
         @test read(file) == bytes
     end
     take!(io)
-    write(io, hdu; strict = false)
+    write(io, hdu; standard = :cfitsio)
     @test take!(io) == bytes
-    @test_logs (:warn, r"only if strict = false") write(io, hdu; check = false)
+    @test_logs (:warn, r"does not allow with standard = :fitsv4") write(io, hdu; check = false)
     @test take!(io) == bytes
 
-    #  a card that is made with such a keyword is written only with strict = false, and one with the characters of a keyword is written.
+    #  a card that is made with such a keyword is not written with :fitsv4, and one with the characters of a keyword is written.
     card = @test_logs Card("HIERARCH", "key.subkey", 1, "")
     made = @test_logs (:warn, r"\"key.subkey\" has other characters") HDU(Int16[1 2; 3 4], Card{<:Any}[card]; standard = :fitsv4)
     @testthrows ArgumentError "The HIERARCH keyword \"key.subkey\" has other characters" write(io, made)
-    @test_logs write(io, made; strict = false)
+    @test_logs write(io, made; standard = :cfitsio)
     @test take!(io)[1:2880] == Vector{UInt8}(rpad(join(repr.(made.cards)) * rpad("END", 80), 2880))
     @test_logs write(io, @test_logs(HDU(Int16[1 2; 3 4], Card{<:Any}[Card("HIERARCH", "eso det gain", 1, "")]; standard = :fitsv4)))
     take!(io)
 
-    #  an HDU of every type that is made with such a keyword is warned about once, and is written only with strict = false, with no other warning.
+    #  an HDU of every type that is made with such a keyword is warned about once, and is written only with check = false, which warns.
     image = Int16[i + j for i in 1:8, j in 1:4]
     cards() = Card{<:Any}[Card("HIERARCH", "key.subkey", 1, "")]
     for (type, args, kwds) in (
@@ -117,40 +117,38 @@
             (ZImage, (image,), (compression = FITSFiles.Rice{Int16}(; npix = 1),)), (ZTable, ((a = Int32[1, 2],),), (;)))
         hdu_ = @test_logs (:warn, r"\"key.subkey\" has other characters") HDU(type, args..., cards(); standard = :fitsv4, kwds...)
         list = type in (Primary, Random) ? [hdu_] : [HDU(Primary; standard = :fitsv4), hdu_]
-        @testthrows ArgumentError "only if strict = false" write(io, list)
+        @testthrows ArgumentError "does not allow with standard = :fitsv4" write(io, list)
         take!(io)
-        @test_logs write(io, list; strict = false)
+        @test_logs (:warn, r"does not allow with standard = :fitsv4") write(io, list; check = false)
         back = @test_logs (:warn, r"\"key.subkey\" has other characters") fits(IOBuffer(take!(io)); standard = :fitsv4)
         @test back[end].cards["key.subkey"] == 1
         #  (a compressed table whose data are read and changed is compressed again when it is written)
         if type === ZTable
             back[end].data.a[1] = 7
-            @test_logs write(io, back; strict = false)
+            @test_logs (:warn, r"does not allow with standard = :fitsv4") write(io, back; check = false)
             take!(io)
         end
     end
 
     #  the value of a lenient keyword can be changed, and the keyword is kept, without a warning, since no card is made.
     @test_logs (hdu.cards["KEY.SUBKEY"] = "other")
-    write(io, hdu; strict = false)
+    write(io, hdu; standard = :cfitsio)
     changed = @test_logs (:warn, r"have other characters") fits(IOBuffer(take!(io)); standard = :fitsv4)[1]
     @test changed.cards["key.subkey"] == "other"
     @test repr(changed.cards[5]) == rpad("HIERARCH key.subkey = 'other' / dotted key", 80)
 
-    ####    Test that the header reader is strict or not    ####
+    ####    Test the numbers that each standard reads    ####
 
     images = ["SIMPLE  =                    T", "BITPIX  =                   16", "NAXIS   =                    0",
               "BZERO   = 1.0e1", "EXPTIME = 1.5d0 / seconds", "HIERARCH ESO A = 2.5e0"]
 
-    #  the default is strict, so a lower case exponent letter is an invalid card, including a HIERARCH card.
-    cards, mankeys, reskeys = read(header(images...), Card)
+    #  with the syntax of the FITS Standard, a lower case exponent letter is an invalid card, including a HIERARCH card.
+    cards, mankeys, reskeys = read(header(images...), Card; standard = :fitsv4)
     @test FITSFiles.typename.(cards[4:5]) == [Invalid, Invalid]
     @test FITSFiles.typename(cards[6]) == Invalid
-    cards, mankeys, reskeys = read(header(images...), Card; strict = true)
-    @test FITSFiles.typename.(cards[4:5]) == [Invalid, Invalid]
 
-    #  the numbers are read if the parsing is not strict.
-    cards, mankeys, reskeys = read(header(images...), Card; strict = false)
+    #  the numbers are read with the default standard, :cfitsio.
+    cards, mankeys, reskeys = read(header(images...), Card)
     @test cards["BZERO"] == 10.0f0
     @test cards["EXPTIME"] == 1.5
     @test cards["ESO A"] == 2.5f0
@@ -158,10 +156,10 @@
     @test cards[5].comment == "seconds"
     @test FITSFiles.typename.(cards[4:6]) == [Value{Float32}, Value{Float64}, Hierarch{Float32}]
 
-    #  the HDUs and the FITS file are read if the parsing is not strict.
-    hdu = read(header(images...), HDU; strict = false)
+    #  so are those of the HDUs and of the FITS file.
+    hdu = read(header(images...), HDU)
     @test getfield(hdu, :cards)[4].value === 10.0f0
-    hdus = fits(header(images...); strict = false)
+    hdus = fits(header(images...))
     @test length(hdus) == 1
     @test getfield(hdus[1], :cards)[5].value === 1.5
 

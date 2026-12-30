@@ -143,7 +143,7 @@ end
 
 #  cfitsio keeps the THEAP of the table that it compresses in the header of the compressed table, and writes the heap there, but does not count the gap that this leaves before the heap in PCOUNT, so
 #  the data that are in the file have the bytes of the gap more than the header says. It is known by the compressed arrays, which end after the bytes that the header says
-function measure(::Type{ZTable}, io::IO, cards::Cards, format::DataFormat, fields::ZTableField, ::Cfitsio)
+function measure(::Type{ZTable}, io::IO, cards::Cards, format::DataFormat, fields::ZTableField, ::CFITSio)
     gap = format.heap - prod(format.shape)
     (gap > 0 && !haskey(cards, "ZTHEAP")) || return (format, fields)
     last = heapend(io, format, fields)
@@ -210,15 +210,15 @@ end
 
 #  A column that is not compressed, which the standard has (Sect. 10.3.5), is not read by cfitsio
 verifyalgorithms(::Standard, algorithms) = nothing
-function verifyalgorithms(::Cfitsio, algorithms)
+function verifyalgorithms(::CFITSio, algorithms)
     j = findfirst(==("NOCOMPRESS"), algorithms)
     isnothing(j) || @warn "ZCTYP$j is 'NOCOMPRESS', but cfitsio has no columns that are not compressed, so it cannot read this table. Use standard = :fitsv4 for no warning."
 end
-ricetypes(::Cfitsio) = "cfitsio compresses by RICE_1 the integers of 1, 2, and 4 bytes"
+ricetypes(::CFITSio) = "cfitsio compresses by RICE_1 the integers of 1, 2, and 4 bytes"
 ricetypes(::FITSv4) = "RICE_1 is for integers (Sect. 10.4.1)"
 
 #  cfitsio writes no ZCTYPn for a field of no bytes, but the keyword is mandatory (Sect. 10.3.1)
-unnamed(::Cfitsio, cards::Cards, fields::ZTableField) = nothing
+unnamed(::CFITSio, cards::Cards, fields::ZTableField) = nothing
 function unnamed(::FITSv4, cards::Cards, fields::ZTableField)
     for j in 1:length(fields.fields)
         haskey(cards, "ZCTYP$j") || @warn "ZCTYP$j is missing, but it is a mandatory keyword of a compressed table (Sect. 10.3.1), which cfitsio does not write for a column of no bytes."
@@ -229,12 +229,12 @@ end
 shufflesize(field::BinaryField, standard::Standard) = field.type <: Union{Bool, AbstractString, BitVector} ? 1 : numbersize(field.type, standard)
 #  The bytes of a number. A complex number is two floating-point numbers, which are shuffled each (Sect. 10.4.2), but cfitsio does not shuffle it
 numbersize(::Type{T}, ::Standard) where T = sizeof(T)
-numbersize(::Type{<:Complex}, ::Cfitsio) = 1
+numbersize(::Type{<:Complex}, ::CFITSio) = 1
 numbersize(::Type{Complex{T}}, ::FITSv4) where T = sizeof(T)
 
 #  The same for the arrays of a variable-length column, whose single-precision complex numbers cfitsio shuffles as numbers of 8 bytes, though it does not shuffle those of a column of a fixed
 #  size, nor the double-precision ones
-arraysize(field::BinaryField, standard::Cfitsio) = field.type <: ComplexF32 ? sizeof(field.type) : shufflesize(field, standard)
+arraysize(field::BinaryField, standard::CFITSio) = field.type <: ComplexF32 ? sizeof(field.type) : shufflesize(field, standard)
 arraysize(field::BinaryField, standard::FITSv4) = shufflesize(field, standard)
 
 #  The bytes of an element of the field, which are those of a number, a character, a logical, or a byte of the bits
@@ -387,13 +387,13 @@ end
 
 #  The bytes of the descriptors of the arrays of the `n` rows of a tile before those of the table that was compressed, of `pair` bytes each, and before those of the compressed arrays, of 16:
 #  the standard appends the original ones to the compressed ones (Sect. 10.3.6), and cfitsio the compressed ones to the original ones
-descriptorstarts(::Cfitsio, n::Integer, pair::Integer) = (0, pair * n)
+descriptorstarts(::CFITSio, n::Integer, pair::Integer) = (0, pair * n)
 descriptorstarts(::FITSv4, n::Integer, pair::Integer) = (16 * n, 0)
-joindescriptors(::Cfitsio, original::AbstractVector{UInt8}, compressed::AbstractVector{UInt8}) = vcat(original, compressed)
+joindescriptors(::CFITSio, original::AbstractVector{UInt8}, compressed::AbstractVector{UInt8}) = vcat(original, compressed)
 joindescriptors(::FITSv4, original::AbstractVector{UInt8}, compressed::AbstractVector{UInt8}) = vcat(compressed, original)
 
 #  An array that is not smaller compressed is not compressed by cfitsio, so it has as many bytes as the elements of the array. The standard compresses every array
-isasis(::Cfitsio, nbytes::Integer, original::Integer) = nbytes == original
+isasis(::CFITSio, nbytes::Integer, original::Integer) = nbytes == original
 isasis(::FITSv4, nbytes::Integer, original::Integer) = false
 
 #  The bytes of the table that was compressed (its rows and its heap), from the bytes of the compressed table, which are the table of the tiles and its heap
@@ -509,10 +509,10 @@ function columnalgorithm(field::BinaryField, requested::Union{AbstractString, No
 end
 
 #  The types of the integers that RICE_1 compresses, which are of 1, 2, 4, or 8 bytes (Table 37), though cfitsio does not compress those of 8
-isrice(::Type{T}, ::Cfitsio) where T = T <: Union{UInt8, Int16, Int32}
+isrice(::Type{T}, ::CFITSio) where T = T <: Union{UInt8, Int16, Int32}
 isrice(::Type{T}, ::FITSv4) where T = T <: Union{UInt8, Int16, Int32, Int64}
 #  The types of the numbers of more than one byte that GZIP_2 shuffles, which are the integers and the floating-point numbers, among which cfitsio does not have the complex numbers
-isshuffled(::Type{T}, ::Cfitsio) where T = T <: Union{Int16, Int32, Int64, AbstractFloat}
+isshuffled(::Type{T}, ::CFITSio) where T = T <: Union{Int16, Int32, Int64, AbstractFloat}
 isshuffled(::Type{T}, ::FITSv4) where T = T <: Union{Int16, Int32, Int64, AbstractFloat, Complex}
 
 #  A column that was read with an algorithm that is not written for the standard has another: cfitsio does not read RICE_1 of 64-bit integers, nor GZIP_2 of the complex numbers of a column of a
@@ -619,7 +619,7 @@ function directive(given::AbstractDict, key::AbstractString, standard::Standard)
 end
 algorithmname(value::AbstractString) = uppercase(strip(value))
 algorithmname(value) = value
-aliased(::Cfitsio, name) = get(ZTABLEALIASES, name, name)
+aliased(::CFITSio, name) = get(ZTABLEALIASES, name, name)
 aliased(::FITSv4, name) = name
 
 #  The number of rows of a tile of the directive FZTILELN, if it has one that can be obeyed
@@ -632,7 +632,7 @@ end
 tilecount(::Standard, value) = nothing
 tilecount(::Standard, value::Integer) = value >= 1 ? Int(value) : nothing
 tilecount(::Standard, value::Bool) = nothing
-tilecount(standard::Cfitsio, value::AbstractString) = tilecount(standard, something(tryparse(Int, strip(value)), 0))
+tilecount(standard::CFITSio, value::AbstractString) = tilecount(standard, something(tryparse(Int, strip(value)), 0))
 
 #  The number of rows of a tile of a table of `nrows` rows, which is no more than them, and 1 if there are none
 tilerows(len::Integer, nrows::Integer) = min(Int(len), max(nrows, 1))
@@ -715,7 +715,7 @@ const GZIPLEAST = 20
 
 #  The bytes of an array of a variable-length column: cfitsio does not compress an array that is not smaller compressed, and gzip does not try one that it cannot make smaller, but the
 #  standard compresses every array (Sect. 10.3.6)
-function packarray(::Cfitsio, algorithm::AbstractString, array::AbstractVector{UInt8}, size::Integer, space::ColumnSpace)
+function packarray(::CFITSio, algorithm::AbstractString, array::AbstractVector{UInt8}, size::Integer, space::ColumnSpace)
     compressed = length(array) <= GZIPLEAST && startswith(algorithm, "GZIP") ? nothing : compressbytes(algorithm, array, size, space)
     !isnothing(compressed) && length(compressed) < length(array) ? compressed : Vector{UInt8}(array)
 end
@@ -859,7 +859,7 @@ function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, standard::Un
         for j in 1:length(ufields.fields) cards["ZFORM$j"] = ureskeys["TFORM$j"] end
         haskey(umankeys, "THEAP") ? (cards["ZTHEAP"] = umankeys["THEAP"]) : haskey(cards, "ZTHEAP") && popat!(cards, "ZTHEAP")
         kards, bytes = compresstable(ufields, record!(cards, target), table, target)
-        get(kwds, :strict, true) && verifyhierarch(kards, target)
+        verifyhierarch(kards, target)
         verifyrecords(kards, target)
         length(bytes) % BLOCKLEN == 0 || (bytes = vcat(bytes, zeros(UInt8, BLOCKLEN - length(bytes) % BLOCKLEN)))
         if outdated(kards, getfield(hdu, :data), checksum)
