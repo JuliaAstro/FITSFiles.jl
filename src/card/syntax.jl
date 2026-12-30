@@ -109,8 +109,8 @@ const ENDFIELD = rpad(END, KEYLENGTH)
 const HIERARCH_START = HIERARCH * SPACE
 const CONTINUE_START = CONTINUE * SPACE^(TOKENLEN - KEYLENGTH)
 #  The units of a number at the beginning of its comment, and the spaces after them (Sect. 4.3.2)
-const UNITSTRING = "[^\\]]*"
-const COMMENTUNITS = Regex("^\\[(" * UNITSTRING * ")\\]( *)")
+const UNITCHARS = "[^\\]]*"
+const COMMENTUNITS = Regex("^\\[(" * UNITCHARS * ")\\]( *)")
 
 const BLANKFIELD = " {" * string(KEYLENGTH) * "}"
 const COMMENTARY_KEY = COMMENTFIELD * "|" * HISTORYFIELD * "|" * BLANKFIELD
