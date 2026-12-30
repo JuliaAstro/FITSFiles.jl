@@ -90,13 +90,13 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		@test occursin("ZFORM1  = '1B", compressed) && !occursin("tform1", compressed)
 	end
 
-	@testset "cards that are not strict with :fitsv4" begin
-		#  the card is read, since `strict` is false, and the standard does not have it
-		hdus = @test_logs (:warn, r"not of the form of a keyword record") fits(IOBuffer(primary("MYSCALE = 2.0e+00")); standard = :fitsv4, strict = false)
-		@test hdus[1].cards["MYSCALE"] == 2
+	@testset "cards that are not of the form of :fitsv4" begin
+		#  the card is not read, and the header is not written
+		hdus = @test_logs (:warn, r"not of the form of a keyword record") fits(IOBuffer(primary("MYSCALE = 2.0e+00")); standard = :fitsv4)
+		@test FITSFiles.typename(getfield(hdus[1], :cards)[4]) == FITSFiles.Invalid
 		@test_throws ArgumentError written(hdus)
 		#  a record that is commentary text to the standard is one that it has
-		@test_logs fits(IOBuffer(primary("GAIN    =1")); standard = :fitsv4, strict = false)
+		@test_logs fits(IOBuffer(primary("GAIN    =1")); standard = :fitsv4)
 	end
 
 	@testset "HIERARCH" begin

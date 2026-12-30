@@ -481,7 +481,7 @@
     #  END and records with an illegal keyword are invalid cards.
     for img in ("END       a value", "foo      some text", "A B      some text", " FOO     some text",
                 "foo     = 1")
-        @test parse(Card, rpad(img, 80)) isa Card{Invalid}
+        @test parse(Card, rpad(img, 80); standard = :fitsv4) isa Card{Invalid}
     end
 
     #  a record with a value indicator is not commentary text.
@@ -495,7 +495,7 @@
                 "KEY     = 5 6 / c", "KEY     = 1,5", "KEY     = é", "KEY     = 'é'",
                 "BITPIX  = sixteen")
         img = rpad(img, 80)
-        card = parse(Card, img)
+        card = parse(Card, img; standard = :fitsv4)
         @test card isa Card{Invalid}
         @test card.key == rstrip(img[1:8])
         @test repr(card) == img
@@ -521,7 +521,7 @@
                 "HIERARCH ESO A = 'a' b", "HIERARCH ESO A = (1, 2", "HIERARCH ESO A = 1.5e3 / c",
                 "HIERARCH THIS IS A NOTE = SEE BELOW", "HIERARCH ESO A = 5 6 / c")
         img = rpad(img, 80)
-        card = parse(Card, img)
+        card = parse(Card, img; standard = :fitsv4)
         @test card isa Card{Invalid}
         @test card.key == "HIERARCH"
         @test repr(card) == img
@@ -536,10 +536,10 @@
         @test card.key == "HIERARCH"
         @test repr(card) == img
     end
-    @test FITSFiles.typename(parse(Card, rpad("HIERARCH ESO A = 1 2 3", 80); strict = false)) == Invalid
-    @test FITSFiles.typename(parse(Card, rpad("HIERARCH ESO A = 1.5e3", 80); strict = false)) == Hierarch{Float32}
+    @test FITSFiles.typename(parse(Card, rpad("HIERARCH ESO A = 1 2 3", 80))) == Invalid
+    @test FITSFiles.typename(parse(Card, rpad("HIERARCH ESO A = 1.5e3", 80))) == Hierarch{Float32}
 
-    #  a HIERARCH keyword that is read has any printable ASCII character but the equals sign, and keeps its case and its spaces, whether the read is strict or not.
+    #  a HIERARCH keyword that is read has any printable ASCII character but the equals sign, and keeps its case and its spaces, with :fitsv4 and :cfitsio.
     for (img, key, value) in (("HIERARCH eso a = 1", "eso a", 1), ("HIERARCH ESO.A = 1", "ESO.A", 1),
             ("HIERARCH key.subkey = 'value' / dotted key", "key.subkey", "value"), ("HIERARCH eso det gain = 2.5 / lowercase key", "eso det gain", 2.5f0),
             ("HIERARCH ESO DET (X) = 1 / parentheses", "ESO DET (X)", 1), ("HIERARCH  key.sub2 = 3 / two spaces", "key.sub2", 3),
@@ -547,8 +547,8 @@
             ("HIERARCH ESO 'A = 2", "ESO 'A", 2), ("HIERARCH x = (1.5, 2.5)", "x", 1.5f0 + 2.5f0im), ("HIERARCH  ~ = F", "~", false),
             ("HIERARCH ESO  A = / c", "ESO  A", missing))
         img = rpad(img, 80)
-        for strict in (true, false)
-            card = parse(Card, img; strict)
+        for standard in (:fitsv4, :cfitsio)
+            card = parse(Card, img; standard)
             @test FITSFiles.typename(card) <: Hierarch
             @test card.key == key && isequal(card.value, value)
             @test repr(card) == img
@@ -559,8 +559,8 @@
     #  a lenient keyword whose value is malformed is an invalid card that keeps its text.
     for img in ("HIERARCH key.subkey = abc", "HIERARCH eso a = 1 2 3", "HIERARCH a.b = 'x", "HIERARCH note = a = b")
         img = rpad(img, 80)
-        for strict in (true, false)
-            card = parse(Card, img; strict)
+        for standard in (:fitsv4, :cfitsio)
+            card = parse(Card, img; standard)
             @test card isa Card{Invalid} && repr(card) == img
         end
     end
@@ -572,7 +572,7 @@
     for img in ("CONTINUE  'a' b", "CONTINUE  abc", "CONTINUE  12", "CONTINUE  'a", "CONTINUE   [abc", "CONTINUEx 'a'",
                 "CONTINUE ='a'", "CONTINUE 'a'", "CONTINUE", "CONTINUE  / a comment")
         img = rpad(img, 80)
-        card = parse(Card, img)
+        card = parse(Card, img; standard = :fitsv4)
         @test FITSFiles.typename(card) == Comment
         @test card.key == "CONTINUE"
         @test repr(card) == img
@@ -640,58 +640,58 @@
     ###  Regression tests: lower case exponent letters  ###
 
     #  a number with a lower case exponent letter is not allowed by the standard, so it is an invalid
-    #  card, unless the parsing is not strict.
+    #  card with :fitsv4.
     for img in ("K       = 1.0e3", "K       = 1.0d3", "K       = 1e3", "K       = -.5d0 / c",
                 "K       = (1.0e3, 2)", "K       = (1, 2.0d1) / c", "HIERARCH ESO A = 1.0e3 / c")
         img = rpad(img, 80)
-        for card in (parse(Card, img), parse(Card, img; strict = true), parse(Card, img, nothing))
+        for card in (parse(Card, img; standard = :fitsv4), parse(Card, img, nothing; standard = :fitsv4))
             @test FITSFiles.typename(card) in (Invalid, Comment)
             @test repr(card) == img
         end
     end
-    @test parse(Card, rpad("K       = 1.0e3", 80)) isa Card{Invalid}
-    @test FITSFiles.typename(parse(Card, rpad("HIERARCH ESO A = 1.0e3", 80))) == Invalid
+    @test parse(Card, rpad("K       = 1.0e3", 80); standard = :fitsv4) isa Card{Invalid}
+    @test FITSFiles.typename(parse(Card, rpad("HIERARCH ESO A = 1.0e3", 80); standard = :fitsv4)) == Invalid
 
-    #  the numbers of a card that is not strict have the types of the numbers with upper case letters.
+    #  the numbers that only :cfitsio reads have the types of the numbers with upper case letters.
     for (img, value) in (("K       = 1.0e3", 1000.0f0), ("K       = 1.0d3", 1000.0), ("K       = 1e3", 1000.0f0),
                          ("K       = -2.5e-3 / c", -0.0025), ("K       = 1.0e50", 1.0e50),
                          ("K       = .5d0", 0.5), ("K       = 5.e1", 50.0f0), ("K       = 1.5D3", 1500.0),
                          ("K       = (1.0e3, -2.0d1)", 1000.0 - 20.0im), ("K       = (1.5e0, 2.5e0) / c", 1.5f0 + 2.5f0im),
                          ("K       = (1, 2.0d1)", 1.0 + 20.0im))
-        card = parse(Card, rpad(img, 80); strict = false)
+        card = parse(Card, rpad(img, 80))
         @test card.value === value
         @test card isa Card{Value{typeof(value)}}
-        #  the card is written with the standard exponent letter, and is a valid card. A double precision
+        #  the card is written as it was read, and is a valid card. A double precision
         #  number that is exact in single precision is read as a single precision number.
-        @test !occursin(r"\d[de]", repr(card))
+        @test repr(card) == rpad(img, 80)
         @test parse(Card, repr(card)).value == value
-        @test parse(Card, rpad(img, 80), nothing; strict = false).value === value
+        @test parse(Card, rpad(img, 80), nothing).value === value
     end
-    card = parse(Card, rpad("K       = 1.0e3 / a comment", 80); strict = false)
+    card = parse(Card, rpad("K       = 1.0e3 / a comment", 80))
     @test card.comment == "a comment"
-    card = parse(Card, rpad("HIERARCH ESO A = 1.0e3 / a comment", 80); strict = false)
+    card = parse(Card, rpad("HIERARCH ESO A = 1.0e3 / a comment", 80))
     @test FITSFiles.typename(card) == Hierarch{Float32}
     @test (card.key, card.value, card.comment) == ("ESO A", 1000.0f0, "a comment")
     @test parse(Card, repr(card)).value === 1000.0f0
-    @test parse(Card, rpad("HIERARCH ESO A = (1.0e3, 2.0d0)", 80); strict = false).value === 1000.0 + 2.0im
+    @test parse(Card, rpad("HIERARCH ESO A = (1.0e3, 2.0d0)", 80)).value === 1000.0 + 2.0im
 
-    #  numbers that follow the standard are the same, whether the parsing is strict or not.
+    #  numbers that follow the standard are the same with :fitsv4 and :cfitsio.
     for img in ("K       = 5", "K       = -1.5 / c", "K       = 1.0E3", "K       = 1.0D3", "K       = (1.0E3, 2)",
                 "K       = 'a string'", "K       = T", "K       =", "HIERARCH ESO A = 1.0E3 / c")
         img = rpad(img, 80)
-        card, lenient = parse(Card, img), parse(Card, img; strict = false)
-        @test isequal(card.value, lenient.value) && card.comment == lenient.comment
-        @test FITSFiles.typename(card) == FITSFiles.typename(lenient)
-        @test repr(card) == repr(lenient)
+        card, other = parse(Card, img; standard = :fitsv4), parse(Card, img)
+        @test isequal(card.value, other.value) && card.comment == other.comment
+        @test FITSFiles.typename(card) == FITSFiles.typename(other)
+        @test repr(card) == repr(other)
     end
 
-    #  numbers that are not valid FORTRAN or standard numbers are invalid cards, even if not strict.
+    #  numbers that are not valid FORTRAN or standard numbers are invalid cards with :cfitsio too.
     for img in ("K       = 1 000", "K       = 1,5", "K       = 1.5.5", "K       = 1.5+3", "K       = 1.0 e3",
                 "K       = 1.0e 3", "K       = 1.0ee3", "K       = + 2.1", "K       = 1.0e", "K       = e3",
                 "K       = 1.0e+", "K       = 1.0f3", "K       = 1.0 d 3", "K       = (1.0e3 2)", "K       = Inf",
                 "K       = NaN", "K       = 0x10")
-        for strict in (true, false)
-            @test parse(Card, rpad(img, 80); strict) isa Card{Invalid}
+        for standard in (:fitsv4, :cfitsio)
+            @test parse(Card, rpad(img, 80); standard) isa Card{Invalid}
         end
     end
     #  A HIERARCH card with an empty value field has a missing value.
@@ -717,13 +717,13 @@
     @testset "non-ASCII image" begin
         for image in (rpad("caf\u00e9    = 1 / comment", 79), rpad("KEY     = 'caf\u00e9'", 79),
             rpad("ABC\u00e9\u00e9\u00e9\u00e9\u00e9= 1", 80), "short \u00e9")
-            card = parse(Card, image)
+            card = parse(Card, image; standard = :fitsv4)
             @test FITSFiles.typename(card) == FITSFiles.Invalid
             @test length(repr(card)) <= 80
         end
         card = parse(Card, rpad("caf\u00e9    = 1", 80))
         @test FITSFiles.typename(card) == FITSFiles.Invalid && card.key == "caf\u00e9"
-        @test length(repr(card)) == 80
+        @test ncodeunits(repr(card)) == 80
     end
 
     #  A CONTINUE card without a string is commentary text, which is written as it is read.
@@ -783,7 +783,7 @@
     end
 
     #  The offsets of a match are found by the indexes of the named groups, which are the same for
-    #  the regexes of the standard and of the lenient (strict = false) parser.
+    #  the regexes of the standard and of the lenient parser.
     @testset "regex groups" begin
         @test FITSFiles.groupindexes(FITSFiles.VALUE_LOWER) == FITSFiles.VALUE_GROUPS
         @test FITSFiles.groupindexes(FITSFiles.HIERARCH_LOWER) == FITSFiles.HIERARCH_GROUPS
@@ -791,9 +791,9 @@
             Set((:strg, :ampr, :bool, :numr, :cplx, :real, :imag, :miss, :slash, :comment))
         @test Set(keys(FITSFiles.HIERARCH_GROUPS)) ==
             Set((:key, :equal, :strg, :bool, :numr, :cplx, :real, :imag, :miss, :slash, :comment))
-        for strict in (true, false), image in ("KEY     = 1.5 / [m] c", "KEY     = 'a&' / c", "KEY     = (1, 2)",
+        for standard in (:fitsv4, :cfitsio), image in ("KEY     = 1.5 / [m] c", "KEY     = 'a&' / c", "KEY     = (1, 2)",
             "HIERARCH ESO A B = 1.5 / c", "HIERARCH ESO A B = 'x'")
-            @test FITSFiles.typename(parse(Card, rpad(image, 80); strict)) != FITSFiles.Invalid
+            @test FITSFiles.typename(parse(Card, rpad(image, 80); standard)) != FITSFiles.Invalid
         end
     end
 

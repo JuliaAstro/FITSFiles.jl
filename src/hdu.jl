@@ -574,21 +574,19 @@ only if the data are not read (`access = :lazy` or `:mapped`), or are those of a
   its data are lazy or mapped. A stream that is not a file is read at once, and `:mapped` is an error for it.
 - `type=nothing`: the HDU type, e.g., `Image`, which is otherwise determined by the mandatory
   keywords of the header
-- `strict::Bool`: what CFITSIO reads of a card that the standard does not have, e.g., a lower case keyword or exponent letter, a tab, or a string without a closing quote,
-  is read if false, which is the default unless `standard = :fitsv4`. Such a card is written as it was read
 - `units::Union{Bool, Module}=true`: the units in the comment of a number are the units of the value (`true` is Unitful, or the module `DynamicQuantities` when it is loaded), unless
   false
 - `record::Bool=false`: structure the data as a list of records
 - `scale::Bool=true`: apply the scale and zero keywords to the data
-- `standard::Symbol`: the standard that the data of a compressed image or table are read with, `:cfitsio` or `:fitsv4` (see [`Base.write(io::IO, hdu::HDU)`](@ref)), or `:lenient`, which
-  reads whatever can be read, with no warnings (see [`fits`](@ref)). If it is not given it is
+- `standard::Symbol`: the standard that the cards and the data of a compressed image or table are read with, `:cfitsio` or `:fitsv4` (see [`Base.write(io::IO, hdu::HDU)`](@ref)), or `:lenient`, which
+  reads whatever can be read, with no warnings (see [`fits`](@ref)). With `:fitsv4`, only the cards of the syntax of the FITS Standard are read. If it is not given it is
   that which the keyword `STANDARD` of the header records, or `:cfitsio`, as a file that has no `STANDARD`, e.g., one of cfitsio, is read. If it is given and is not that which `STANDARD`
   records, it is followed, with a warning, since the data can be read as other values than those that were written. With `:fitsv4`, what the FITS Standard 4.0
   does not have is a warning, e.g., a BUNIT of `JY`, which AIPS writes, or a convention such as SIP or TPV
 """
-function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, Nothing} = nothing, strict::Bool = standard === :fitsv4,
+function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, Nothing} = nothing,
     units::Union{Bool, Module} = true, checksum::Bool = false, access = :lazy, kwds...)::HDU
-    standard === :lenient && return silence(() -> read(io, HDU; type, strict, units, checksum, access, kwds...))
+    standard === LENIENT && return silence(() -> read(io, HDU; type, units, checksum, access, kwds...))
     #  (a keyword that names no standard is an error before the file is read)
     isnothing(standard) || Standard(standard)
     access in (:memory, :lazy, :mapped) || throw(ArgumentError("The access of the data is :memory, :lazy, or :mapped, but it is $(repr(access))."))
@@ -597,7 +595,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
     firstpos = checksum ? position(io) : 0
     #  (the units that are known to the comments of the cards are those of the standard of the keyword, since that of the header is not known yet)
     cards, mankeys, reskeys = follow(Standard(something(standard, STANDARD))) do
-        read(io, Card; strict, units)
+        read(io, Card; units)
     end
     datapos = checksum ? position(io) : 0
 
@@ -763,7 +761,7 @@ function record!(cards::Cards, standard::Standard)
 	cards
 end
 #  (a file that has none is read as cfitsio writes it)
-unrecorded(::Cfitsio, value) = nothing
+unrecorded(::CFITSio, value) = nothing
 unrecorded(::FITSv4, value) = @problem "STANDARD is $(repr(value)), so the header does not record that the HDU follows standard = :fitsv4, which is to be given when it is read."
 
 #  The cards that are written, which a type of HDU whose header has a keyword that the data in memory make wrong corrects, with a warning (see
@@ -815,8 +813,6 @@ is what the changed data are compared with.
   so, once, unless `check` is false. Read the data with `scale = false` to write the stored values as they are
 - `checksum::Bool=false`: set the DATASUM and CHECKSUM keywords to the checksums of the data and of the HDU
   (Sect. 4.4.2.7 of the standard), which replace the keywords of the header, if it has them
-- `strict::Bool=true`: with `standard = :fitsv4`, a HIERARCH keyword has the characters of a keyword (`A-Z`, `0-9`, `-`, `_`), as the ESO convention says. A header whose HIERARCH keywords have
-  others, e.g., `key.subkey` or `eso det gain`, is an error. If false, they are written as they are
 - `standard::Symbol`: the standard that a compressed image or table is written with, which is that of the HDU (the keyword that it was made or read with) if it is not given, and which the header
   records in `STANDARD`. `:cfitsio` writes them as cfitsio does, and `:fitsv4` as the text of the FITS Standard 4.0 says, where they differ. Of an image: the integers of the undefined pixels and of
   the pixels of 0.0 of a quantized image, and the random numbers of its dither (Sects. 10.1.3 and 10.2.1), `dither = 2` of a lossless `HCompress`, `RICE_1` of 64-bit integers (Table 37), and no
@@ -824,7 +820,8 @@ is what the changed data are compared with.
   smaller, `GZIP_2` shuffles the bytes of complex numbers, which are floating-point numbers (Sect. 10.4.2), and `RICE_1`, if it is asked for, compresses 64-bit integers (Sect. 10.4.1). cfitsio does
   not read what differs. An HDU whose data are not read is copied as it is, unless a `standard` other than its own is given, where its data are read and compressed again, which is lossy for a
   quantized image. Of any HDU: `:cfitsio` also takes the units that AIPS writes in BUNIT and TUNITn, e.g., `JY`, `UNCALIB`, and `DEGREES`, which UVFITS and FITS-IDI files have, and which are
-  not units strings of the FITS Standard (Sect. 4.3), so `:fitsv4` does not write them
+  not units strings of the FITS Standard (Sect. 4.3), so `:fitsv4` does not write them. Nor does it write a HIERARCH keyword that has other characters than those of a keyword (`A-Z`,
+  `0-9`, `-`, `_`), as the ESO convention says, e.g., `key.subkey` or `eso det gain`
 """
 function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwds...)
 	#  (a keyword that names no standard is an error before anything is written)
@@ -843,14 +840,14 @@ function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwd
 end
 
 #  (the keyword `standard` is of the compressed HDUs, whose methods take it, and of the units of BUNIT and TUNITn)
-function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, strict::Bool = true, standard::Union{Symbol, Nothing} = nothing, kwds...)
+function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, standard::Union{Symbol, Nothing} = nothing, kwds...)
 
 	#  The cards of the WCSs that the HDU was given, or that are not the cards of the header, are made when the HDU is written
 	#  (the WCSs are compared with the cards as they were made from them, with the standard of the HDU)
 	cards = follow(writewcs, getfield(hdu, :standard), typeofhdu(hdu), getfield(hdu, :cards), getfield(hdu, :wcs))
 	mankeys, reskeys = getreservedkeys(cards; unchecked = !get(kwds, :check, true) && recorded(lazysource(getfield(hdu, :data))))
 	followed = isnothing(standard) ? getfield(hdu, :standard) : Standard(standard)
-	strict && verifyhierarch(cards, followed)
+	verifyhierarch(cards, followed)
 	disclaim!(mankeys, cards)
 	tolerate!(mankeys, reskeys, followed)
 	disuse!(mankeys, reskeys, cards, followed)
@@ -881,7 +878,10 @@ function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, stric
 	end
 end
 
-function Base.read(io::IO, ::Type{Card}; strict::Bool = true, units::Union{Bool, Module} = true)
+function Base.read(io::IO, ::Type{Card}; standard::Symbol = Symbol(governing()), units::Union{Bool, Module} = true)
+    followed = Standard(standard; lenient = true)
+    #  (a lenient read, which logs no warnings, reads what can be interpreted)
+    syntax = silenced() ? Lenient() : followed
     #  Read cards
     cards = Card{<:Any}[]
     N, M = BLOCKLEN÷CARDLENGTH, CARDLENGTH
@@ -896,7 +896,7 @@ function Base.read(io::IO, ::Type{Card}; strict::Bool = true, units::Union{Bool,
             "block$(nblocks == 2 ? "" : "s"), and the last header block must have it (Sect. 3.3.1)."))
         for j=1:min(N, length(block)÷M)
             image = String(block[M*(j-1)+1:M*j])
-            card = parse(Card, image, isempty(cards) ? nothing : cards[end]; strict, units, lenient = !strict && silenced(), keep = true)
+            card = readcard(image, isempty(cards) ? nothing : cards[end]; standard = syntax, units)
             #  An END keyword that is followed by text is the END of the header, as cfitsio reads it
             ending = typename(card) == End
             if ending || startswith(image, "END     ")
@@ -1268,7 +1268,8 @@ end
 Base.haskey(cards::Cards, key::AbstractString) = !ismissing(Base.findfirst(key, cards))
 
 #  The card with another keyword, whose value and comment are written as they are
-rename(card::Card, key::AbstractString) = Card(typename(card), key, card.value, card.units, card.comment, key == card.key ? card.format : reformat(card.format))
+rename(card::Card, key::AbstractString) = key == card.key ? card :
+	Card(typename(card), key, card.value, card.units, card.comment, reformat(card.format))
 
 """
     joinvalue(cards, j)

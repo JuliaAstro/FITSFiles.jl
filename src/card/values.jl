@@ -10,7 +10,7 @@ splitunits(value) = (value, nothing)
 function commentunits(key::AbstractString, value, units, comment::AbstractString, upad::Integer)
 	isnothing(units) && value isa Union{Real, Complex} && !(value isa Bool) && !isfixedkey(key) ||
 		return units, comment, upad, ""
-	m = match(r"^\[([^\]]*)\]( *)", comment)
+	m = match(COMMENTUNITS, comment)
 	parsed = isnothing(m) ? nothing : parseunit(m[1])
 	isunit(parsed) || return units, comment, upad, ""
 	parsed, comment[(length(m.match)+1):end], length(m[2]), String(m[1])
@@ -53,7 +53,7 @@ function setvalue!(card::Card, value::ValueInput; fixed::Union{Bool, Nothing} = 
 	append::Bool = false, slash::Union{Integer, Nothing} = nothing,
 	lpad::Union{Integer, Nothing} = nothing, rpad::Union{Integer, Nothing} = nothing,
 	upad::Union{Integer, Nothing} = nothing, truncate::Bool = true,
-	splitat::Union{Char, Nothing} = ' ')
+	splitat::Union{Char, Nothing} = SPACE)
 
 	#  The value of a commentary card is a string, and an END card has no value.
 	T = basetype(typename(card))
@@ -78,7 +78,14 @@ function setvalue!(card::Card, value::ValueInput; fixed::Union{Bool, Nothing} = 
 		isequal(card.units, units) && append == false &&
 		all(isnothing, (fixed, slash, lpad, rpad, upad))
 	if !same
-		f = card.format
+		#  A name that begins with CONTINUE is commentary to a reader, unless it follows HIERARCH
+		if T == Value && startswith(card.key, CONTINUE)
+			@warn "$(card.key) begins with CONTINUE, which is read as commentary, so a HIERARCH card is written."
+			card = makehierarch(HIERARCH, card.key, asciify(card.value), card.units, asciify(card.comment), ""; fixed = false,
+				slash = SEPARATOR, lpad = PADDING, rpad = PADDING, upad = PADDING)
+			T = Hierarch
+		end
+		f = reformat(card.format)
 		if T in (Value, Hierarch)
 			#  The type of the card follows the type of the new value. The card is formatted
 			#  again at the separator index of the old card, so a value that does not fit
@@ -93,10 +100,10 @@ function setvalue!(card::Card, value::ValueInput; fixed::Union{Bool, Nothing} = 
 			comment = card.comment
 			ufmt, utext = f.ufmt, ""
 			if !isnothing(units) && f.ubeg == 0 &&
-				(m = match(r"^\[[^\]]*\]( *)", comment)) !== nothing
+				(m = match(COMMENTUNITS, comment)) !== nothing
 				comment = comment[(length(m.match)+1):end]
-				upad = something(upad_given, length(m[1]))
-			elseif isnothing(units) && startswith(comment, '[')
+				upad = something(upad_given, length(m[2]))
+			elseif isnothing(units) && startswith(comment, UNITOPEN)
 				#  The units at the beginning of the comment of a number are the units of the number.
 				units, comment, nspaces, text = commentunits(card.key, value, units, comment, upad)
 				if !isnothing(units)
@@ -106,7 +113,7 @@ function setvalue!(card::Card, value::ValueInput; fixed::Union{Bool, Nothing} = 
 			#  A string that does not fit on a card is split into the cards of a long string. A string
 			#  that passes the separator of the comment moves the comment to the right, and the
 			#  comment is truncated, or continued if truncate is false, when it does not fit on the card.
-			splitcol = something(slash, max(f.slsh + TOKENLEN, 32))
+			splitcol = something(slash, max(f.slsh + TOKENLEN, SEPARATOR))
 			splitslash = T == Value && value isa AbstractString ?
 				longstringslash(value, comment, splitcol, lpad, rpad, truncate) : nothing
 			if !isnothing(splitslash)
@@ -123,7 +130,7 @@ function setvalue!(card::Card, value::ValueInput; fixed::Union{Bool, Nothing} = 
 				vfmt = keepfmt(f.vfmt, value), ufmt, vbeg = f.vbeg, truncate)
 			card = Card(type, card.key, value, units, fitcomment(comment, fmt), fmt)
 		else
-			card = Card(T, card.key, value, card.comment, reformat(f))
+			card = Card(T, card.key, value, card.comment, f)
 		end
 	end
 	card
@@ -152,7 +159,7 @@ function splitcard(key::K, value::S, comment::C, kwds) where
 	#  Create arrays of card types, keywords, values, comments, and formatting keywords
 	#  for each card. Ensure ampersand is appended to each value string, except last.
 	types    = (Value{String}, fill(Continue, ncard-1)...)
-	keys     = (key, fill("CONTINUE", ncard-1)...)
+	keys     = (key, fill(CONTINUE, ncard-1)...)
 	values   = Tuple(value[j1:j2] for (j1, j2) in slices(value, vallen, ncard, true, splitat))
 	comments = Tuple(j <= length(slicing) ? comment[slicing[j][1]:slicing[j][2]] : "" for j in 1:ncard)
 	#  The comment separator is the separator of the first card, or of the CONTINUE cards.
@@ -182,16 +189,16 @@ function joincards(cards::AbstractVector)
 		n += 1
 	end
 	joined = cards[1:n]
-	value = join((c.value for c in joined)) * (joined[n].format.ampr > 0 ? "&" : "")
+	value = join((c.value for c in joined)) * (joined[n].format.ampr > 0 ? AMPERSAND : "")
 	#  The comments of the cards are joined with a space, unless a comment ends with a space, since the
 	#  spaces at the ends of the comment of an image are not read.
 	comment = ""
 	for c in joined
 		isempty(c.comment) && continue
-		comment *= (isempty(comment) || endswith(comment, ' ') || startswith(c.comment, ' ') ? "" : " ") * c.comment
+		comment *= (isempty(comment) || endswith(comment, SPACE) || startswith(c.comment, SPACE) ? "" : SPACE) * c.comment
 	end
-	format = deepcopy(cards[1].format)
-	format.ampr, format.image = 0, ""
+	format = copy(reformat(cards[1].format))
+	format.ampr = 0
 	Card(typename(cards[1]), cards[1].key, value, comment, format)
 end
 
@@ -208,7 +215,7 @@ function lastndx(value::AbstractString, j1::Integer, slen::Integer, single::Bool
 	else
 		j2, width = j1 - 1, 0
 		while j2 < vlen
-			w = value[j2+1] == '\'' ? 2 : 1
+			w = value[j2+1] == QUOTE ? 2 : 1
 			width + w > slen && break
 			width, j2 = width + w, j2 + 1
 		end
@@ -269,13 +276,17 @@ function slices(value::S, slen::I, ncard::I, single::B = false,
 	vals
 end
 
+#  A card that is read may have bytes that a card that is made may not, each of which is a ? in the latter
+asciify(text::AbstractString) = replace(text, NON_ASCII_TEXT => MASK)
+asciify(value) = value
+
 #  Remove the trailing spaces of a string value, which are not significant. The first space of
 #  a string of only spaces is significant, because it is an empty string and not a null string.
 trimvalue(value::AbstractString) =
-	isempty(rstrip(value)) && !isempty(value) ? " " : String(rstrip(value))
+	isempty(rstrip(value)) && !isempty(value) ? string(SPACE) : String(rstrip(value))
 
 #  Format special XTENSION values, pad to 8 characters
 function formatxtensionvalue(key::AbstractString, value::AbstractString)
-	(key == "XTENSION" && rstrip(uppercase(value)) in XTENSION_VALUES) ?
-	rpad(rstrip(uppercase(value)), 8) : value
+	(key == XTENSION && rstrip(uppercase(value)) in XTENSION_VALUES) ?
+	rpad(rstrip(uppercase(value)), MINSTRING) : value
 end

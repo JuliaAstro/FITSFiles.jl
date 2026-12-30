@@ -6,7 +6,7 @@ function layoutcard(::Type{Value{S}}, value::S, comment::C; kwds...) where
 	format = CardFormat(kwds[:fixed])
 	vlen = length(value)
 	#   Account for single quotes and ending ampersand in string length
-	singl, amper = count("'", value), kwds[:append] ? 1 : 0
+	singl, amper = count(==(QUOTE), value), kwds[:append] ? 1 : 0
 	vend = vlen+singl+amper+2
 	format.vbeg, format.vend = Int8(1), Int8(vend)
 	#   Specify ampersand position
@@ -74,7 +74,7 @@ function layoutcard(::Type{Hierarch{V}}, token::S, value::V, comment::C; kwds...
 	format.vfmt, format.ufmt = get(kwds, :vfmt, ""), get(kwds, :ufmt, "")
 	#  Use ampersand for '=' index
 	ampr = length(token) + 2
-	vlen = ampr + 1 + length(isempty(format.vfmt) ? valueimage(value) : printfmt(format.vfmt, value))
+	vlen = ampr + 1 + length(isempty(format.vfmt) ? asstring(value) : printfmt(format.vfmt, value))
 	vend = HIERINDEX+vlen
 	#  The keyword, value, and equal sign must fit on the card after "HIERARCH ".
 	vend > CARDLENGTH - KEYLENGTH - 1 &&
@@ -86,23 +86,15 @@ end
 
 #  Free-format value field of a HIERARCH card: strings are quoted, logicals are T or F,
 #  and floats use an E (single precision) or the exponent letter `expn` (double precision).
-function valueimage(value::ValueType, expn::Char = 'D')
-	if ismissing(value)
-		""
-	elseif value isa AbstractString
-		"'" * replace(value, "'" => "''") * "'"
-	elseif value isa Bool
-		value ? "T" : "F"
-	elseif value isa Complex
-		"(" * valueimage(real(value), expn) * ", " * valueimage(imag(value), expn) * ")"
-	elseif value isa Float32
-		replace(string(value), "f" => "E", "e" => "E")
-	elseif value isa AbstractFloat
-		replace(string(value), "e" => string(expn))
-	else
-		string(value)
-	end
-end
+asstring(value::ValueType) = asstring(value, DEXPONENT)
+asstring(::Missing, ::Char) = ""
+asstring(value::AbstractString, ::Char) = QUOTE * replace(value, QUOTE => QUOTES) * QUOTE
+asstring(value::Bool, ::Char) = value ? TRUE : FALSE
+asstring(value::Real, ::Char) = string(value)
+asstring(value::Float32, ::Char) = replace(string(value), UPPEREXPONENT...)
+asstring(value::AbstractFloat, expn::Char) = replace(string(value), FLOATEXPONENT => expn)
+asstring(value::Complex, expn::Char) =
+	OPENPAREN * asstring(real(value), expn) * COMMASPACE * asstring(imag(value), expn) * CLOSEPAREN
 
 #  The units and the comment must fit on the card, i.e., end at or before the last position, which
 #  is counted from the first position of the value field, i.e., byte 11. A comment that does not fit
@@ -125,7 +117,7 @@ function formatcomment!(comment::S, vend::I, format::F; units = missing, unit = 
 	#  Add comment
 	if !isempty(comment)
 		cndx = format.uend > 0 ? format.uend+padu : slash+padr
-		cbeg, cend = cndx+1, cndx+length(comment)
+		cbeg, cend = cndx+1, cndx+ncodeunits(comment)
 		if cend > last
 			get(kwds, :truncate, true) || throw(ArgumentError("Comment does not fit on the card."))
 			cend = last
@@ -157,8 +149,8 @@ function commentlength(slash::I, rpad::I)::Integer where I <: Integer
 	(slash+rpad) >= CARDLENGTH ? 0 : CARDLENGTH - (slash+rpad)
 end
 
-#  The key is padded by the number of characters, since a control character has no width.
-rpadkey(key::AbstractString, n::Integer = 0) = key * " "^max(0, KEYLENGTH + n - length(key))
+#  The key is padded to its columns, which are bytes (`rpad` counts a control character as of no width).
+rpadkey(key::AbstractString, n::Integer = 0) = key * SPACE^max(0, KEYLENGTH + n - ncodeunits(key))
 
 #  Format String value for card
 function stringvalue(value::S, format::F) where {S <: AbstractString, F <: CardFormat}
@@ -168,6 +160,6 @@ function stringvalue(value::S, format::F) where {S <: AbstractString, F <: CardF
 	#  part of the string, i.e., the spaces following the ampersand and preceding the string
 	#  in free-format.
 	vbeg, vend, ampr = format.vbeg, format.vend, format.ampr
-	strg = rpad(replace(value, "'" => "''"), ampr-vbeg-1) * (ampr > 0 ? "&" : "")
-	repeat(" ", max(0, vbeg-1)) * "'" * rpad(strg, vend-vbeg-1) * "'"
+	strg = padded(replace(value, QUOTE => QUOTES), ampr-vbeg-1) * (ampr > 0 ? string(AMPERSAND) : "")
+	SPACE^max(0, vbeg-1) * QUOTE * padded(strg, vend-vbeg-1) * QUOTE
 end

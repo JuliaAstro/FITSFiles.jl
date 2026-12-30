@@ -1611,7 +1611,7 @@
         bad = Card{<:Any}[Card("BUNIT", "BOGUS")]
         hdus = silently(() -> [HDU(Float32[1, 2], bad), HDU(Image, Float32[1, 2], bad), HDU(ZImage, pixels, bad; standard = :fitsv4), HDU(ZTable, table)])
         input = bytes(hdus)
-        #  a number with a lower-case exponent, which is an invalid card unless strict is false, and a unit of AIPS
+        #  a number with a lower-case exponent, which is an invalid card with :fitsv4, and a unit of AIPS
         cards = Card{<:Any}[Card("EXPTIME", 1.5), Card("BUNIT", "JY")]
         lower = bytes([HDU(Float32[1], cards)])
         k = findfirst(codeunits("  1.5 "), lower)
@@ -1622,7 +1622,7 @@
             @test_logs (:warn, r"BUNIT") match_mode = :any fits(source(); access)
             read_ = @test_logs min_level = Warn fits(source(); access, standard = :lenient)
             #  each HDU has the standard of its header, and its data, which are read quietly when they are accessed
-            @test [hdu.standard for hdu in read_[3:4]] == [FITSFiles.FITSv4(), FITSFiles.Cfitsio()]
+            @test [hdu.standard for hdu in read_[3:4]] == [FITSFiles.FITSv4(), FITSFiles.CFITSio()]
             @test @test_logs(min_level = Warn, isapprox(read_[3].data, pixels; atol = 0.1)) && @test_logs(min_level = Warn, size(read_[4].data.x) == (100,))
             #  what is not changed is written as it was read
             @test bytes(read_) == input
@@ -1630,8 +1630,6 @@
         @test_logs min_level = Warn read(IOBuffer(input), HDU; standard = :lenient)
         @test_logs min_level = Warn fits(IOBuffer(lower); standard = :lenient)
         @test silently(() -> fits(IOBuffer(lower); standard = :lenient))[1].cards["EXPTIME"] == 1500
-        #  (unless strict is given, with which the card is not a number)
-        @test silently(() -> fits(IOBuffer(lower); standard = :lenient, strict = true))[1].cards["EXPTIME"] isa AbstractString
         #  data that are cut short cannot be read
         @test_throws ArgumentError fits(IOBuffer(input[1:2881]); standard = :lenient, access = :memory)
         #  the warnings of the checksums, which are asked for, are logged

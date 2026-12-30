@@ -1,10 +1,11 @@
 function Card(key::K = "", value::V = missing, comment::C = ""; fixed::B = true,
-	append::B = false, slash::I = 32, lpad::I = 1, rpad::I = 1, upad::I = 1,
-	truncate::B = true, warn::B = true, splitat::Union{Char, Nothing} = ' ',
-	exponent::Char = 'D') where
+	append::B = false, slash::I = SEPARATOR, lpad::I = PADDING, rpad::I = PADDING, upad::I = PADDING,
+	truncate::B = true, warn::B = true, splitat::Union{Char, Nothing} = SPACE,
+	exponent::Char = DEXPONENT, standard::Symbol = STANDARD) where
 	{B <: Bool, I <: Integer, K <: AbstractString, V <: ValueInput, C <: AbstractString}
 
 	checkexponent(exponent)
+	syntax = Standard(standard; lenient = true)
 
 	#  Convert key to uppercase and remove trailing spaces. The spaces at the ends of a comment are
 	#  not significant, since they are not read.
@@ -15,9 +16,9 @@ function Card(key::K = "", value::V = missing, comment::C = ""; fixed::B = true,
 
 	#  A keyword that is longer than 8 characters is the tokens of a HIERARCH keyword.
 	if length(upkey) > KEYLENGTH
-		tokens = replace(String(strip(key)), r"^HIERARCH +"i => "")
+		tokens = replace(String(strip(key)), HIERARCH_PREFIX_RE => "")
 		warn && @warn "Keyword is longer than $KEYLENGTH characters, so a HIERARCH card is created." key=upkey
-		return Card("HIERARCH", tokens, value, comment; fixed, slash, lpad, rpad, upad, exponent)
+		return Card(HIERARCH, tokens, value, comment; fixed, slash, lpad, rpad, upad, exponent, standard)
 	end
 
 	#  The units of a quantity are not part of the value.
@@ -26,18 +27,31 @@ function Card(key::K = "", value::V = missing, comment::C = ""; fixed::B = true,
 	#  The units of a number are the units at the beginning of the comment, as they are for an image.
 	#  The card is made by a function of the units, so a number without units is made by a method that
 	#  knows that there are no units, and the units of a comment are another method.
-	if startswith(comment, '[')
+	if startswith(comment, UNITOPEN)
 		cunits, ccomment, cpad, ctext = commentunits(upkey, value, units, comment, upad)
 		isnothing(units) && !isnothing(cunits) &&
-			return makecard(upkey, value, cunits, ccomment, ctext; fixed, append, slash, lpad, rpad,
-				upad = cpad, truncate, splitat, exponent)
+			return conform(makecard(upkey, value, cunits, ccomment, ctext; fixed, append, slash, lpad, rpad,
+				upad = cpad, truncate, splitat, exponent), key, syntax)
 	end
-	makecard(upkey, value, units, comment, ""; fixed, append, slash, lpad, rpad, upad, truncate, splitat,
-		exponent)
+	conform(makecard(upkey, value, units, comment, ""; fixed, append, slash, lpad, rpad, upad, truncate, splitat,
+		exponent), key, syntax)
+end
+
+#  The warnings of a card that is made: its keyword has a tab, or it does not have the syntax of the standard
+conform(card::Card, key::AbstractString, ::Lenient) = card
+function conform(card::Card, key::AbstractString, standard::Standard)
+	occursin(TAB, key) && @warn "The keyword $(repr(String(key))) has a tab, which is read as a space (Sect. 3.2)."
+	adheres(getstandard(card), standard) ||
+		@warn "The card of the keyword $(repr(card.key)) does not have the syntax of standard = :$(Symbol(standard)): it has that of :$(card.standard)."
+	card
+end
+function conform(cards::AbstractVector{<:Card}, key::AbstractString, standard::Standard)
+	foreach(card -> conform(card, key, standard), cards)
+	cards
 end
 
 #  The exponent letter of a float is a D or an E, which the standard both allows.
-checkexponent(exponent::Char) = exponent in ('D', 'E') ||
+checkexponent(exponent::Char) = exponent in (DEXPONENT, EXPONENT) ||
 	throw(ArgumentError("The exponent letter is 'D' or 'E', not '$exponent'."))
 
 #  The style and the string of the units of a card that is made, where `utext` is the units string of the comment, which is
@@ -47,7 +61,7 @@ unitlayout(units, utext::AbstractString) = isempty(utext) ? ("", unitstring(unit
 #  Make a card, or the cards of a long string, from the keyword, the value, the units, and the comment.
 function makecard(upkey::AbstractString, value, units, comment::AbstractString, utext::AbstractString;
 	fixed::Bool, append::Bool, slash::Integer, lpad::Integer, rpad::Integer, upad::Integer,
-	truncate::Bool, splitat::Union{Char, Nothing}, exponent::Char = 'D')
+	truncate::Bool, splitat::Union{Char, Nothing}, exponent::Char = DEXPONENT)
 
 	#  Check for invalid characters in key, value string, and comment.
 	if !ishierarch(upkey) && occursin(NON_KEY_TEXT, upkey)
@@ -120,11 +134,13 @@ function makecard(upkey::AbstractString, value, units, comment::AbstractString, 
 end
 
 function Card(key::K, tokens::T, value::V, comment::C;
-	fixed::B = true, slash::I = 32, lpad::I = 1, rpad::I = 1, upad::I = 1, exponent::Char = 'D') where
+	fixed::B = true, slash::I = SEPARATOR, lpad::I = PADDING, rpad::I = PADDING, upad::I = PADDING, exponent::Char = DEXPONENT,
+	standard::Symbol = STANDARD) where
 {B <: Bool, I <: Integer, K <: AbstractString, T <: AbstractString, V <: ValueInput,
 	C <: AbstractString}
 
 	checkexponent(exponent)
+	syntax = Standard(standard; lenient = true)
 	#  Convert key to uppercase and remove trailing SPECIAL_KEYS
 	upkey, uptoken = uppercase(strip(key)), String(strip(tokens))
 	#  Tokens that differ from those of a keyword only in their case are made upper case, and others, which are not written strictly (see `verifyhierarch`), are kept
@@ -134,18 +150,19 @@ function Card(key::K, tokens::T, value::V, comment::C;
 	value, units = splitunits(value)
 	issupported(value) || throw(ArgumentError("Value type $(typeof(value)) is not supported."))
 	#  The units of a number are the units at the beginning of the comment, as they are for an image.
-	if startswith(comment, '[')
+	if startswith(comment, UNITOPEN)
 		cunits, ccomment, cpad, ctext = commentunits(upkey, value, units, comment, upad)
 		isnothing(units) && !isnothing(cunits) &&
-			return makehierarch(upkey, uptoken, value, cunits, ccomment, ctext; fixed, slash, lpad, rpad, upad = cpad, exponent)
+			return conform(makehierarch(upkey, uptoken, value, cunits, ccomment, ctext; fixed, slash, lpad, rpad, upad = cpad, exponent),
+				tokens, syntax)
 	end
-	makehierarch(upkey, uptoken, value, units, comment, ""; fixed, slash, lpad, rpad, upad, exponent)
+	conform(makehierarch(upkey, uptoken, value, units, comment, ""; fixed, slash, lpad, rpad, upad, exponent), tokens, syntax)
 end
 
 #  Make a HIERARCH card from the keyword, the tokens, the value, the units, and the comment.
 function makehierarch(upkey::AbstractString, uptoken::AbstractString, value, units, comment::AbstractString,
 	utext::AbstractString; fixed::Bool, slash::Integer, lpad::Integer, rpad::Integer, upad::Integer,
-	exponent::Char = 'D')
+	exponent::Char = DEXPONENT)
 
 	#  Check for invalid characters in key, value string, and comment.
 	if !ishierarch(upkey) && occursin(NON_KEY_TEXT, upkey)
@@ -179,8 +196,8 @@ function makehierarch(upkey::AbstractString, uptoken::AbstractString, value, uni
 end
 
 #  check key type
-isendkey(key::AbstractString)      = key == "END"
-iscontinuekey(key::AbstractString) = key == "CONTINUE"
+isendkey(key::AbstractString)      = key == END
+iscontinuekey(key::AbstractString) = key == CONTINUE
 iscommentkey(key::AbstractString)  = haskey(COMMENTKEY, key)
 isvalidkey(key::AbstractString) = length(key) <= KEYLENGTH && occursin(KEY_FSC, key)
 
@@ -192,8 +209,8 @@ issupported(value::Complex{T}) where T = T !== Bool && (T <: Integer || T <: Abs
 issupported(value) = false
 
 function isfixedkey(key::AbstractString)
-	key in ("SIMPLE", "XTENSION", "BITPIX", "NAXIS", "PCOUNT", "GCOUNT", "END") ||
-		occursin(r"^NAXIS\d{1,3}$", key)
+	key in (SIMPLE, XTENSION, BITPIX, NAXIS, PCOUNT, GCOUNT, END) ||
+		occursin(NAXISN_RE, key)
 end
 
 #  The indexes of the comment separators of the first card and of the CONTINUE cards of a long
@@ -206,12 +223,12 @@ end
 function longstringslash(value::AbstractString, comment::AbstractString,
 	slash::I, lpad::I, rpad::I, truncate::Bool) where I <: Integer
 
-	vlen = length(replace(value, "'" => "''"))
+	vlen = length(replace(value, QUOTE => QUOTES))
 	#  The comment separator of the CONTINUE cards is the separator of the card, unless there is no space
 	#  for the comment after it, where it is the default separator, if the comment is continued.
 	slash2 = slash
 	if !truncate && !isempty(comment) && commentlength(slash, rpad) <= 0
-		slash2 = 32
+		slash2 = SEPARATOR
 		commentlength(slash2, rpad) <= 0 && throw(ArgumentError("Comment does not fit on the card."))
 	end
 	if vlen <= valuelength(slash, lpad)
@@ -226,6 +243,6 @@ function longstringslash(value::AbstractString, comment::AbstractString,
 end
 
 function ishierarch(key::AbstractString)
-	key[1:min(length(key), 8)] == "HIERARCH" ||
+	key[1:min(length(key), KEYLENGTH)] == HIERARCH ||
 		(length(key) > KEYLENGTH && occursin(ASCII_TEXT, key))
 end

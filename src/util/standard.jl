@@ -3,9 +3,7 @@
 #  Where the files of cfitsio differ from the text of the FITS Standard 4.0, the keyword `standard` says which of them is followed: cfitsio (`:cfitsio`), or the text (`:fitsv4`). The header of a
 #  compressed HDU that is written records it in the keyword STANDARD, which the files of others do not have. A type of HDU that differs defines its methods for the types of `Standard`.
 #  The standard says too which units are known: with cfitsio, which takes any string, those of AIPS are registered (see `AIPSUNITS`).
-abstract type Standard end
-struct Cfitsio <: Standard end
-struct FITSv4 <: Standard end
+#  (the types are in card/types.jl, since the cards dispatch on them too)
 
 #  The standards, and that of an HDU if none is given and none is recorded
 const STANDARDS = (:cfitsio, :fitsv4)
@@ -14,14 +12,19 @@ const STANDARD = :cfitsio
 const STANDARDKEY = "STANDARD"
 const STANDARDCOMMENT = "standard that the compression follows"
 
-Standard(name::Symbol) = Standard(Val(name))
-Standard(::Val{:cfitsio}) = Cfitsio()
-Standard(::Val{:fitsv4}) = FITSv4()
-Standard(::Val{:lenient}) = throw(ArgumentError("standard = :lenient is a keyword of `fits` and `read`. An HDU is made and written with :cfitsio or :fitsv4."))
-Standard(::Val{name}) where name = throw(ArgumentError("The keyword standard is :cfitsio or :fitsv4, but it is $(repr(name))."))
+#  The standard that a value of the keyword `standard` names. That of :lenient is only of a card: for `fits` and `read` it is no standard,
+#  but a read that logs no warnings
+function Standard(name::Symbol; lenient::Bool = false)
+    haskey(SYNTAXES, name) || throw(ArgumentError("The keyword standard is " *
+        "$(lenient ? ":fitsv4, :cfitsio, or :lenient" : ":cfitsio or :fitsv4"), but it is $(repr(name))."))
+    lenient || name !== LENIENT || throw(ArgumentError("standard = :lenient is a keyword of `fits` and `read`. An HDU is made and " *
+        "written with :cfitsio or :fitsv4."))
+    SYNTAXES[name]
+end
 
-Base.Symbol(::Cfitsio) = :cfitsio
+Base.Symbol(::CFITSio) = :cfitsio
 Base.Symbol(::FITSv4) = :fitsv4
+Base.Symbol(::Lenient) = :lenient
 
 #  The standard that a value of the keyword STANDARD names, or nothing if it is not one of them, as a keyword of another meaning is not
 function named(value::AbstractString)
@@ -45,12 +48,12 @@ const HEEDED = :fitsfiles_heeded
 silence(f) = task_local_storage(() -> Logging.with_logger(f, Logging.NullLogger()), HEEDED, Logging.current_logger())
 silenced() = haskey(task_local_storage(), HEEDED)
 #  Whether what cfitsio has and the standard does not is read: with :cfitsio, and, whatever the header records, with :lenient
-accepting(::Cfitsio) = true
+accepting(::CFITSio) = true
 accepting(::FITSv4) = silenced()
 heed(f) = Logging.with_logger(f, get(Logging.current_logger, task_local_storage(), HEEDED))
 
 #  The standard of the HDU that is made of the data of another, e.g., a restored image, which is that of the other, unless it is the default, where the cards say
-inherited(::Cfitsio) = nothing
+inherited(::CFITSio) = nothing
 inherited(::FITSv4) = :fitsv4
 
 #  The units that AIPS writes, which are not units strings of the FITS Standard, but which its files, e.g., UVFITS (AIPS Memo 117) and FITS-IDI (the headers of
@@ -63,4 +66,4 @@ const NOUNITS = Dict{String, Union{String, Nothing}}()
 
 #  The units that are registered for a standard
 aipsunits(::Standard) = NOUNITS
-aipsunits(::Cfitsio) = AIPSUNITS
+aipsunits(::CFITSio) = AIPSUNITS

@@ -92,14 +92,14 @@ function verifysentinel(reskeys::AbstractDict, bitpix)
 end
 
 #  HIERARCH keywords that have other characters than those of a keyword are read and made, as other readers accept them, but do not follow the ESO convention, which is
-#  a warning when a header is read or an HDU is made, and an error when it is written, unless `strict` or `check` is false (see `problem`)
-verifyhierarch(cards::Cards, ::Cfitsio) = nothing
+#  a warning when a header is read or an HDU is made, and an error when it is written, unless `check` is false (see `problem`)
+verifyhierarch(cards::Cards, ::CFITSio) = nothing
 function verifyhierarch(cards::Cards, ::FITSv4)
 	keys = [card.key for card in cards if typename(card) <: Hierarch && !occursin(HIERARCH_TOKENS, card.key)]
 	if !isempty(keys)
 		named = join(repr.(first(keys, 3)), ", ") * (length(keys) > 3 ? ", and $(length(keys) - 3) more" : "")
 		problem("The HIERARCH keyword$(length(keys) == 1 ? " $named has" : "s $named have") other characters than A-Z, 0-9, - and _, which the convention does not " *
-			"allow, so the header is written only if strict = false is given to write.")
+			"allow with standard = :fitsv4.")
 	end
 	nothing
 end
@@ -137,16 +137,23 @@ end
 
 #  Whether the standard that is followed has the card as it is: not an invalid card, nor one that is read in a form that other readers take (see `repair`) and
 #  that it does not take
-readable(card::Card, standard::Standard) = valued(card, standard) && isascii(card.format.image) && textual(card, standard)
-#  Whether the standard takes the value of the card, which cfitsio does where the comment or the string has bytes that are not ASCII
-valued(card::Card, standard::Standard) = typename(card) != Invalid && (isempty(card.format.image) || tolerated(standard, card.format.image))
+readable(card::Card, standard::Standard) = valued(card, standard) && !nonascii(card) && !controlled(card) && textual(card, standard)
+#  Whether a text, value, or card has a byte that is not ASCII
+nonascii(text::AbstractString) = !isascii(text)
+nonascii(value) = false
+nonascii(card::Card) = any(nonascii, (card.key, card.value, card.comment, card.format.utext)) || any(>=(HIGHBYTE) ∘ last, card.format.blanks)
+#  Whether the keyword field has a control character other than a tab, which is read as a space
+controlled(card::Card) = !(all(legal, card.key) && isempty(card.format.blanks)) && !all(c -> c == TAB || legal(c), keywordfield(card))
+keywordfield(card::Card) = match(KEYWORD_FIELD, bytewise(card_image(card))).match
+#  Whether the standard takes the value of the card. (The text of commentary is checked by `textual`, and a HIERARCH
+#  keyword by `verifyhierarch`, if the record is one that the reader of the standard reads as that card)
+valued(card::Card, standard::Standard) = typename(card) != Invalid && (adheres(getstandard(card), standard) || strictly(card))
+strictly(card::Card) = typename(card) <: CommentCardType &&
+	basetype(typename(parsecard(card_image(card); strict = true))) == basetype(typename(card))
 #  Commentary text is printable ASCII (Sect. 4.1.2.3), in which cfitsio takes tabs too
 textual(card::Card, standard::Standard) = !(typename(card) <: Union{Comment, History}) || printable(standard, card.value)
-printable(::Cfitsio, text) = all(c -> ' ' <= c <= '~' || c == '\t', text)
+printable(::CFITSio, text) = all(c -> ' ' <= c <= '~' || c == '\t', text)
 printable(::FITSv4, text) = all(c -> ' ' <= c <= '~', text)
-#  cfitsio takes what is repaired without `lenient`, and the standard takes a record that is commentary text as it says
-tolerated(::Cfitsio, image::AbstractString) = typename(parse(Card, image; strict = false, keep = true)) != Invalid
-tolerated(::FITSv4, image::AbstractString) = typename(parse(Card, image)) != Invalid && all(c -> ' ' <= c <= '~', image)
 
 #  What of the records of a header the standard that is followed does not have (Sects. 4.1 and 4.2): records that it does not read, mandatory keywords
 #  that are repeated, and, for the text of the standard, long strings of its keywords
@@ -154,8 +161,32 @@ function verifyrecords(cards::Cards, standard::Standard)
 	invalid = unique(card.key for card in cards if !readable(card, standard))
 	isempty(invalid) || problem("The record$(length(invalid) == 1 ? " of the keyword" : "s of the keywords") $(listed(invalid)) " *
 		"$(length(invalid) == 1 ? "is" : "are") not of the form of a keyword record (Sects. 4.1 and 4.2). It is read as it is.")
+	verifyremarks(cards, standard)
 	verifyrepeats(cards)
 	verifylongstrings(cards, standard)
+end
+
+#  Cards that the standard reads, but that other readers may read otherwise: those with a tab in the keyword field, and, with cfitsio, commentary
+#  that it reads a value from. They are written as they were read, so they are warnings only when a header is read
+function verifyremarks(cards::Cards, standard::Standard)
+	haskey(task_local_storage(), STRICTWRITE) && return nothing
+	keys = unique(card.key for card in cards if readable(card, standard) && !isempty(card.format.blanks) && TAB in keywordfield(card))
+	isempty(keys) || @warn "The keyword field$(length(keys) == 1 ? " of" : "s of") $(listed(keys)) $(length(keys) == 1 ? "has" : "have") a tab, " *
+		"which is read as a space (Sect. 3.2)."
+	verifyvalueless(cards, standard)
+end
+
+#  Whether a value is a text that has an equals sign
+equated(text::AbstractString) = occursin(EQUALS, text)
+equated(value) = false
+
+verifyvalueless(cards::Cards, ::Standard) = nothing
+function verifyvalueless(cards::Cards, ::CFITSio)
+	keys = unique(card.key for card in cards if typename(card) == Comment && equated(card.value) &&
+		valueless(card, card_image(card)))
+	isempty(keys) || @warn "CFITSIO reads a value from the commentary of $(listed(keys)), whose equals sign does not follow the keyword. " *
+		"It is read as commentary."
+	nothing
 end
 
 listed(keys) = join(repr.(first(keys, 3)), ", ") * (length(keys) > 3 ? ", and $(length(keys) - 3) more" : "")
@@ -173,7 +204,7 @@ function verifyrepeats(cards::Cards)
 end
 
 #  CONTINUE is not used with the keywords that the standard defines, none of which is declared to be a long string (Sect. 4.2.1.2), but cfitsio continues any string
-verifylongstrings(cards::Cards, ::Cfitsio) = nothing
+verifylongstrings(cards::Cards, ::CFITSio) = nothing
 function verifylongstrings(cards::Cards, ::FITSv4)
 	long = String[cards[j].key for j in 1:length(cards)-1 if typename(cards[j]) <: Value && continued(cards[j]) &&
 		typename(cards[j+1]) == Continue && isstandardkey(cards[j].key)]
@@ -184,7 +215,7 @@ end
 isstandardkey(key::AbstractString) = isrootkey(MANDATORYKEYS, key) || isrootkey(RESERVEDKEYS, key) || isrootkey(WCSROOTS, key)
 
 #  The conventions that are not part of the FITS Standard 4.0, which the text of the standard reads with a warning. HIERARCH is taken to be part of it
-verifyconventions(cards::Cards, ::Cfitsio) = nothing
+verifyconventions(cards::Cards, ::CFITSio) = nothing
 function verifyconventions(cards::Cards, ::FITSv4)
 	ctypes = String[card.value for card in cards if occursin(CTYPEKEY, card.key) && card.value isa AbstractString]
 	found = String[]
@@ -290,8 +321,8 @@ function oddity(card, extension::AbstractString)
 	text = textkey(key, extension)
 	#  (a PSCALn or PZEROn that is not a number is an error, since the parameters cannot be read without it)
 	text || !isnothing(datanumber(key, card.value)) || return occursin(CFITSIOKEYS, key) ? :value : nothing
-	image = card.format.image
-	!isempty(image) && any(islowercase, first(image, KEYLENGTH)) && return :keyword
+	card.format.lower & KEYCOLUMNS == NOLETTERS || return :keyword
+	image = card.format.lower == NOLETTERS && isempty(card.format.blanks) ? "" : card_image(card)
 	occursin(LOWERD, image) && return :exponent
 	occursin(TABBED, image) && return :tab
 	text && return nothing
@@ -303,7 +334,7 @@ end
 #  Whether the data are read without the value of a card that has the oddity `what`. cfitsio reads the keywords of an array and of a column only as the
 #  standard has them, but finds those of a compressed image in either case, and reads their numbers from strings
 disused(::FITSv4, card, what::Symbol, compressed::Bool) = what in (:commentary, :value)
-disused(::Cfitsio, card, what::Symbol, compressed::Bool) =
+disused(::CFITSio, card, what::Symbol, compressed::Bool) =
 	what in (:commentary, :value) || occursin(CFITSIOKEYS, card.key) && (what in (:exponent, :tab) || !compressed)
 
 #  With `standard = :lenient`, every number that can be understood is used
@@ -315,7 +346,7 @@ end
 
 #  cfitsio reads a quantized floating-point image by the ZSCALE and ZZERO of its tiles, without its BSCALE and BZERO
 unscaled(::Standard, mankeys::AbstractDict, reskeys::AbstractDict) = false
-function unscaled(::Cfitsio, mankeys::AbstractDict, reskeys::AbstractDict)
+function unscaled(::CFITSio, mankeys::AbstractDict, reskeys::AbstractDict)
 	!silenced() && compressedimage(mankeys, reskeys) || return false
 	bitpix = wholenumber(get(mankeys, "ZBITPIX", get(reskeys, "ZBITPIX", nothing)))
 	!isnothing(bitpix) && bitpix < 0 &&
@@ -821,7 +852,7 @@ end
 fillrule(::Type{<:AbstractHDU}) = (0x00, "zeros", "Sect. 3.3.2")
 
 """
-	verifyfill(io, type, pos, nbytes; kept = false, standard = Cfitsio())
+	verifyfill(io, type, pos, nbytes; kept = false, standard = CFITSio())
 
 Warn if the fill of the last data block after the `nbytes` bytes of the data of an HDU of the type `type`, which begin at
 the position `pos` of `io`, is not what the standard says: all bits zero, or ASCII spaces for an ASCII table (Sects. 3.3.2,
@@ -829,7 +860,7 @@ the position `pos` of `io`, is not what the standard says: all bits zero, or ASC
 their fill when the HDU is written (see `rawcopy`), and otherwise it is written as it should be. A last block that is not filled, which is a file
 that ends before the block does, is a warning with `standard = FITSv4()` only. The position of `io` is not kept.
 """
-function verifyfill(io::IO, type::Type{<:AbstractHDU}, pos::Integer, nbytes::Integer; kept::Bool = false, standard::Standard = Cfitsio())
+function verifyfill(io::IO, type::Type{<:AbstractHDU}, pos::Integer, nbytes::Integer; kept::Bool = false, standard::Standard = CFITSio())
 	nfill = BLOCKLEN*cld(nbytes, BLOCKLEN) - nbytes
 	nfill == 0 && return nothing
 	byte, name, section = fillrule(type)
@@ -841,7 +872,7 @@ function verifyfill(io::IO, type::Type{<:AbstractHDU}, pos::Integer, nbytes::Int
 end
 
 #  The last block of an HDU is BLOCKLEN bytes (Sects. 3.1 and 3.3.2), but cfitsio reads a file that ends before it does
-verifyend(::Cfitsio, missed::Integer, section::AbstractString) = nothing
+verifyend(::CFITSio, missed::Integer, section::AbstractString) = nothing
 function verifyend(::FITSv4, missed::Integer, section::AbstractString)
 	missed > 0 && @warn "The file ends $missed bytes before the end of the last data block of the HDU, which is filled to " *
 		"$BLOCKLEN bytes ($section). The data are read as they are, and the block is written in full."

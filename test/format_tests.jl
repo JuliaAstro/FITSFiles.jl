@@ -66,9 +66,9 @@
     card = parse(Card, rpad("HIERARCH ESO A = 1.50 / c", 80))
     @test repr(FITSFiles.setvalue!(card, 2.5f0)) == rpad("HIERARCH ESO A = 2.50 / c", 80)
 
-    #  a number that is not standard is written in the standard form.
-    @test repr(parse(Card, rpad("X       = 1.0e3 / c", 80); strict = false)) == rpad("X       = 1.0E3 / c", 80)
-    @test repr(parse(Card, rpad("X       = 1.5d+03 / c", 80); strict = false)) == rpad("X       = 1.5D+03 / c", 80)
+    #  a number that is not standard is written as it was read.
+    @test repr(parse(Card, rpad("X       = 1.0e3 / c", 80))) == rpad("X       = 1.0e3 / c", 80)
+    @test repr(parse(Card, rpad("X       = 1.5d+03 / c", 80))) == rpad("X       = 1.5d+03 / c", 80)
 
     #  the formats that printf cannot write are written as they are read.
     for image in ("X       = .5 / c", "X       = 1.5E+3 / c", "X       = 1.5E03 / c")
@@ -128,7 +128,7 @@
     #  a logical value keeps its position in free-format.
     for image in ("DATE-OBS=      T", "KEY     =  T/ [ct s-1] c", "KEY     = F / c", "KEY     =                    T / c",
         "HIERARCH ESO A =    T / c", "HIERARCH ESO A = F", "KEY     =T")
-        @test repr(parse(Card, rpad(image, 80))) == rpad(image, 80)
+        @test repr(parse(Card, rpad(image, 80); standard = :fitsv4)) == rpad(image, 80)
     end
     card = parse(Card, rpad("KEY     =    T / c", 80))
     @test repr(FITSFiles.setvalue!(card, false)) == rpad("KEY     =    F / c", 80)

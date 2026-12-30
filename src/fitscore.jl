@@ -142,8 +142,8 @@ A compressed image or table is written as it was read, however it is read, unles
 - `checksum::Bool=false`: verify the DATASUM and CHECKSUM keywords of each HDU, with a warning if a sum is not the sum
   of the data or of the HDU (Sect. 4.4.2.7 of the standard)
 - `record::Bool=false`: structure the data as a list of records
-- `standard::Symbol`: the standard that the compressed images and tables are read with, `:cfitsio`, `:fitsv4`, or `:lenient`. `:lenient` reads whatever can be read, and logs no warnings,
-  also when the data are read later: `strict` is false, and each HDU is read with the standard of its header, as if `standard` were not given. A file that cannot be read, e.g., whose data
+- `standard::Symbol`: the standard that the cards and the compressed images and tables are read with, `:cfitsio`, `:fitsv4`, or `:lenient`. A card is read as `parse(Card, image)` reads it, so only those of the syntax of the FITS Standard are read with `:fitsv4`. `:lenient` reads whatever can be read, and logs no warnings,
+  also when the data are read later: each HDU is read with the standard of its header, as if `standard` were not given. A file that cannot be read, e.g., whose data
   are cut short, is still an error, and `checksum = true` still warns. It is not a keyword of `HDU` or `write`. If `standard` is not given it is that which the keyword `STANDARD` of each header
   records, or `:cfitsio` (see [`Base.write(io::IO, hdu::HDU)`](@ref)). One that is not that which `STANDARD` records is followed, with a warning. With `:fitsv4`, what the FITS Standard 4.0 does not have is a warning, e.g., a BUNIT of `JY`, which AIPS writes, or a convention such as SIP or TPV
 - `scale::Bool=true`: apply the scale and zero keywords to the data; the data of a BSCALE of 1 and a BZERO of 0 are the stored
@@ -152,14 +152,12 @@ A compressed image or table is written as it was read, however it is read, unles
   an array of `UInt16`, `UInt32`, `UInt64`, or `Int8`, and so is the array of random groups, and a parameter that has
   the PSCALn of 1 and the PZEROn of the offsets; floating-point data with a scale and a zero that are not 1 and 0 are a `FITSFiles.ScaledArray`,
   which has them. With `standard = :cfitsio`, a BSCALE or BZERO that is a string is not used, as CFITSIO has it, except that of a compressed image
-- `strict::Bool`: what CFITSIO reads of a card that the standard does not have, e.g., a lower case keyword or exponent letter, a tab, or a string without a closing quote,
-  is read if false, which is the default unless `standard = :fitsv4`. Such a card is written as it was read
 - `units::Union{Bool, Module}=true`: the units in the comment of a number are the units of the value (`true` is Unitful, or the module `DynamicQuantities` when it is loaded), unless
   false
 """
 function fits(io::IO; kwds...)
 	#  A lenient read logs no warnings, neither those of the HDUs nor those of the file
-	get(kwds, :standard, nothing) === :lenient && return silence(() -> fits(io; strict = false, kwds..., standard = nothing))
+	get(kwds, :standard, nothing) === LENIENT && return silence(() -> fits(io; kwds..., standard = nothing))
 	#  A file that is compressed as a whole is uncompressed, and read from memory
 	kind = io isa Union{IOStream, IOBuffer} ? wholecompression(io) : nothing
 	if !isnothing(kind)
@@ -198,9 +196,8 @@ end
 Write a vector of header-data units (HDUs), of any type of HDU, e.g., the `Vector{HDU{Primary}}` of `[HDU(data, cards)]`, to a file, with an
 error if the first HDU is not a primary HDU or a later one is (Sect. 3.1 of the standard), before anything is written, unless `check = false` is given, which
 is a warning (see [`Base.write(io::IO, hdu::HDU)`](@ref)). A file is written to a file next to it, which replaces it when the HDUs are written, so that a file is not
-changed by a write that fails. The keyword `checksum::Bool=false` sets the
-DATASUM and CHECKSUM keywords of each HDU, and `strict::Bool=true` refuses HIERARCH keywords that the convention does not allow with `standard = :fitsv4` (see
-[`Base.write(io::IO, hdu::HDU)`](@ref)). The data of the HDUs of a file that are not read are
+changed by a write that fails. The keywords `checksum::Bool=false`, which sets the DATASUM and CHECKSUM keywords of each HDU, and `standard` are those of
+[`Base.write(io::IO, hdu::HDU)`](@ref). The data of the HDUs of a file that are not read are
 copied from the file, so the vector is not written to that file, which is an `ArgumentError` that leaves the file as it is.
 """
 function Base.write(io::IO, hdus::AbstractVector{<:HDU}; kwds...)

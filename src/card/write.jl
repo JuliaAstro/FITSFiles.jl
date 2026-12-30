@@ -10,23 +10,61 @@ end
 
 #  The image of a card. The writers of the values are found by the type of the card, and not by
 #  the type of the card as an argument, which is slower for the types that have a parameter.
-#  A card that was read in a form that the standard does not have is the image that it was read from.
-card_image(card::Card) = isempty(card.format.image) ? formattedimage(card) : card.format.image
+card_image(card::Card) = restored(formattedimage(card), card.key, card.format)
 
 formattedimage(card::Card{Value{T}}) where T = formatvalue(card.key, card.value, card.units,
-	card.comment, card.format)
+	card.comment, unfixed(card.format))
 formattedimage(card::Card{Hierarch{T}}) where T = formathierarch(card.key, card.value, card.units,
 	card.comment, card.format)
 formattedimage(card::Card{T}) where T = formatcard(T, card.key, card.value, card.units,
 	card.comment, card.format)
 
-#  The format of a card whose value or keyword is changed, which is not written as the image that it was read from
-function reformat(format::CardFormat)
-	isempty(format.image) && return format
+#  A value whose equals sign is not that of the standard is placed by its indexes, whether or not it is in fixed format
+function unfixed(format::CardFormat)
+	format.equl == STANDARDEQUALS && return format
 	copied = copy(format)
-	copied.image = ""
+	copied.fixd = false
 	copied
 end
+
+#  The image with the closing quote, the lower case letters, and the bytes that the writers of the values do not give
+function restored(image::AbstractString, key::AbstractString, format::CardFormat)
+	format.lower == NOLETTERS && isempty(format.blanks) && format.closed && return image
+	bytes = Vector{UInt8}(String(image))
+	#  the column before the value field, which a long keyword moves, and the closing quote
+	quoted = (format.equl == STANDARDEQUALS ? max(KEYLENGTH, ncodeunits(key)) + ncodeunits(EQUAL_TOKEN) : Int(format.equl)) + format.vend
+	!format.closed && quoted <= length(bytes) && bytes[quoted] == QUOTEBYTE && (bytes[quoted] = SPACEBYTE)
+	for j in eachindex(bytes)
+		isodd(format.lower >> (j - 1)) && bytes[j] in UPPERBYTES && (bytes[j] += CASEGAP)
+	end
+	for (j, byte) in format.blanks
+		j <= length(bytes) && bytes[j] in FILLERS && (bytes[j] = byte)
+	end
+	String(bytes)
+end
+
+#  Whether the format has only what the standard form has. (Commentary whose text does not begin at column 9 has its column in `cbeg`)
+standardform(format::CardFormat) = format.kbeg == FIRSTCOLUMN && format.equl == STANDARDEQUALS && format.lower == NOLETTERS && isempty(format.blanks) &&
+	format.closed && !(format.cbeg > 0 && format.slsh == 0)
+
+#  The format of a card whose value or keyword is changed, which is written in the standard form
+function reformat(format::CardFormat)
+	standardform(format) && return format
+	copied = copy(format)
+	if copied.equl != STANDARDEQUALS
+		#  the indexes are from column 11 again
+		for name in INDEXFIELDS
+			index = getfield(copied, name)
+			index > 0 && setfield!(copied, name, max(Int8(1), index - Int8(1)))
+		end
+	end
+	copied.slsh == 0 && (copied.cbeg = 0)
+	copied.kbeg, copied.equl, copied.lower, copied.blanks, copied.closed = FIRSTCOLUMN, STANDARDEQUALS, NOLETTERS, NOBLANKS, true
+	copied
+end
+
+#  The beginning of commentary, which is its keyword padded to the column of its text
+commenthead(key::AbstractString, format::CardFormat) = format.cbeg == 0 ? rpadkey(key) : padded(key, format.cbeg - 1)
 
 #  Format End card using only keyword.
 function formatcard(::Type{End}, key::K, value::V, units, comment::C,
@@ -41,7 +79,7 @@ function formatcard(::Type{Comment}, key::K, value::V, units, comment::C,
 	format::F) where {K <: AbstractString, V <: Union{Missing, AbstractString},
 	C <: AbstractString, F <: CardFormat}
 
-	rpadimage(rpadkey(key) * (ismissing(value) ? "" : value))
+	rpadimage(commenthead(key, format) * (ismissing(value) ? "" : value))
 end
 
 #  Ensure Comment card value is only a string.
@@ -75,28 +113,28 @@ function formathierarch(key::K, value::V, units, comment::C,
 	if value isa AbstractString && format.vbeg > format.ampr
 		#  The string is padded to the end of the value field, which restores the spaces that
 		#  are not part of the string.
-		text = " "^(format.vbeg-format.ampr-1) * "'" *
-			rpad(replace(value, "'" => "''"), format.vend-format.vbeg-1) * "'"
+		text = SPACE^(format.vbeg-format.ampr-1) * QUOTE *
+			padded(replace(value, QUOTE => QUOTES), format.vend-format.vbeg-1) * QUOTE
 	elseif format.vbeg > format.ampr && !ismissing(value)
 		#  The value begins at the index of the image.
-		text = " "^(format.vbeg-format.ampr-1) *
-			(isempty(format.vfmt) ? valueimage(value, format.expn) : printfmt(format.vfmt, value))
+		text = SPACE^(format.vbeg-format.ampr-1) *
+			(isempty(format.vfmt) ? asstring(value, format.expn) : printfmt(format.vfmt, value))
 	else
-		text = lpad(isempty(format.vfmt) ? valueimage(value, format.expn) : printfmt(format.vfmt, value),
+		text = lpad(isempty(format.vfmt) ? asstring(value, format.expn) : printfmt(format.vfmt, value),
 			format.vend-format.ampr)
 	end
-	valu = " "^format.hpad * rpad(key, format.ampr-1-format.hpad) * "=" * text
-	padl = repeat(" ", gaplength(format.slsh, format.vend, format.ampr + length(text)))
-	slash = format.slsh > 0 ? "/" : " "
+	valu = SPACE^format.hpad * padded(key, format.ampr-1-format.hpad) * EQUALS * text
+	padl = SPACE^gaplength(format.slsh, format.vend, format.ampr + ncodeunits(text))
+	slash = format.slsh > 0 ? SLASH : SPACE
 	if format.ubeg > 0
-		padr = repeat(" ", max(0, format.ubeg-1 - format.slsh))
-		unts = "[$(unitimage(units, format))]"
-		padu = repeat(" ", max(0, format.cbeg-1 - format.uend))
+		padr = SPACE^max(0, format.ubeg-1 - format.slsh)
+		unts = string(UNITOPEN, unitimage(units, format), UNITCLOSE)
+		padu = SPACE^max(0, format.cbeg-1 - format.uend)
 	else
-		padr = repeat(" ", max(0, (format.cbeg-1) - format.slsh))
+		padr = SPACE^max(0, (format.cbeg-1) - format.slsh)
 		unts, padu = "", ""
 	end
-	rpadimage("HIERARCH " * valu * padl * slash * padr * unts * padu * comment)
+	rpadimage(HIERARCH_START * valu * padl * slash * padr * unts * padu * comment)
 end
 
 #  Format History card using only keyword and value.
@@ -104,7 +142,7 @@ function formatcard(::Type{History}, key::K, value::V, units, comment::C,
 	format::F) where {K <: AbstractString, V <: Union{AbstractString, Missing},
 	C <: AbstractString, F <: CardFormat}
 
-	rpadimage(rpadkey(key) * (ismissing(value) ? "" : value))
+	rpadimage(commenthead(key, format) * (ismissing(value) ? "" : value))
 end
 
 #  Ensure History card value is only a string.
@@ -120,7 +158,7 @@ function formatcard(::Type{Invalid}, key::K, value::V, units, comment::C,
 	format::F) where {K <: AbstractString, V <: AbstractString, C <: AbstractString,
 	F <: CardFormat}
 
-	rpadkey(key)*value
+	rpadkey(key) * value
 end
 
 #  Format Value card for missing value.
@@ -147,7 +185,7 @@ function formatvalue(key::K, value::V, units, comment::C,
 
 	#  Fixed format boolean value is at index 30, and a free format value is at the beginning index.
 	padlen = format.fixd ? FIXEDINDEX - 1 : max(0, format.vbeg - 1)
-	value = repeat(" ", padlen) * (value == true ? "T" : "F")
+	value = SPACE^padlen * (value == true ? TRUE : FALSE)
 	rpadimage(key, value, "", comment, format)
 end
 
@@ -163,7 +201,7 @@ function formatvalue(key::K, value::I, units, comment::C,
 	#  Fixed format integer value ends at index 30
 	padlen = max(0, FIXEDINDEX - (format.vend-format.vbeg+1))
 	#  If fixed format, pad value string.
-	strval = (format.fixd ? repeat(" ", padlen) : "") * string(value)
+	strval = (format.fixd ? SPACE^padlen : "") * string(value)
 	rpadimage(key, strval, units, comment, format)
 end
 
@@ -178,10 +216,10 @@ function formatvalue(key::K, value::V, units, comment::C,
 	units = unitimage(units, format)
 	isempty(format.vfmt) || return rpadimage(key, alignnumber(printfmt(format.vfmt, value), format),
 		units, comment, format)
-	value = replace(string(value), "f" => "E", "e" => "E")
+	value = replace(string(value), UPPEREXPONENT...)
 	padlen = max(0, FIXEDINDEX - length(value))
 	#  If fixed format, pad value string.
-	value = (format.fixd ? repeat(" ", padlen) : "") * value
+	value = (format.fixd ? SPACE^padlen : "") * value
 	rpadimage(key, value, units, comment, format)
 end
 
@@ -196,7 +234,7 @@ function formatvalue(key::K, value::V, units, comment::C,
 	units = unitimage(units, format)
 	isempty(format.vfmt) || return rpadimage(key, alignnumber(printfmt(format.vfmt, value), format),
 		units, comment, format)
-	value = replace(string(value), "e" => string(format.expn))
+	value = replace(string(value), FLOATEXPONENT => format.expn)
 	#  Truncate mantissa, so value contains 20 characters.
 	if format.fixd && length(value) > FIXEDINDEX
 		n = something(findfirst(format.expn, value), length(value)+1)
@@ -204,7 +242,7 @@ function formatvalue(key::K, value::V, units, comment::C,
 	end
 	padlen = max(0, FIXEDINDEX - length(value))
 	#  If fixed format, pad value string.
-	value = (format.fixd ? repeat(" ", padlen) : "") * value
+	value = (format.fixd ? SPACE^padlen : "") * value
 	rpadimage(key, value, units, comment, format)
 end
 
@@ -218,7 +256,7 @@ function formatvalue(key::K, value::V, units, comment::C,
 	units = unitimage(units, format)
 	isempty(format.vfmt) || return rpadimage(key, alignnumber(printfmt(format.vfmt, value), format),
 		units, comment, format)
-	value = "($(string(real(value))), $(string(imag(value))))"
+	value = string(OPENPAREN, string(real(value)), COMMASPACE, string(imag(value)), CLOSEPAREN)
 	rpadimage(key, value, units, comment, format)
 end
 
@@ -233,10 +271,10 @@ function formatvalue(key::K, value::V, units, comment::C,
 	units = unitimage(units, format)
 	isempty(format.vfmt) || return rpadimage(key, alignnumber(printfmt(format.vfmt, value), format),
 		units, comment, format)
-	real_ = replace(string(real(value)), "f" => "E", "e" => "E")
-	imag_ = replace(string(imag(value)), "f" => "E", "e" => "E")
+	real_ = replace(string(real(value)), UPPEREXPONENT...)
+	imag_ = replace(string(imag(value)), UPPEREXPONENT...)
 	#  Add parentheses.
-	value = "($real_, $imag_)"
+	value = string(OPENPAREN, real_, COMMASPACE, imag_, CLOSEPAREN)
 	rpadimage(key, value, units, comment, format)
 end
 
@@ -251,10 +289,10 @@ function formatvalue(key::K, value::V, units, comment::C,
 	units = unitimage(units, format)
 	isempty(format.vfmt) || return rpadimage(key, alignnumber(printfmt(format.vfmt, value), format),
 		units, comment, format)
-	real_ = replace(string(real(value)), "e" => string(format.expn))
-	imag_ = replace(string(imag(value)), "e" => string(format.expn))
+	real_ = replace(string(real(value)), FLOATEXPONENT => format.expn)
+	imag_ = replace(string(imag(value)), FLOATEXPONENT => format.expn)
 	#  Add parentheses.
-	value = "($real_, $imag_)"
+	value = string(OPENPAREN, real_, COMMASPACE, imag_, CLOSEPAREN)
 	rpadimage(key, value, units, comment, format)
 end
 
@@ -272,23 +310,26 @@ function rpadimage(key::K, value::V, units::U, comment::C, format::F) where
 	C <: AbstractString, F <: CardFormat}
 
 	#  Ensure value and comment are properly padded.
-	equal = key == "CONTINUE" ? "  " : EQUAL_TOKEN
-	valu = rpad(value, max(0, (format.vend > CARDLENGTH ? CARDLENGTH : format.vend)))
-	padl = repeat(" ", gaplength(format.slsh, format.vend, length(value)))
-	slash = format.slsh > 0 ? "/" : " "
+	equal = key == CONTINUE ? SPACE^ncodeunits(EQUAL_TOKEN) : EQUAL_TOKEN
+	valu = padded(value, max(0, (format.vend > CARDLENGTH ? CARDLENGTH : format.vend)))
+	padl = SPACE^gaplength(format.slsh, format.vend, ncodeunits(value))
+	slash = format.slsh > 0 ? SLASH : SPACE
 	if format.ubeg > 0
-		padr = repeat(" ", max(0, format.ubeg-1 - format.slsh))
-		unts = "[$units]"
-		padu = repeat(" ", max(0, format.cbeg-1 - format.uend))
+		padr = SPACE^max(0, format.ubeg-1 - format.slsh)
+		unts = string(UNITOPEN, units, UNITCLOSE)
+		padu = SPACE^max(0, format.cbeg-1 - format.uend)
 	else
-		padr = repeat(" ", max(0, format.cbeg-1 - format.slsh))
+		padr = SPACE^max(0, format.cbeg-1 - format.slsh)
 		unts, padu = "", ""
 	end
-	rpadimage(rpadkey(key) * equal * valu * padl * slash * padr *
-			   unts * padu * comment)
+	head = format.equl == STANDARDEQUALS ? rpadkey(key) * equal : padded(SPACE^(format.kbeg - 1) * key, format.equl - 1) * EQUALS
+	rpadimage(head * valu * padl * slash * padr * unts * padu * comment)
 end
 
-#  Format card to 80 characters by either padding or truncating length.
+#  Format card to 80 bytes by either padding or truncating length, without dividing a character.
 function rpadimage(card::AbstractString)
-	length(card) < CARDLENGTH ? card * " "^(CARDLENGTH - length(card)) : first(card, CARDLENGTH)
+	while ncodeunits(card) > CARDLENGTH
+		card = chop(card)
+	end
+	card * SPACE^(CARDLENGTH - ncodeunits(card))
 end

@@ -1,5 +1,11 @@
 #  The type of the value of a card, where the units of a quantity are not part of the value, so
 #  a quantity is not a value type. The input of a value is a value or a quantity.
+#  The standards that are followed: cfitsio, the text of the FITS Standard 4.0, and, of a card only, what can be interpreted (see util/standard.jl)
+abstract type Standard end
+struct CFITSio <: Standard end
+struct FITSv4 <: Standard end
+struct Lenient <: Standard end
+
 const ValueType = Union{AbstractString, Missing, Real, Complex}
 #  A value that is input is a value type or a quantity of any backend, where the quantities are split
 #  into a number and units, so a type that is not supported is an ArgumentError.
@@ -17,7 +23,10 @@ struct Comment <: CommentCardType end
 struct Hierarch{T <: ValueType} <: CommentCardType end
 struct History <: CommentCardType end
 
-const COMMENTKEY = Dict(""=>Comment, "COMMENT"=>Comment, "HIERARCH"=>Comment, "HISTORY"=>History)
+const COMMENTKEY = Dict(""=>Comment, COMMENT=>Comment, HIERARCH=>Comment, HISTORY=>History)
+
+#  The blanks of a card that has none
+const NOBLANKS = Tuple{Int8, UInt8}[]
 
 """
 	CardFormat(fixd, vbeg, vend, ampr, slsh, ubeg, uend, cbeg, cend)
@@ -44,13 +53,19 @@ mutable struct CardFormat
 	hpad::Int8     # spaces between `HIERARCH ` and the key of a HIERARCH card that is read
 	utext::String  # units string that the card is read or made with
 	unit::Any      # units of that string
-	image::String  # image of a card that is read in a form that the standard does not have, which is written as it is (see `repair`), or empty
+	#  What a card that is read has and the standard form does not
+	kbeg::Int8     # column where the keyword of a value begins
+	equl::Int8     # column of the equals sign of a value, or 0 if it is that of the standard. If it is not, the indexes are from the next column
+	lower::UInt128 # a bit for each column whose letter is in lower case
+	blanks::Vector{Tuple{Int8, UInt8}}  # column and byte of each tab, control character, or byte of no character, that is not of the fields
+	closed::Bool   # whether a string has its closing quote
 	function CardFormat(fixed::Bool = true, vbeg::I = 0, vend::I = 0,
 		amper::I = 0, slash::I = 0, ubeg::I = 0, uend::I = 0, cbeg::I = 0,
 		cend::I = 0) where I<:Integer
 
 		new(Bool(fixed), Int8(vbeg), Int8(vend), Int8(amper), Int8(slash),
-			Int8(ubeg), Int8(uend), Int8(cbeg), Int8(cend), "", "", 'D', Int8(0), "", nothing, "")
+			Int8(ubeg), Int8(uend), Int8(cbeg), Int8(cend), "", "", DEXPONENT, Int8(0), "", nothing,
+			FIRSTCOLUMN, STANDARDEQUALS, NOLETTERS, NOBLANKS, true)
 	end
 end
 
@@ -75,7 +90,7 @@ Value{T}.
   a logical, a mandatory keyword, text that is not a unit string, or a scale factor, is not units.
 - `tokens::AbstractString`: the tokens of a HIERARCH keyword, which are separated by spaces. Tokens of
   the characters of a keyword (`A-Z`, `0-9`, `-`, `_`), in either case, are made upper case. Tokens may have other printable ASCII characters but the equals sign, e.g.,
-  `key.subkey`, and keep their case, but the HDU is then written only with `strict = false` (see [`Base.write(io::IO, hdu::HDU)`](@ref))
+  `key.subkey`, and keep their case, but `standard = :fitsv4` then does not write the HDU (see [`Base.write(io::IO, hdu::HDU)`](@ref))
 - `comment::AbstractString=""`: comment string
 
 # Keywords
@@ -101,6 +116,8 @@ Value{T}.
   units that do not fit, are an `ArgumentError`. A comment is dropped if the comment separator is at
   the end of the card.
 - `warn::Bool=true`: warn when a keyword longer than 8 characters creates a HIERARCH card
+- `standard::Symbol=:cfitsio`: the syntax that the card is to have, `:fitsv4`, `:cfitsio`, or `:lenient`, with a warning if it does not have it. The field
+  `standard` of a card is the strictest of these that reads it, or `:invalid`
 - `splitat::Union{Char, Nothing}=' '`: split a long string and its comment into the cards after
   the last character that fits, instead of splitting at any character if `nothing`
 - `exponent::Char='D'`: the exponent letter of a float that is not 32-bit, `'D'` or `'E'`, which the
@@ -116,14 +133,21 @@ struct Card{T <: AbstractCardType}
 	units::Any
 	comment::String
 	format::CardFormat
-	function Card(T, key, value, units, comment, format)
-		new{T}(String(key), value, units, String(comment), format)
+	standard::Symbol   # the strictest syntax that reads the card, :fitsv4, :cfitsio, or :lenient, or :invalid
+	function Card(T, key, value, units, comment, format, standard::Symbol = madesyntax(T, key))
+		new{T}(String(key), value, units, String(comment), format, standard)
 	end
 end
 
 #  The units of a quantity are not part of the value of a card.
 Card(T, key, value, comment::AbstractString, format::CardFormat) =
 	Card(T, key, splitunits(value)..., comment, format)
+
+#  The syntax of a card that is made and not read, by its type and keyword
+madesyntax(::Type, key) = FITSV4
+madesyntax(::Type{Invalid}, key) = UNREAD
+madesyntax(::Type{<:Value}, key) = occursin(KEY_FSC, key) ? FITSV4 : CFITSIO
+madesyntax(::Type{<:Hierarch}, key) = occursin(HIERARCH_TOKENS, key) ? FITSV4 : CFITSIO
 
 typename(::Card{T}) where T = T
 
@@ -141,10 +165,12 @@ function Base.copy(format::CardFormat)
 	copied.ubeg, copied.uend, copied.cbeg, copied.cend = format.ubeg, format.uend, format.cbeg,
 		format.cend
 	copied.vfmt, copied.ufmt, copied.expn, copied.hpad = format.vfmt, format.ufmt, format.expn, format.hpad
-	copied.utext, copied.unit, copied.image = format.utext, format.unit, format.image
+	copied.utext, copied.unit = format.utext, format.unit
+	copied.kbeg, copied.equl, copied.lower, copied.blanks, copied.closed = format.kbeg, format.equl, format.lower,
+		format.blanks, format.closed
 	copied
 end
 
 #  The copy has its own format, since the format of a card is mutable.
 Base.copy(card::Card) = Card(typename(card), card.key, card.value, card.units, card.comment,
-	copy(card.format))
+	copy(card.format), card.standard)
