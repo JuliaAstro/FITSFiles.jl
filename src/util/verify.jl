@@ -158,6 +158,7 @@ function reject(::CFITSio, type::Type, cards::Cards, mankeys::AbstractDict, resk
 	verifytabs(type, cards)
 	verifycase(type, cards, mankeys)
 	verifynames(type, cards)
+	verifyneeded(type, mankeys, reskeys)
 	verifywidth(type, mankeys, reskeys)
 end
 
@@ -197,6 +198,14 @@ end
 
 #  The names of the columns of a compressed image, which a type that has them verifies
 verifynames(::Type, cards::Cards) = nothing
+
+#  The keywords that cfitsio requires of a header besides the mandatory ones that it places, which a type that has them lists
+needed(::Type, mankeys::AbstractDict, reskeys::AbstractDict) = ()
+function verifyneeded(type::Type, mankeys::AbstractDict, reskeys::AbstractDict)
+	for key in needed(type, mankeys, reskeys)
+		haskey(mankeys, key) || haskey(reskeys, key) || refuse("that does not have $key")
+	end
+end
 
 #  The bytes of a row beyond the fields, which cfitsio does not take in a binary table
 verifywidth(::Type, mankeys::AbstractDict, reskeys::AbstractDict) = nothing

@@ -291,7 +291,7 @@ end
         cards = compressed("default").cards
         broken(key, value) = Card{<:Any}[card.key == key ? Card(key, value) : card for card in cards]
         missingkey(key) = Card{<:Any}[card for card in cards if card.key != key]
-        for key in ("ZNAXIS1", "ZNAXIS2", "ZTILELEN", "ZFORM1", "ZCTYP2")
+        for key in ("ZNAXIS1", "ZNAXIS2", "ZTILELEN", "ZFORM1")
             @test_throws ArgumentError HDU(missingkey(key))
         end
         @test_throws ArgumentError HDU(broken("ZTILELEN", 0))
@@ -369,7 +369,8 @@ end
         k = first(findfirst(Vector{UInt8}("ZPCOUNT ="), bytes))
         bytes[k:k + 6] = Vector{UInt8}("HIDDEN ")
         write(path, bytes)
-        hdu = @test_logs (:warn, r"ZPCOUNT is missing") match_mode = :any fits(path)[2]
+        @test_throws "does not have ZPCOUNT" fits(path)
+        hdu = @test_logs (:warn, r"ZPCOUNT is missing") match_mode = :any fits(path; standard = :fitsv4)[2]
         @test sametable(hdu.data, expected("default").data)
         hdu.data.I16[1] += 1
         @test_throws "ZPCOUNT is missing" write(IOBuffer(), [HDU(Primary), hdu])

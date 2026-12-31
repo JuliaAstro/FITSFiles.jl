@@ -60,10 +60,9 @@
             (conform, "NAXIS", "NAXIS is missing"), (conform, "NAXIS2", "NAXIS2 is missing, but NAXIS is 2."),
             (image, "BITPIX", "BITPIX is missing, but it is a mandatory keyword of an IMAGE extension"),
             (table, "TFORM1", "TFORM1 is missing, but TFIELDS is 2."), (table, "TBCOL2", "TBCOL2 is missing, but TFIELDS is 2."),
-            (bintable, "TFORM2", "TFORM2 is missing, but TFIELDS is 2."), (groups, "PCOUNT", "PCOUNT is missing"),
+            (bintable, "TFORM2", "TFORM2 is missing, but TFIELDS is 2."),
             (zimage, "ZCMPTYPE", "ZCMPTYPE is missing"), (zimage, "ZNAXIS1", "ZNAXIS1 is missing, but ZNAXIS is 2."),
-            (ztable, "ZTILELEN", "ZTILELEN is missing"), (ztable, "ZFORM1", "ZFORM1 is missing, but TFIELDS is 2."),
-            (ztable, "ZCTYP1", "ZCTYP1 is missing, but TFIELDS is 2"))
+            (ztable, "ZTILELEN", "ZTILELEN is missing"), (ztable, "ZFORM1", "ZFORM1 is missing, but TFIELDS is 2."))
             for standard in standards
                 @testthrows ArgumentError message reading(changed(without(key), bytes); standard)
             end

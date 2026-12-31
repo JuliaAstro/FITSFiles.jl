@@ -1009,7 +1009,7 @@
 
         ####    The mandatory keywords that give the size of the data (Sect. 6.1.1 and Table 12)
 
-        for key in ("BITPIX", "NAXIS", "PCOUNT", "GCOUNT")
+        for key in ("BITPIX", "NAXIS")
             @test_throws ArgumentError("$key is missing, but it is a mandatory keyword of random groups (Sect. 6.1.1, " *
                 "Table 12).") reading(filebytes(grouphdr(drop = [key]), bytesof(stored)))
         end

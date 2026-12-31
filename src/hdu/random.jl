@@ -132,6 +132,136 @@ fillrule(::Type{Random}) = (0x00, "zeros", "Sect. 6.2")
 #  A PTYPEn names at most 999 parameters (Sect. 4.1.2.1)
 const MAXPTYPES = 999
 
+#  The counts of the parameters and of the groups. A header that does not have one of them is read with that which the data unit of the file fits:
+#  each group has PCOUNT parameters and the elements of the array, of the type of BITPIX (Sect. 6.1.1), so the number of blocks of the data unit
+#  bounds the count, and is that of one count if a group, or a parameter of the groups, is a block or more
+const GROUPCOUNTS = ("PCOUNT", "GCOUNT")
+const PTYPENUMBER = Regex("^PTYPE" * raw"(\d+)$")
+const EXTENSIONSTART = codeunits("XTENSION=")
+const SIZEFITS = "the number that the size of the data fits"
+const LASTNAMED = "the number of the last PTYPEn"
+const UNNAMED = "since there are no PTYPEn"
+const LASTFILLED = "the number of the groups up to the last byte of the data that is not zero"
+const ASCFITSIO = "as cfitsio reads it"
+
+#  The bytes of an element, and the elements of the array of a group, or nothing if BITPIX or the NAXISn do not say them
+function groupshape(mankeys::AbstractDict)
+    bits, N = wholenumber(get(mankeys, "BITPIX", nothing)), wholenumber(get(mankeys, "NAXIS", nothing))
+    (isnothing(bits) || isnothing(N) || !(1 <= N <= MAXAXES)) && return nothing
+    axes_ = [wholenumber(get(mankeys, "NAXIS$j", nothing)) for j = 2:N]
+    all(n -> !isnothing(n) && n >= 0, axes_) || return nothing
+    (abs(bits) ÷ 8, prod(Int128, axes_; init = Int128(1)))
+end
+
+#  The number of blocks of the data that begin at the position of `io`, which end at the end of the file, or before the next extension, or nothing if
+#  the length of the file is not known
+function datablocks(io::IO)
+    nbytes = unreadbytes(io)
+    nbytes == typemax(Int) && return nothing
+    start, blocks = position(io), cld(nbytes, BLOCKLEN)
+    found = findfirst(block -> (seek(io, start + BLOCKLEN*block); read(io, length(EXTENSIONSTART)) == EXTENSIONSTART), 0:blocks-1)
+    seek(io, start)
+    isnothing(found) ? blocks : found - 1
+end
+
+#  The number of the bytes of the data unit up to the last that is not zero
+function filledbytes(io::IO, blocks::Integer)
+    start = position(io)
+    for block = blocks-1:-1:0
+        seek(io, start + BLOCKLEN*block)
+        j = findlast(!iszero, read(io, BLOCKLEN))
+        isnothing(j) || (seek(io, start); return BLOCKLEN*block + j)
+    end
+    seek(io, start)
+    0
+end
+
+#  The counts for which `base + size*count` bytes end in the last of the blocks, or nothing if the blocks are not known, or the count does not change
+#  the number of bytes
+fitting(base, size, ::Nothing) = nothing
+function fitting(base, size, blocks::Integer)
+    size > 0 || return nothing
+    max(fld(Int128(BLOCKLEN)*(blocks - 1) - base, size) + 1, 0):fld(Int128(BLOCKLEN)*blocks - base, size)
+end
+onlycount(counts) = isnothing(counts) || length(counts) != 1 ? nothing : first(counts)
+admitted(counts, n) = isnothing(counts) || n in counts ? n : nothing
+
+#  The greatest n of the PTYPEn, or 0 if there are none
+lastnamed(reskeys::AbstractDict) = min(maximum((something(tryparse(Int, m[1]), 0) for m in (match(PTYPENUMBER, key) for key in keys(reskeys))
+    if !isnothing(m)); init = 0), MAXPTYPES)
+
+function supply!(mankeys::AbstractDict, key::AbstractString, count::Integer, reason::AbstractString)
+    @problem "$key is missing, but it is a mandatory keyword of random groups (Sect. 6.1.1, Table 12). It is read as $count, $reason."
+    mankeys[key] = Int(count)
+    true
+end
+
+#  The count of a header: nothing if the header does not have it, and missing if it is not a whole number
+headercount(mankeys::AbstractDict, key) = haskey(mankeys, key) ? something(wholenumber(mankeys[key]), missing) : nothing
+
+#  (a count that is not supplied is reported as missing by the verification of the mandatory keywords)
+function infer!(::Type{Random}, mankeys::AbstractDict, reskeys::AbstractDict, io::IO)
+    shape = groupshape(mankeys)
+    isnothing(shape) && return false
+    infer!(mankeys, headercount.(Ref(mankeys), GROUPCOUNTS)..., reskeys, shape, io)
+end
+infer!(mankeys::AbstractDict, params, groups, reskeys, shape, io::IO) = false
+
+#  The parameters are those of the size of the data, or else those that are named, or else none
+function infer!(mankeys::AbstractDict, ::Nothing, groups::Integer, reskeys, (bytes, elements), io::IO)
+    counts = fitting(Int128(bytes)*groups*elements, Int128(bytes)*groups, datablocks(io))
+    named = lastnamed(reskeys)
+    choices = ((onlycount(counts), SIZEFITS), (named > 0 ? admitted(counts, named) : nothing, LASTNAMED), (admitted(counts, 0), UNNAMED))
+    j = findfirst(choice -> !isnothing(first(choice)), choices)
+    !isnothing(j) && supply!(mankeys, "PCOUNT", choices[j]...)
+end
+
+#  The groups are those of the size of the data, or else those up to the last byte that is not zero, which the fill after them is
+function infer!(mankeys::AbstractDict, params::Integer, ::Nothing, reskeys, (bytes, elements), io::IO)
+    size = Int128(bytes)*(params + elements)
+    blocks = datablocks(io)
+    supply!(mankeys, "GCOUNT", groupsof(fitting(0, size, blocks), size, blocks, io)...)
+end
+groupsof(::Nothing, size, blocks, io::IO) = (1, ASCFITSIO)
+function groupsof(counts::AbstractUnitRange, size, blocks, io::IO)
+    isempty(counts) && return (1, ASCFITSIO)
+    length(counts) == 1 && return (first(counts), SIZEFITS)
+    (clamp(cld(filledbytes(io, blocks), size), first(counts), last(counts)), LASTFILLED)
+end
+
+#  Neither count can be found from the other, so the parameters are those that are named, and there is one group
+function infer!(mankeys::AbstractDict, ::Nothing, ::Nothing, reskeys, shape, io::IO)
+    named = lastnamed(reskeys)
+    supply!(mankeys, "PCOUNT", named, named > 0 ? LASTNAMED : UNNAMED)
+    supply!(mankeys, "GCOUNT", 1, ASCFITSIO)
+end
+
+#  The counts of the data that are written, which are those of the bytes that were read, or of the values in memory
+countformat(::Nothing, data, mankeys, reskeys) = DataFormat(Random, data, mankeys, reskeys)
+countformat(::Nothing, data::Missing, mankeys, reskeys) = DataFormat(Random, data, mankeys)
+countformat(source::LazyArray, data, mankeys, reskeys) = source.format
+function recount!(::Type{Random}, mankeys::AbstractDict, reskeys::AbstractDict, data)
+    all(key -> haskey(mankeys, key), GROUPCOUNTS) && return nothing
+    format = countformat(lazysource(data), data, mankeys, reskeys)
+    for (key, count) in zip(GROUPCOUNTS, (format.param, format.group))
+        haskey(mankeys, key) && continue
+        @problem "$key is missing, but it is a mandatory keyword of random groups (Sect. 6.1.1, Table 12)."
+        mankeys[key] = count
+    end
+end
+function complete!(::Type{Random}, mankeys::AbstractDict, format::DataFormat)
+    get!(mankeys, "PCOUNT", format.param)
+    get!(mankeys, "GCOUNT", format.group)
+    mankeys
+end
+
+#  The number of groups of the data of a header that has no GCOUNT
+tally(data) = tally(lazysource(data), data)
+tally(source::LazyArray, data) = source.format.group
+tally(::Nothing, ::Missing) = 0
+tally(::Nothing, data::AbstractArray) = length(data)
+tally(::Nothing, data::Union{Tuple, NamedTuple}) = size(last(data), 1)
+
 #  The parameters are verified, and their fields are made, one for each of PCOUNT, so more parameters than can be named are read only if the
 #  file has the bytes of a group of them
 function verifyparamcount(::Type{Random}, io::IO, mankeys::AbstractDict)
@@ -859,7 +989,7 @@ of the array of a group (NAXIS2 to NAXIS), so that the size of an HDU whose data
 them. It is the size of the `data` array of the data. A group that has no axes, which a header with a NAXIS of 1 has, has one value, and the size
 is the number of groups, `(GCOUNT,)`.
 """
-Base.size(hdu::HDU{Random}) = (keyvalue(getfield(hdu, :cards), "GCOUNT", 0), datasize(getfield(hdu, :cards), 2)...)
+Base.size(hdu::HDU{Random}) = (keyvalue(getfield(hdu, :cards), "GCOUNT", tally(getfield(hdu, :data))), datasize(getfield(hdu, :cards), 2)...)
 
 #  The random groups that are read from a file, memory-mapped (see `mapdata`), whose data are a named tuple of the parameters and the array of a
 #  group, in the order of the groups, the array that is read, as the data of a file that is read by `read` are, and the values are those that are read.

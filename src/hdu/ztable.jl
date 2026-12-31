@@ -78,17 +78,12 @@ end
 mandatory(::Type{ZTable}, mankeys::AbstractDict) = (header = "a compressed table", section = "Sect. 10.3.1",
     ordered = (), others = ("ZTABLE", "ZNAXIS1", "ZNAXIS2", "ZTILELEN", "ZFORMn"), sequence = ())
 
-#  ZPCOUNT, the size of the heap of the table, which a table that has columns of arrays cannot be read without, and ZCTYPn, which cfitsio does not
-#  write for a field of no bytes, are mandatory too (Sect. 10.3.1)
+#  ZPCOUNT, the size of the heap of the table, which a table that has columns of arrays cannot be read without, is mandatory too (Sect. 10.3.1)
 function verifycompressed(cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     haskey(mankeys, "XTENSION") || return nothing
     has(key) = haskey(mankeys, key) || haskey(reskeys, key)
     valueof(key) = get(() -> get(reskeys, key, nothing), mankeys, key)
     ncols = get(mankeys, "TFIELDS", 0)
-    for j in 1:ncols
-        has("ZCTYP$j") || tformbytes("ZFORM$j", valueof("ZFORM$j")) == 0 ||
-            throw(ArgumentError("ZCTYP$j is missing, but TFIELDS is $ncols (Sect. 10.3.1)."))
-    end
     has("ZPCOUNT") && return nothing
     message = "ZPCOUNT is missing, but it is a mandatory keyword of a compressed table (Sect. 10.3.1)."
     any(j -> isvariable(valueof("ZFORM$j")), 1:ncols) && throw(ArgumentError("$message The arrays of the table are in the heap, whose size it is."))
@@ -120,10 +115,11 @@ function FieldFormat(::Type{ZTable}, format::DataFormat, reskeys::Dict{S, V}, da
         haskey(reskeys, "ZFORM$j") || missed("ZFORM$j")
         original["TFORM$j"] = reskeys["ZFORM$j"]
         #  cfitsio writes no ZCTYPn for a field of no bytes, which has nothing to compress
-        haskey(reskeys, "ZCTYP$j") || tformbytes("ZFORM$j", reskeys["ZFORM$j"]) == 0 || missed("ZCTYP$j")
-        algorithm = haskey(reskeys, "ZCTYP$j") ? word(reskeys, "ZCTYP$j") : "GZIP_1"
+        algorithm = haskey(reskeys, "ZCTYP$j") ? word(reskeys, "ZCTYP$j") : tformbytes("ZFORM$j", reskeys["ZFORM$j"]) == 0 ? "GZIP_1" : UNSAID
         #  (the header of a table with a column whose algorithm is not known is read, and its bytes are copied, but it cannot be decompressed)
-        algorithm in ZTABLEALGORITHMS ||
+        algorithm == UNSAID && @problem "ZCTYP$j is missing, but it is a mandatory keyword of a compressed table (Sect. 10.3.1). It is read as " *
+            "it is, but its table cannot be decompressed."
+        algorithm in ZTABLEALGORITHMS || algorithm == UNSAID ||
             @problem "ZCTYP$j is $(repr(algorithm)), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5). It is read as it is, but its table cannot be decompressed."
         push!(algorithms, algorithm)
     end
@@ -193,8 +189,11 @@ unknown(fields::ZTableField) = fields.format.shape[2] == 0 ? nothing : findfirst
 decodable(::Type{ZTable}, fields::ZTableField, standard::Standard) = isnothing(unknown(fields))
 function check(fields::ZTableField)
     j = unknown(fields)
-    isnothing(j) || throw(ArgumentError("The table cannot be decompressed: ZCTYP$j is $(repr(fields.algorithms[j])), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5)."))
+    isnothing(j) || throw(ArgumentError("The table cannot be decompressed: ZCTYP$j $(said(fields.algorithms[j])), but it is one of $(join(ZTABLEALGORITHMS, ", ", " or ")) (Sect. 10.3.5)."))
 end
+#  The algorithm of a column that has no ZCTYPn, which cannot be known: the bytes of GZIP_1 and of GZIP_2 are alike
+const UNSAID = ""
+said(algorithm::AbstractString) = algorithm == UNSAID ? "is missing" : "is $(repr(algorithm))"
 
 isvariable(form) = form isa AbstractString && occursin(r"^\s*\d*[PQ]", form)
 
@@ -221,7 +220,7 @@ ricetypes(::FITSv4) = "RICE_1 is for integers (Sect. 10.4.1)"
 unnamed(::CFITSio, cards::Cards, fields::ZTableField) = nothing
 function unnamed(::FITSv4, cards::Cards, fields::ZTableField)
     for j in 1:length(fields.fields)
-        haskey(cards, "ZCTYP$j") || @warn "ZCTYP$j is missing, but it is a mandatory keyword of a compressed table (Sect. 10.3.1), which cfitsio does not write for a column of no bytes."
+        haskey(cards, "ZCTYP$j") || fields.algorithms[j] == UNSAID || @warn "ZCTYP$j is missing, but it is a mandatory keyword of a compressed table (Sect. 10.3.1), which cfitsio does not write for a column of no bytes."
     end
 end
 
@@ -825,6 +824,7 @@ places(::Type{ZTable}) = TABLEPLACES
 tabless(::Type{ZTable}) = (TABLETABS..., "ZNAXISn", "ZPCOUNT", "ZTILELEN")
 crashing(::Type{ZTable}) = CRASHTABS
 capitalized(::Type{ZTable}) = ("TFORM",)
+needed(::Type{ZTable}, mankeys::AbstractDict, reskeys::AbstractDict) = ("ZPCOUNT",)
 verifywidth(::Type{ZTable}, mankeys::AbstractDict, reskeys::AbstractDict) = verifywidth(Bintable, mankeys, reskeys)
 #  (the sums of the table that was read are not those of the data that were changed)
 outdate(::Type{ZTable}, cards::Cards) = unsum(cards)

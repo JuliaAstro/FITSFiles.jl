@@ -39,6 +39,11 @@ canonical(standard::Standard, algorithm::AbstractString) = accepting(standard) ?
 const RICEBLOCKSIZES = (16, 32)
 #  The greatest index of ZNAMEi and ZVALi (Sect. 10.1.2)
 const ZPARAMETERS = 999
+#  The names of the parameters of an algorithm in their places (Tables 37 and 39), by which cfitsio takes their values
+const PARAMETERNAMES = Dict("RICE_1" => ("BLOCKSIZE", "BYTEPIX"), "HCOMPRESS_1" => ("SCALE", "SMOOTH"))
+placednames(algorithm) = isnothing(algorithm) ? () : get(PARAMETERNAMES, get(ZALIASES, algorithm, algorithm), ())
+#  The algorithms whose first parameter cfitsio requires
+const ZVALUED = ("RICE_1", "HCOMPRESS_1")
 #  The values of ZQUANTIZ (Sect. 10.2.1), which is NO_DITHER if the header does not have it
 const ZIMAGEQUANTIZATIONS = ["NO_DITHER", "SUBTRACTIVE_DITHER_1", "SUBTRACTIVE_DITHER_2"]
 #  The values of ZQUANTIZ that are dithered, and the seed of a dither that has no ZDITHER0
@@ -313,12 +318,17 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     algorithm in ZIMAGEALGORITHMS || haskey(ZALIASES, algorithm) ||
         @problem "ZCMPTYPE is $(repr(algorithm)), but it is one of $(join(ZIMAGEALGORITHMS, ", ", " or ")) (Table 36 of the standard). It is read as it is, but its image cannot be decompressed."
     parameters = Dict{String, Any}()
+    names = placednames(algorithm)
     for k in 1:ZPARAMETERS
-        haskey(reskeys, "ZNAME$k") || break
+        named = haskey(reskeys, "ZNAME$k")
+        placed = !named && k <= length(names) && haskey(reskeys, "ZVAL$k")
+        named || placed || (k < length(names) ? continue : break)
+        placed && @problem "ZNAME$k is missing, but it is the name of the parameter of ZVAL$k (Sect. 10.1.2). It is read as '$(names[k])', the " *
+            "parameter of that place."
         ismissing(get(reskeys, "ZVAL$k", nothing)) && @problem "ZVAL$k has no value, but it is that of the parameter ZNAME$k (Sect. 10.1.2), " *
             "which has its default value."
         #  (cfitsio takes the names of the parameters in either case)
-        parameters[word(reskeys, "ZNAME$k"; anycase = true)] = numeric(get(reskeys, "ZVAL$k", nothing))
+        parameters[named ? word(reskeys, "ZNAME$k"; anycase = true) : names[k]] = numeric(get(reskeys, "ZVAL$k", nothing))
     end
     quantization = haskey(reskeys, "ZQUANTIZ") ? word(reskeys, "ZQUANTIZ") : "NO_DITHER"
     message = "ZQUANTIZ is $(repr(quantization)), but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1)."
@@ -864,6 +874,11 @@ tabless(::Type{ZImage}) = (TABLETABS..., "ZBITPIX", "ZNAXIS", "ZNAXISn", "ZVALn"
 crashing(::Type{ZImage}) = CRASHTABS
 capitalized(::Type{ZImage}) = ("TFORM",)
 
+function needed(::Type{ZImage}, mankeys::AbstractDict, reskeys::AbstractDict)
+    algorithm = uppercase(strip(string(get(() -> get(reskeys, "ZCMPTYPE", ""), mankeys, "ZCMPTYPE"))))
+    get(ZALIASES, algorithm, algorithm) in ZVALUED ? ("ZVAL1",) : ()
+end
+
 #  cfitsio finds the columns of a compressed image by the TTYPEn that are in upper case: without those of the compressed data and of the zeros it cannot
 #  decompress the image, and without that of the scales it reads other values
 const NEEDEDCOLUMNS = ("COMPRESSED_DATA", "GZIP_COMPRESSED_DATA", "ZZERO")
@@ -1048,9 +1063,11 @@ function headercompression(standard::Standard, cards::Cards, type::Type, values:
     algorithm = headeralgorithm(standard, cards)
     isnothing(algorithm) && return nothing
     parameters = Dict{String, Any}()
+    names = placednames(algorithm)
     for k in 1:ZPARAMETERS
-        haskey(cards, "ZNAME$k") || break
-        parameters[headerword(cards, "ZNAME$k", "")] = numeric(get(cards, "ZVAL$k", nothing))
+        named = haskey(cards, "ZNAME$k")
+        named || (k <= length(names) && haskey(cards, "ZVAL$k")) || (k < length(names) ? continue : break)
+        parameters[named ? headerword(cards, "ZNAME$k", "") : names[k]] = numeric(get(cards, "ZVAL$k", nothing))
     end
     parameter(key, default) = (value = get(parameters, key, default); value isa Real ? value : default)
     integer = quantized ? Int32 : type

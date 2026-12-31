@@ -64,7 +64,9 @@
             ("tab after ZBITPIX", zipped, after("ZBITPIX")),
             ("tab after ZVAL1", zipped, after("ZVAL1")),
             ("tab after ZTILELEN", packed, after("ZTILELEN")),
-            ("tab after ZPCOUNT", packed, after("ZPCOUNT")))
+            ("tab after ZPCOUNT", packed, after("ZPCOUNT")),
+            ("ZVAL1 missing", zipped, without("ZVAL1")),
+            ("ZPCOUNT missing", packed, without("ZPCOUNT")))
         file = changed(change, bytes)
         @test_throws ArgumentError reading(file)
         @test_throws ArgumentError reading(file; standard = :cfitsio)
@@ -139,4 +141,78 @@
     short = primary[1:2880+8]
     hdus = @test_logs (:warn, r"before the end of the last data block") match_mode = :any fits(IOBuffer(short))
     @test hdus[1].data == Int16[1 2; 3 4]
+    @testset "the parameters of a compression are taken by their places, as CFITSIO takes them: $key" for key in ("ZNAME1", "ZNAME2")
+        file = changed(without(key), zipped)
+        for standard in (:cfitsio, :fitsv4)
+            hdus = @test_logs (:warn, Regex("$key is missing")) match_mode = :any fits(IOBuffer(file); standard)
+            @test hdus[2].data == Int16[1 2; 3 4]
+            @test_throws ArgumentError rewritten(hdus; check = true)
+        end
+        hdus = @test_logs fits(IOBuffer(file); standard = :lenient)
+        @test hdus[2].data == Int16[1 2; 3 4]
+    end
+
+    @testset "a compressed table without the ZCTYPn of a column: $key" for key in ("ZCTYP1", "ZCTYP2")
+        both = bytesof(HDU(Primary), HDU(ZTable, (x = Int16[1, 2], y = Int16[3, 4])), HDU(Image, Int16[5 6]))
+        records = [String(both[i:i+79]) for i in 1:80:length(both)-79]
+        j = findfirst(r -> rstrip(r[1:8]) == key, records)
+        file = copy(both)
+        file[80(j-1)+1:80j] = codeunits(record("COMMENT"))
+        for standard in (:cfitsio, :fitsv4, :lenient), access in (:lazy, :memory)
+            hdus = reading(file; standard, access)
+            #  the file and its other HDUs are read, but not the data of the table, whose algorithm is not known
+            @test hdus[3].data == Int16[5 6] && size(hdus[2]) == (4, 2)
+            @test_throws "$key is missing" hdus[2].data
+            @test rewritten(hdus; check = false) == file
+        end
+        @test_logs (:warn, Regex("$key is missing")) match_mode = :any fits(IOBuffer(file))
+        @test_throws ArgumentError rewritten(reading(file))
+    end
+
+    #  A file of random groups of GCOUNT groups of PCOUNT parameters and an array of M values, without some keywords, with the PTYPEn if `named`
+    padded(bytes, fill_ = 0x00) = vcat(bytes, fill(fill_, mod(-length(bytes), 2880)))
+    headed(records) = padded(codeunits(join([records; record("END")])), 0x20)
+    function groups(G, P, M; named = true, missing_ = (), following = false)
+        records = [value("SIMPLE", "T"), value("BITPIX", "16"), value("NAXIS", "2"), value("NAXIS1", "0"), value("NAXIS2", "$M"),
+            value("GROUPS", "T"), value("PCOUNT", "$P"), value("GCOUNT", "$G")]
+        named && append!(records, [record(rpad("PTYPE$j", 8) * "= 'p$j'") for j in 1:P])
+        filter!(r -> !(rstrip(r[1:8]) in missing_), records)
+        stored = Int16[(g + k) % 100 + 1 for g in 1:G for k in 1:P+M]
+        bytes = vcat(headed(records), padded(collect(reinterpret(UInt8, hton.(stored)))))
+        extension = [record("XTENSION= 'IMAGE   '"), value("BITPIX", "8"), value("NAXIS", "0"), value("PCOUNT", "0"), value("GCOUNT", "1")]
+        following ? vcat(bytes, headed(extension)) : bytes
+    end
+
+    @testset "random groups without $(join(missing_, " and ")), $label" for (label, missing_, G, P, M, options, message) in (
+            ("from the size", ("PCOUNT",), 1440, 2, 3, (;), "the number that the size of the data fits"),
+            ("from the size, before an extension", ("PCOUNT",), 1440, 2, 3, (; following = true), "the number that the size of the data fits"),
+            ("from the PTYPEn", ("PCOUNT",), 3, 2, 3, (;), "the number of the last PTYPEn"),
+            ("none", ("PCOUNT",), 3, 0, 3, (;), "since there are no PTYPEn"),
+            ("from the size", ("GCOUNT",), 4, 2, 2000, (;), "the number that the size of the data fits"),
+            ("counted", ("GCOUNT",), 700, 2, 3, (;), "up to the last byte of the data that is not zero"),
+            ("counted, before an extension", ("GCOUNT",), 700, 2, 3, (; following = true), "up to the last byte of the data that is not zero"),
+            ("of one block", ("GCOUNT",), 3, 2, 3, (;), "up to the last byte of the data that is not zero"))
+        file = groups(G, P, M; missing_, options...)
+        whole = reading(groups(G, P, M; options...))
+        for standard in (:cfitsio, :fitsv4), access in (:lazy, :memory)
+            hdus = @test_logs (:warn, Regex(message)) match_mode = :any fits(IOBuffer(file); standard, access)
+            @test length(hdus) == length(whole) && size(hdus[1]) == size(whole[1])
+            @test_throws "$(only(missing_)) is missing" rewritten(hdus)
+            @test rewritten(hdus; check = false) == file
+            @test hdus[1].data == whole[1].data
+            @test rewritten(hdus; check = false) == file
+        end
+        @test reading(file; standard = :lenient)[1].data == whole[1].data
+        @test @test_logs(fits(IOBuffer(file); standard = :lenient))[1].data == whole[1].data
+    end
+
+    @testset "random groups without PCOUNT and GCOUNT" begin
+        #  neither count says the other, so the parameters are those of the PTYPEn, and there is one group, as CFITSIO reads it
+        file = groups(3, 2, 3; missing_ = ("PCOUNT", "GCOUNT"))
+        hdus = @test_logs (:warn, r"PCOUNT is missing") (:warn, r"GCOUNT is missing") match_mode = :any fits(IOBuffer(file))
+        @test size(hdus[1]) == (1, 3) && hdus[1].data == reading(groups(1, 2, 3))[1].data
+        @test rewritten(hdus; check = false) == file
+        #  data that do not fit the size, and no count that does
+        @test_throws "PCOUNT is missing" reading(groups(1440, 2, 3; missing_ = ("PCOUNT",))[1:2880+2880])
+    end
 end

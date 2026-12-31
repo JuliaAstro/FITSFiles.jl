@@ -261,6 +261,12 @@ buffered(type::Type{<:AbstractHDU}, format::DataFormat) = buffered(type)
 #  byte and is left there, for the standard that is followed
 measure(::Type{<:AbstractHDU}, io::IO, cards::Cards, format::DataFormat, fields, standard::Standard) = (format, fields)
 
+#  The mandatory keywords that a header does not have, and whose values its data have, which a type of HDU defines: `infer!` finds them in the data
+#  unit of the file, which `io` is at, and says whether it did, `recount!` in the data that are written, and `complete!` in their format
+infer!(::Type{<:AbstractHDU}, mankeys::AbstractDict, reskeys::AbstractDict, io::IO) = false
+recount!(::Type{<:AbstractHDU}, mankeys::AbstractDict, reskeys::AbstractDict, data) = nothing
+complete!(::Type{<:AbstractHDU}, mankeys::AbstractDict, format::DataFormat) = mankeys
+
 #  Whether the file, which `io` is at the data of, can have the parameters that the header says, which only random groups have
 verifyparamcount(::Type{<:AbstractHDU}, io::IO, mankeys::AbstractDict) = nothing
 
@@ -545,7 +551,7 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	isnothing(data) && return hdu
 	mankeys, _ = getreservedkeys(getfield(hdu, :cards); unchecked = lenientread(desc))
 	#  (the warnings of the data were given when they were first read)
-	agrees(T, DataFormat(T, missing, mankeys), desc.format) && !rescaled(T, data, desc, getfield(hdu, :cards)) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
+	agrees(T, DataFormat(T, missing, complete!(T, mankeys, desc.format)), desc.format) && !rescaled(T, data, desc, getfield(hdu, :cards)) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
 		return hdu
 	cards = outdate(T, restate(hdu))
 	standard = getfield(hdu, :standard)
@@ -606,6 +612,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 	tolerate!(mankeys, reskeys, Standard(something(standard, STANDARD)))
 	type_  = type === nothing ? classify(Standard(something(standard, STANDARD)), mankeys) : type
 	disuse!(mankeys, reskeys, cards, Standard(type_, cards, standard))
+	inferred = infer!(type_, mankeys, reskeys, io)
 	verifyparamcount(type_, io, mankeys)
 	groups = regroup!(Standard(type_, cards, standard), type_, mankeys)
 	cards  = follow(verify!, Standard(type_, cards, standard), type_, cards, mankeys, reskeys)
@@ -636,7 +643,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
 			data = lazyarray(io, format, fields, remembered(reading))
 			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
-		elseif buffered(type_, format) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS, cards)
+		elseif inferred || buffered(type_, format) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS, cards)
 			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed, as they are too
 			#  if a card of a scale, a zero, or an undefined value is one that not every standard reads, if the stored values of the scaled
 			#  data may not be computed from their values, or if a change of the data is to be seen to make their checksums again)
@@ -857,6 +864,7 @@ function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, stand
 	disuse!(mankeys, reskeys, cards, followed)
 
 	type   = typeofhdu(hdu)
+	recount!(type, mankeys, reskeys, getfield(hdu, :data))
 	groups = regroup!(followed, type, mankeys)
 	cards  = follow(verify!, followed, type, cards, mankeys, reskeys)
 	restore!(mankeys, groups)
