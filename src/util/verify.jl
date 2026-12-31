@@ -48,7 +48,8 @@ end
 #  What is changed, or found, before the values are verified. Return whether mandatory keywords were inferred from the stream
 function repair!(standard::Standard, ::Reading, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, io::IO)
 	disuse!(mankeys, reskeys, cards, standard)
-	inferred = infer!(type, mankeys, reskeys, io)
+	decided = decide!(type, cards, mankeys, reskeys, io)
+	inferred = infer!(type, mankeys, reskeys, io) | decided
 	verifyparamcount(type, io, mankeys)
 	inferred
 end
@@ -57,7 +58,7 @@ function repair!(standard::Standard, ::Writing, type::Type, cards::Cards, mankey
 	verifyhierarch(cards, standard)
 	verify!(cards, mankeys, reskeys; standard)
 	disuse!(mankeys, reskeys, cards, standard)
-	recount!(type, mankeys, reskeys, data)
+	recount!(type, cards, mankeys, reskeys, data)
 	false
 end
 
@@ -259,6 +260,9 @@ const ARRAYTABS = ("BITPIX", "NAXIS", "NAXISn", "PCOUNT", "GCOUNT")
 const TABLETABS = ("BITPIX", "NAXIS", "PCOUNT", "GCOUNT", "TFIELDS")
 #  The keywords of a table whose numbers before a tab cfitsio runs out of memory on, so the header is read, with a warning
 const CRASHTABS = ("NAXISn",)
+#  The keywords that cfitsio takes by their place though they have no value, and those of an ASCII table
+const BLANKPLACES = ("PCOUNT",)
+const ASCIIPLACES = (BLANKPLACES..., "TFIELDS")
 
 #  Those of a type of HDU, which the files of the types that differ define
 places(::Type{<:AbstractHDU}) = ()
@@ -266,16 +270,26 @@ tabless(::Type{<:AbstractHDU}) = ARRAYTABS
 #  The roots of the indexed keywords of the fields that cfitsio reads in upper case only
 capitalized(::Type{<:AbstractHDU}) = ()
 crashing(::Type{<:AbstractHDU}) = ()
+#  The keywords before whose values cfitsio does not read a tab, though it reads a number that the tabs reach
+untabbed(::Type{<:AbstractHDU}) = ("SIMPLE",)
+#  The keywords that cfitsio reads as if they were others, or not there, if they are in lower case, or if a tab is before or after their values
+lowered(::Type{<:AbstractHDU}) = ()
+misled(::Type{<:AbstractHDU}) = ()
+#  Whether cfitsio reads the header as that of an array, whose names of more than 8 characters are of printable ASCII characters
+arrayed(::Type{<:AbstractHDU}) = true
 
 reject(::Standard, ::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict) = nothing
 function reject(::CFITSio, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
 	silenced() && return nothing
+	verifylong(type, cards)
 	verifyplaces(type, cards, mankeys)
 	verifytabs(type, cards)
 	verifycase(type, cards, mankeys)
 	verifynames(type, cards)
 	verifyneeded(type, mankeys, reskeys)
 	verifywidth(type, mankeys, reskeys)
+	verifyranges(type, mankeys, reskeys)
+	verifydisplay(type, mankeys, reskeys)
 end
 
 refuse(what::AbstractString) = throw(ArgumentError("CFITSIO does not open a file with a header $what. Read it with standard = :lenient or :fitsv4."))
@@ -283,22 +297,67 @@ refuse(what::AbstractString) = throw(ArgumentError("CFITSIO does not open a file
 #  Whether the card has the keyword, in upper case
 inplace(card::Card, key::AbstractString) = card.key == key && card.format.lower & KEYCOLUMNS == NOLETTERS
 
+#  Whether the card has a value that cfitsio takes by the place of its keyword
+unvalued(::Type{<:AbstractHDU}) = BLANKPLACES
+placed(type::Type, card::Card, key::AbstractString) =
+    key in unvalued(type) || !commentary(card) && !ismissing(card.value) && sound(card, key)
+sound(card::Card, key::AbstractString) = true
+sound(card::Card{Invalid}, key::AbstractString) = recordname(card) == codeunits(key)
+
+#  The name that cfitsio takes from a record: that of a HIERARCH record ends at its value indicator, and any other at the first space, equals sign, or NUL
+const NAMEENDS = map(UInt8, (' ', '=', '\0'))
+const LONGPREFIX = codeunits(HIERARCH * " ")
+function recordname(card::Card)
+	record = codeunits(card_image(card))
+	long = length(record) > length(LONGPREFIX) && view(record, eachindex(LONGPREFIX)) == LONGPREFIX
+	equals = long ? findfirst(==(UInt8('=')), record) : nothing
+	if isnothing(equals)
+		stop = findfirst(in(NAMEENDS), record)
+		return view(record, 1:(isnothing(stop) ? length(record) : stop - 1))
+	end
+	start = findnext(!=(UInt8(' ')), record, length(LONGPREFIX) + 1)
+	view(record, start:something(findprev(!=(UInt8(' ')), record, equals - 1), 0))
+end
+
+function verifylong(type::Type, cards::Cards)
+	arrayed(type) || return nothing
+	for card in cards
+		#  (a record whose name has such a character is a comment, is invalid, or has the character among those of its blanks)
+		card isa Union{Card{Comment}, Card{Invalid}} || !isempty(card.format.blanks) || continue
+		name = recordname(card)
+		all(in(PRINTABLEBYTES), view(name, KEYLENGTH+1:length(name))) ||
+			refuse("with a name of more than $KEYLENGTH characters that has a character that is not printable ASCII")
+	end
+end
+
 function verifyplaces(type::Type, cards::Cards, mankeys::AbstractDict)
 	axes = ["NAXIS$j" for j = 1:get(mankeys, "NAXIS", 0)]
 	expected = [FIRSTKEYS, tuple.(["BITPIX"; "NAXIS"; axes; places(type)...])...]
 	for (j, keys) in enumerate(expected)
-		j <= length(cards) && any(key -> inplace(cards[j], key), keys) ||
-			refuse("whose keyword $j is not $(join(keys, " or ")), in upper case")
+		j <= length(cards) && any(key -> inplace(cards[j], key) && placed(type, cards[j], key), keys) ||
+			refuse("whose keyword $j is not $(join(keys, " or ")), in upper case and with a value")
 	end
 end
 
 #  Whether a tab follows the value of the card
 trailed(card::Card) = card.format.vend > 0 && any(==((valuebase(card.key, card.format) + card.format.vend + 1, UInt8(TAB))), card.format.blanks)
 
+#  The column of the value of the card, and those of the tabs before it
+valuecolumn(card::Card) = valuebase(card.key, card.format) + card.format.vbeg
+leading(card::Card) = (Int(column) for (column, byte) in card.format.blanks if byte == UInt8(TAB) && column < valuecolumn(card))
+led(card::Card) = !isempty(leading(card))
+#  cfitsio skips the spaces before a value and takes a tab for its first character, so a number after it is read only if the tabs reach it
+separated(card::Card) = led(card) && count(_ -> true, leading(card)) < valuecolumn(card) - minimum(leading(card))
+
 function verifytabs(type::Type, cards::Cards)
 	for card in cards
-		trailed(card) || continue
+		isempty(card.format.blanks) && continue
 		key = indexed(card.key)
+		(key in untabbed(type) && led(card) || (key in tabless(type) || key in crashing(type)) && separated(card)) &&
+			refuse("whose value of $(card.key) follows a tab")
+		key in misled(type) && (led(card) || trailed(card)) && @warn "The value of $(card.key) has a tab before or after it, so CFITSIO " *
+			"reads other values. It is read as it is."
+		trailed(card) || continue
 		key in tabless(type) && refuse("whose number of $(card.key) is followed by a tab")
 		key in crashing(type) && @warn "The number of $(card.key) is followed by a tab, which CFITSIO runs out of memory on. It is read as it is."
 	end
@@ -308,23 +367,49 @@ function verifycase(type::Type, cards::Cards, mankeys::AbstractDict)
 	fields = 1:get(mankeys, "TFIELDS", 0)
 	keys = Set(root * string(j) for root in capitalized(type) for j in fields)
 	for card in cards
-		!inplace(card, card.key) && card.key in keys && refuse("whose keyword $(card.key) is in lower case")
+		inplace(card, card.key) && continue
+		card.key in keys && refuse("whose keyword $(card.key) is in lower case")
+		card.key in lowered(type) && @warn "The keyword $(card.key) is in lower case, so CFITSIO reads other values. It is read as it is."
 	end
 end
 
 #  The names of the columns of a compressed image, which a type that has them verifies
 verifynames(::Type, cards::Cards) = nothing
 
-#  The keywords that cfitsio requires of a header besides the mandatory ones that it places, which a type that has them lists
+#  The keywords that cfitsio requires a value of, besides the mandatory ones that it places, which a type that has them lists
 needed(::Type, mankeys::AbstractDict, reskeys::AbstractDict) = ()
 function verifyneeded(type::Type, mankeys::AbstractDict, reskeys::AbstractDict)
 	for key in needed(type, mankeys, reskeys)
-		haskey(mankeys, key) || haskey(reskeys, key) || refuse("that does not have $key")
+		ismissing(get(() -> get(reskeys, key, missing), mankeys, key)) && refuse("that does not have $key with a value")
 	end
 end
 
 #  The bytes of a row beyond the fields, which cfitsio does not take in a binary table
 verifywidth(::Type, mankeys::AbstractDict, reskeys::AbstractDict) = nothing
+
+#  The values with which cfitsio does not open a type of HDU, which the files of the types that have them define
+verifyranges(::Type, mankeys::AbstractDict, reskeys::AbstractDict) = nothing
+
+#  cfitsio cuts a string to the width of its TDISPn, so a narrower one is a warning, and the strings are read whole. The width is that of the first
+#  digits of a format of one of its codes
+const CUTCODES = "[AIOZFEDG]"
+const CUTDISPLAY = Regex("^ *" * CUTCODES * "[^0-9]*" * "([0-9]+)", "i")
+
+#  The keyword of the forms of the fields, and the number of characters of the strings of a field of a form, or nothing if it has none
+formroot(::Type) = "TFORM"
+stringwidth(::Type, form::AbstractString) = nothing
+
+function verifydisplay(type::Type, mankeys::AbstractDict, reskeys::AbstractDict)
+	for j in 1:get(mankeys, "TFIELDS", 0)
+		display, form = get(reskeys, "TDISP$j", nothing), get(mankeys, formroot(type) * string(j), nothing)
+		display isa AbstractString && form isa AbstractString || continue
+		shown, width = match(CUTDISPLAY, display), stringwidth(type, rstrip(form))
+		(isnothing(shown) || isnothing(width)) && continue
+		cut = something(tryparse(Int, shown[1]), 0)
+		0 < cut < width && @warn "TDISP$j, $(strip(display)), is narrower than the strings of field $j, which CFITSIO cuts to " *
+			"$cut characters. They are read whole."
+	end
+end
 
 ####    What other readers take, and what of the records the standard does not allow
 
@@ -391,10 +476,14 @@ function verifyrepeats(cards::Cards)
 		typename(card) <: Value && isrootkey(MANDATORYKEYS, card.key) || continue
 		card.key in seen ? push!(repeated, card.key) : push!(seen, card.key)
 	end
-	isempty(repeated) || problem("The mandatory keyword$(length(repeated) == 1 ? "" : "s") $(listed(unique(repeated))) " *
-		"appear$(length(repeated) == 1 ? "s" : "") more than once (Sect. 4.1.2.3). The cards are read as they are.")
-	nothing
+	isempty(repeated) && return nothing
+	later = sort!([key for (key, j) in chosencopies(cards) if j != findfirst(card -> card.key == key, cards)])
+	problem("The mandatory keyword$(length(repeated) == 1 ? "" : "s") $(listed(unique(repeated))) " *
+		"appear$(length(repeated) == 1 ? "s" : "") more than once (Sect. 4.1.2.3). The cards are read as they are." * copynote(later))
 end
+
+#  Which of the copies of a keyword is read, if it is not the first
+copynote(keys) = isempty(keys) ? "" : " Of $(listed(keys)), a later copy is used, since only it fits the rows of the table."
 
 #  CONTINUE is not used with the keywords that the standard defines, none of which is declared to be a long string (Sect. 4.2.1.2), but cfitsio continues any string
 verifylongstrings(cards::Cards, ::CFITSio) = nothing
@@ -469,9 +558,9 @@ end
 #  The TFORMn of a binary table that cfitsio takes, which may be in lower case and have spaces before it
 const BINARYVARIANT = r"^\s*(\d*)\s*([PQpq]?)([LXBIJKAEDCMlxbijkaedcm])(.*)$"
 #  The integers of the structure of compressed data, which cfitsio takes from whole floating-point numbers
-const ZINTEGERKEYS = r"^(ZBITPIX|ZNAXIS\d*|ZTILE\d+|ZDITHER0)$"
+const ZINTEGERKEYS = r"^(ZBITPIX|ZNAXIS\d*|ZTILE\d+|ZTILELEN|ZDITHER0)$"
 #  The keywords of numbers that the data are read with, which cfitsio takes from a string
-const NUMERICKEYS = r"^(BSCALE|BZERO|BLANK|DATAMIN|DATAMAX|PSCAL\d+|PZERO\d+|TSCAL\d+|TZERO\d+|TNULL\d+|THEAP|ZTHEAP|ZBITPIX|ZNAXIS\d*|ZTILE\d+|ZDITHER0)$"
+const NUMERICKEYS = r"^(BSCALE|BZERO|BLANK|DATAMIN|DATAMAX|PSCAL\d+|PZERO\d+|TSCAL\d+|TZERO\d+|TNULL\d+|THEAP|ZTHEAP|ZBITPIX|ZNAXIS\d*|ZTILE\d+|ZTILELEN|ZDITHER0)$"
 
 ####    The cards of the scales, the zeros, and the undefined values
 
@@ -871,13 +960,15 @@ missingkeyword((key, (value, reason))::Pair{String, <:Pair}, list) = @problem "$
 	"$(list.header) ($(list.section)), and $reason. It is read as $value."
 
 #  The keywords of the entries that the header has, with a warning or an error for those that it does not have
-function presentkeywords(entries, list, mankeys::AbstractDict, reskeys::AbstractDict)
+function presentkeywords(entries, list, mankeys::AbstractDict, reskeys::AbstractDict, cards::Cards = Card{<:Any}[])
 	found = String[]
 	has(key) = haskey(mankeys, key) || haskey(reskeys, key)
 	for entry in entries
 		index = get(INDEXCOUNTS, entryname(entry), nothing)
 		if isnothing(index)
-			has(entryname(entry)) ? push!(found, entryname(entry)) : missingkeyword(entry, list)
+			has(entryname(entry)) || missingkeyword(entry, list)
+			#  (a keyword that has no value is in its place, although it is missing)
+			(has(entryname(entry)) || haskey(cards, entryname(entry))) && push!(found, entryname(entry))
 		else
 			count, greatest = index
 			n = get(() -> get(reskeys, count, 0), mankeys, count)
@@ -896,7 +987,7 @@ end
 function verifymandatory(type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
 	list = mandatory(type, mankeys)
 	haskey(mankeys, isempty(list.ordered) ? "XTENSION" : entryname(first(list.ordered))) || return nothing
-	ordered = presentkeywords(list.ordered, list, mankeys, reskeys)
+	ordered = presentkeywords(list.ordered, list, mankeys, reskeys, cards)
 	others = presentkeywords(list.others, list, mankeys, reskeys)
 	isempty(list.ordered) && return nothing
 	#  (a keyword that is missing is reported above, and is not in the order)

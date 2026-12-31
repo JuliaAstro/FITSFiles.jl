@@ -451,6 +451,8 @@ const TABLEKEPT = Dict(value => key for (key, value) in TABLERESTORED)
 function originalcards(cards::Cards)
     any(card -> card.key == "ZTABLE", cards) || return Card{<:Any}[card for card in cards]
     zcards = Dict{String, Card}(card.key => card for card in cards)
+    #  (the copy of a repeated ZFORMn is that which is read)
+    for (key, j) in chosencopies(cards) zcards[key] = cards[j] end
     kards = Card{<:Any}[]
     for card in cards
         key = card.key
@@ -820,9 +822,19 @@ buffered(::Type{ZTable}) = true
 places(::Type{ZTable}) = TABLEPLACES
 tabless(::Type{ZTable}) = (TABLETABS..., "ZNAXISn", "ZPCOUNT", "ZTILELEN")
 crashing(::Type{ZTable}) = CRASHTABS
+#  (TDISPn is that of the field of the table that was compressed, whose form is ZFORMn)
+formroot(::Type{ZTable}) = "ZFORM"
+stringwidth(::Type{ZTable}, form::AbstractString) = stringwidth(Bintable, form)
 capitalized(::Type{ZTable}) = ("TFORM",)
+untabbed(::Type{ZTable}) = ("TFORMn", "ZCTYPn", "ZFORMn")
+arrayed(::Type{ZTable}) = false
 needed(::Type{ZTable}, mankeys::AbstractDict, reskeys::AbstractDict) = ("ZPCOUNT",)
 verifywidth(::Type{ZTable}, mankeys::AbstractDict, reskeys::AbstractDict) = verifywidth(Bintable, mankeys, reskeys)
+#  Its PCOUNT is that of a binary table
+infer!(::Type{ZTable}, mankeys::AbstractDict, reskeys::AbstractDict, io::IO) = infer!(Bintable, mankeys, reskeys, io)
+recount!(::Type{ZTable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, data) = recount!(Bintable, cards, mankeys, reskeys, data)
+complete!(::Type{ZTable}, cards::Cards, mankeys::AbstractDict, format::DataFormat) = complete!(Bintable, cards, mankeys, format)
+recounted(::Type{ZTable}, cards::Cards, format::DataFormat) = recounted(Bintable, cards, format)
 #  (the sums of the table that was read are not those of the data that were changed)
 outdate(::Type{ZTable}, cards::Cards) = unsum(cards)
 

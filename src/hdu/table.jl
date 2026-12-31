@@ -50,9 +50,42 @@ extensionof(::Type{Table}, cards::Cards) = "TABLE"
 #  The numbers of a table that is written from memory may have other characters than those that they were read from
 buffered(::Type{Table}) = true
 places(::Type{Table}) = TABLEPLACES
+unvalued(::Type{Table}) = ASCIIPLACES
 tabless(::Type{Table}) = (TABLETABS..., "TBCOLn")
 capitalized(::Type{Table}) = ("TFORM", "TBCOL")
 crashing(::Type{Table}) = CRASHTABS
+untabbed(::Type{Table}) = ("TFORMn",)
+arrayed(::Type{Table}) = false
+function stringwidth(::Type{Table}, form::AbstractString)
+    m = match(TABLEFORM, form)
+    !isnothing(m) && m[1] == "A" ? tryparse(Int, m[2]) : nothing
+end
+
+#  The characters of a field of a form of Table 15, or nothing if it is not one
+formchars(value) = nothing
+function formchars(value::AbstractString)
+    m = match(TABLEFORM, rstrip(value))
+    isnothing(m) ? nothing : tryparse(Int, something(m[2], m[4]))
+end
+
+#  Whether a field is within the row
+inrow(start, chars, row) = false
+inrow(start::Integer, chars::Integer, row::Integer) = 1 <= start <= row - chars + 1
+
+#  The copy of TBCOLn and of TFORMn with which the field is within the row, if only one pair of them is, since fields may
+#  overlap and leave gaps (Sect. 7.2.1)
+function fitrows(::Val{:TABLE}, mankeys::AbstractDict, copies::AbstractDict)
+    found = Pair{String, ValueType}[]
+    row = get(mankeys, "NAXIS1", nothing)
+    for j in unique(match(r"[0-9]+$", key).match for key in keys(copies))
+        start, form = "TBCOL$j", "TFORM$j"
+        starts = get(() -> [get(mankeys, start, missing)], copies, start)
+        forms = get(() -> [get(mankeys, form, missing)], copies, form)
+        within = [(s, f) for s in starts for f in forms if inrow(s, formchars(f), row)]
+        length(within) == 1 && append!(found, [start => first(only(within)), form => last(only(within))])
+    end
+    found
+end
 
 #  The fill after the data is ASCII spaces (see `verifyfill`)
 fillrule(::Type{Table}) = (0x20, "ASCII spaces", "Sect. 7.2.3")

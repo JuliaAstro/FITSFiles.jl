@@ -261,8 +261,10 @@ measure(::Type{<:AbstractHDU}, io::IO, cards::Cards, format::DataFormat, fields,
 #  The mandatory keywords that a header does not have, and whose values its data have, which a type of HDU defines: `infer!` finds them in the data
 #  unit of the file, which `io` is at, and says whether it did, `recount!` in the data that are written, and `complete!` in their format
 infer!(::Type{<:AbstractHDU}, mankeys::AbstractDict, reskeys::AbstractDict, io::IO) = false
-recount!(::Type{<:AbstractHDU}, mankeys::AbstractDict, reskeys::AbstractDict, data) = nothing
-complete!(::Type{<:AbstractHDU}, mankeys::AbstractDict, format::DataFormat) = mankeys
+#  `decide!` chooses among the copies of a keyword by the data unit, and says whether it took a later one
+decide!(::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, io::IO) = false
+recount!(::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, data) = nothing
+complete!(::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, format::DataFormat) = mankeys
 
 #  Whether the file, which `io` is at the data of, can have the parameters that the header says, which only random groups have
 verifyparamcount(::Type{<:AbstractHDU}, io::IO, mankeys::AbstractDict) = nothing
@@ -274,6 +276,8 @@ agrees(::Type{<:AbstractHDU}, format::DataFormat, read::DataFormat) = format == 
 restate(hdu::HDU) = getfield(hdu, :cards)
 #  The cards of an HDU whose data were changed, of a type of HDU whose header has what was said of the data that were read
 outdate(::Type{<:AbstractHDU}, cards::Cards) = cards
+#  The cards of data that were changed, with the counts that the data were read with, if the header does not say them
+recounted(::Type{<:AbstractHDU}, cards::Cards, format::DataFormat) = cards
 
 #  The data format of data with the keywords of their header
 DataFormat(type::Type{<:AbstractHDU}, data, mankeys::AbstractDict, reskeys::AbstractDict) = DataFormat(type, data, mankeys)
@@ -544,10 +548,12 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	data = desc.cache[]
 	isnothing(data) && return hdu
 	mankeys, _ = getreservedkeys(getfield(hdu, :cards); unchecked = lenientread(desc))
+	#  (a keyword without a value is as if it were not there, as when the header is verified)
+	filter!(entry -> !ismissing(last(entry)), mankeys)
 	#  (the warnings of the data were given when they were first read)
-	agrees(T, DataFormat(T, missing, complete!(T, mankeys, desc.format)), desc.format) && !rescaled(T, data, desc, getfield(hdu, :cards)) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
+	agrees(T, DataFormat(T, missing, complete!(T, getfield(hdu, :cards), mankeys, desc.format)), desc.format) && !rescaled(T, data, desc, getfield(hdu, :cards)) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
 		return hdu
-	cards = outdate(T, restate(hdu))
+	cards = recounted(T, outdate(T, restate(hdu)), desc.format)
 	standard = getfield(hdu, :standard)
 	#  (data that were changed and were read with `standard = :lenient` are the values of cards that the standard that they are written with may not use, so
 	#  those are written as every standard reads them)
@@ -1062,6 +1068,7 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 	mankeys = Dict{AbstractString, ValueType}()
 	reskeys = Dict{AbstractString, ValueType}()
 	records = Int[]
+	others = Pair{String, ValueType}[]
 	for (j, card) in enumerate(cards)
 		#  (a record without a value indicator has no value, but `standard = :lenient` reads the number that it has)
 		if commentary(card)
@@ -1071,6 +1078,7 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 		key, value = keyed(card, cards, j)
 		mandatorykey = isrootkey(MANDATORYKEYS, key)
 		first_ = mandatorykey || occursin(ZCOMPRESSIONKEYS, key)
+		mandatorykey && haskey(mankeys, key) && push!(others, key => value)
 		mandatorykey && !haskey(mankeys, key) && (mankeys[key] = value)
 		isrootkey(RESERVEDKEYS, key) && !(first_ && haskey(reskeys, key)) && (reskeys[key] = value)
 	end
@@ -1084,7 +1092,41 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 		mandatorykey && !haskey(mankeys, key) && (mankeys[key] = value)
 		isrootkey(RESERVEDKEYS, key) && !haskey(reskeys, key) && (reskeys[key] = value)
 	end
+	isempty(others) || settle!(mankeys, reskeys, others)
 	(mankeys, reskeys)
+end
+
+#  The keywords of the fields of a table, the copies of which may be told apart by the rows of the table
+const FIELDCOPYKEYS = r"^(TFORM|ZFORM|TBCOL)[0-9]+$"
+
+#  The copy of a repeated keyword of a field that fits the rows of the table is read, if only one does, and otherwise the first is
+function settle!(mankeys::AbstractDict, reskeys::AbstractDict, others::AbstractVector)
+	copies = Dict{String, Vector{ValueType}}()
+	for (key, value) in others
+		values = get!(() -> ValueType[mankeys[key]], copies, key)
+		any(isequal(value), values) || push!(values, value)
+	end
+	filter!(entry -> length(last(entry)) > 1 && occursin(FIELDCOPYKEYS, first(entry)), copies)
+	isempty(copies) && return nothing
+	for (key, value) in fitrows(Val(Symbol(xtensionvalue(mankeys))), mankeys, copies)
+		mankeys[key] = value
+		haskey(reskeys, key) && (reskeys[key] = value)
+	end
+end
+
+#  The values of the copies that fit the rows, by the XTENSION of the table
+fitrows(::Val, mankeys::AbstractDict, copies::AbstractDict) = ()
+
+#  The first card of each keyword of a field that has the value that is read, of those that have copies with other values
+function chosencopies(cards::Cards)
+	mankeys = getreservedkeys(cards)[1]
+	found, differing = Dict{String, Int}(), Set{String}()
+	for (j, card) in enumerate(cards)
+		!commentary(card) && occursin(FIELDCOPYKEYS, card.key) || continue
+		key, value = keyed(card, cards, j)
+		isequal(value, get(mankeys, key, value)) ? get!(found, key, j) : push!(differing, key)
+	end
+	filter!(entry -> first(entry) in differing, found)
 end
 
 #  A card that the standard that is followed does not read, as cfitsio reads it

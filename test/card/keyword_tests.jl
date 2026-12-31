@@ -216,8 +216,17 @@ for (text, key) in (("DATE\x01   = 1", "DATE\x01"), ("DéTE    = 1", "DéTE"), (
     hdus[1].cards[key] = 2
     @test length(written(hdus)) == 2880
 end
-#  what CFITSIO refuses is not used
-for text in ("LONGKEYWORD\x01 = 1", "DATE\0   = 1")
+#  CFITSIO does not open the header of an array with a name of more than 8 characters that is not printable
+bytes = header("LONGKEYWORD\x01 = 1")
+@test_throws ArgumentError fits(IOBuffer(bytes))
+#  (the :lenient standard reads it, and the :fitsv4 standard keeps it as a comment)
+for (standard, found) in ((:fitsv4, false), (:lenient, true))
+    hdus = quiet(() -> fits(IOBuffer(bytes); standard))
+    @test haskey(hdus[1].cards, "LONGKEYWORD") == found
+    @test quiet(() -> written(hdus)) == bytes
+end
+#  what CFITSIO reads of such a name is not used
+for text in ("DATE\0   = 1",)
     bytes = header(text)
     hdus = @test_logs (:warn, r"not of the form of a keyword record") fits(IOBuffer(bytes))
     @test !haskey(hdus[1].cards, "LONGKEYWORD") && !haskey(hdus[1].cards, "DATE")

@@ -947,7 +947,14 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		for key in ("PCOUNT", "GCOUNT")
 			counts = (val("PCOUNT", key == "PCOUNT" ? "" : 0), val("GCOUNT", key == "GCOUNT" ? "" : 1))
 			header = block(str("XTENSION", "IMAGE"), val("BITPIX", 8), val("NAXIS", 1), val("NAXIS1", 2), counts...)
-			@test_throws ArgumentError logged(file(header, UInt8[1, 2]))
+			#  CFITSIO takes a PCOUNT without a value for none, and cannot read the data without that of GCOUNT
+			if key == "GCOUNT"
+				@test_throws ArgumentError logged(file(header, UInt8[1, 2]))
+			else
+				hdus, log = logged(file(header, UInt8[1, 2]))
+				@test occursin("PCOUNT must be an integer, but its value is missing, so it is not used", log)
+				@test hdus[end].data == UInt8[1, 2]
+			end
 		end
 		header = block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 2), val("NAXIS1", ""), val("NAXIS2", 2), val("GROUPS", "T"),
 			val("PCOUNT", 1), val("GCOUNT", 1))
@@ -1232,9 +1239,14 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 
 	@testset "a copy whose keyword has a value of another kind" begin
 		for value in ("abc", missing, 1.0 + 2.0im)
-			@test_throws ArgumentError with_logger(() -> HDU(Bintable, (a = [1.5],), [Card("TSCAL1", value)]), NullLogger())
+			value === missing ||
+				@test_throws ArgumentError with_logger(() -> HDU(Bintable, (a = [1.5],), [Card("TSCAL1", value)]), NullLogger())
 			@test with_logger(() -> HDU(Bintable, (a = [1.5],), [Card("TDMAX1", value)]), NullLogger()) isa HDU
 		end
+		#  a keyword without a value is left out, with a warning
+		hdu = @test_logs (:warn, r"TSCAL1 must be a number, but its value is missing, so it is not used") match_mode = :any HDU(
+			Bintable, (a = [1.5],), [Card("TSCAL1", missing)])
+		@test hdu.data == (a = [1.5],)
 		#  the compressed table of a table whose format is in lower case, which :lenient reads
 		bytes = written([HDU(Primary), HDU(FITSFiles.ZTable, (a = Int32[1, 2],))])
 		bytes[first(findfirst(codeunits("ZFORM1  = '1J"), bytes)) + 12] = UInt8('j')
@@ -1252,10 +1264,10 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		bytes = written([HDU(Primary), HDU(FITSFiles.ZImage, Int16[1 2; 3 4])])
 		at = first(findfirst(codeunits("ZVAL1   ="), bytes))
 		bytes[at+10:at+79] .= UInt8(' ')
-		for standard in (:cfitsio, :fitsv4)
-			hdus, log = logged(bytes; standard)
-			@test occursin("ZVAL1 has no value", log) && hdus[2].data == Int16[1 2; 3 4]
-		end
+		#  CFITSIO does not open it
+		@test_throws "does not have ZVAL1 with a value" logged(bytes)
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test occursin("ZVAL1 has no value", log) && hdus[2].data == Int16[1 2; 3 4]
 	end
 
 	@testset "an HDU that is made with BLANK has no warning" begin

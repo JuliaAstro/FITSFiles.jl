@@ -33,6 +33,8 @@ places(::Type{Bintable}) = TABLEPLACES
 tabless(::Type{Bintable}) = TABLETABS
 capitalized(::Type{Bintable}) = ("TFORM",)
 crashing(::Type{Bintable}) = CRASHTABS
+untabbed(::Type{Bintable}) = ("TFORMn",)
+arrayed(::Type{Bintable}) = false
 
 #  The fill after the data (see `verifyfill`)
 fillrule(::Type{Bintable}) = (0x00, "zeros", "Sect. 7.3.3")
@@ -1862,6 +1864,142 @@ end
 #  The form of the value of TFORMn: a repeat count, the data type of Table 18 in upper case, and the characters that follow, which are
 #  the type of the elements and the largest number of them of a variable-length array (Sect. 7.3.1)
 const TFORMFORM = r"^(\d*)([PQ]?)([LXBIJKAEDCM])(.*)$"
+
+#  The width of the strings of a field rAw of fixed length, and the largest length of those of a variable-length field, rPA(max)
+const UNITWIDTH = r"^([0-9]+)"
+const LARGESTLENGTH = r"^\(([0-9]+)\)"
+
+#  (the strings of a variable-length field without a largest length may be of any length)
+function stringwidth(::Type{Bintable}, form::AbstractString)
+    m = match(TFORMFORM, form)
+    (isnothing(m) || m[3] != "A") && return nothing
+    isempty(m[2]) || return lengthof(match(LARGESTLENGTH, m[4]), typemax(Int))
+    r = isempty(m[1]) ? 1 : something(tryparse(Int, m[1]), 0)
+    w = lengthof(match(UNITWIDTH, m[4]), r)
+    0 < w < r ? w : r
+end
+lengthof(::Nothing, default::Int) = default
+lengthof(m::RegexMatch, default::Int) = something(tryparse(Int, m[1]), default)
+
+#  The bits of an element of an array of a type of Table 18
+codebits(::Type{T}) where T = 8sizeof(T)
+codebits(::Type{BitVector}) = 1
+codebits(::Type{String}) = 8
+
+#  The bytes of the heap up to the end of the last array that a descriptor of the rows gives, of those that end within `limit` bytes
+function heapend(rows::AbstractVector{UInt8}, forms::AbstractVector, width::Integer, limit::Integer)
+    stop, offset = 0, 0
+    for form in forms
+        m = match(TFORMFORM, rstrip(form))
+        bytes = formbytes(form)
+        if !isempty(m[2]) && bytes > 0
+            P = POINTERTYPE[m[2]]
+            for start in offset+1:width:length(rows)
+                count, at = ntoh.(reinterpret(P, rows[start:start+2sizeof(P)-1]))
+                last_ = Int128(at) + cld(Int128(count)*codebits(BINARYTYPE[m[3]]), 8)
+                count > 0 && at >= 0 && last_ <= limit && (stop = max(stop, Int(last_)))
+            end
+        end
+        offset += bytes
+    end
+    stop
+end
+
+#  The forms of a table that has arrays in its heap, or nothing
+function heapforms(mankeys::AbstractDict, width::Integer)
+    number = get(mankeys, "TFIELDS", nothing)
+    number isa Integer && all(j -> haskey(mankeys, "TFORM$j"), 1:number) || return nothing
+    forms = [mankeys["TFORM$j"] for j = 1:number]
+    bytes = formbytes.(forms)
+    #  (the widths of a repeat count that is too large may overflow)
+    all(n -> !isnothing(n) && 0 <= n <= width, bytes) && sum(Int128, bytes) <= width || return nothing
+    any(form -> !isempty(match(TFORMFORM, rstrip(form))[2]), forms) ? forms : nothing
+end
+
+#  A PCOUNT that a table with a heap does not have with a value is that of the gap that THEAP leaves and of the arrays that the descriptors give
+#  (Sect. 7.3.5), and is such that the data have the blocks of the file
+function infer!(::Type{Bintable}, mankeys::AbstractDict, reskeys::AbstractDict, io::IO)
+    ismissing(get(mankeys, "PCOUNT", missing)) || return false
+    width, rows = get(mankeys, "NAXIS1", nothing), get(mankeys, "NAXIS2", nothing)
+    width isa Integer && rows isa Integer && width > 0 && rows >= 0 || return false
+    forms = heapforms(mankeys, width)
+    table = Int128(width)*rows
+    !isnothing(forms) && table <= unreadbytes(io) || return false
+    blocks = datablocks(io)
+    available = isnothing(blocks) ? typemax(Int) - table : max(Int128(BLOCKLEN)*blocks - table, 0)
+    start = position(io)
+    bytes = read(io, Int(table))
+    seek(io, start)
+    length(bytes) == table || return false
+    theap = get(mankeys, "THEAP", nothing)
+    gap = theap isa Integer ? Int(clamp(theap - table, 0, available)) : 0
+    count = gap + heapend(bytes, forms, width, available - gap)
+    #  (the data unit may have more blocks than the arrays fill)
+    if !isnothing(blocks) && cld(table + count, BLOCKLEN) < blocks
+        count = Int(max(Int128(BLOCKLEN)*(blocks - 1) - table + 1, filledbytes(io, blocks) - table))
+    end
+    @problem "PCOUNT is missing or has no value, but it is a mandatory keyword of a BINTABLE extension (Sect. 7.3.1). It is read as " *
+        "$count, the bytes of the heap that the array descriptors give."
+    mankeys["PCOUNT"] = count
+    true
+end
+
+#  The PCOUNT of data that are written as they were read is that with which they were read, and that of a table with no rows, which has no arrays, is 0
+readcount(source::LazyArray, mankeys::AbstractDict) = source.format.param
+readcount(::Nothing, mankeys::AbstractDict) = get(mankeys, "NAXIS2", nothing) == 0 ? 0 : nothing
+
+function recount!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, data)
+    ismissing(get(mankeys, "PCOUNT", missing)) || return nothing
+    count = readcount(lazysource(data), mankeys)
+    isnothing(count) && return nothing
+    @problem "PCOUNT is missing or has no value, but it is a mandatory keyword of a BINTABLE extension (Sect. 7.3.1)."
+    mankeys["PCOUNT"] = count
+    nothing
+end
+function complete!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, format::DataFormat)
+    get!(mankeys, "PCOUNT", format.param)
+    mankeys
+end
+
+function recounted(::Type{Bintable}, cards::Cards, format::DataFormat)
+    j = findfirst(card -> card.key == "PCOUNT", cards)
+    isnothing(j) || commentary(cards[j]) || ismissing(cards[j].value) || return cards
+    kards = Card{<:Any}[card for card in cards]
+    count = Card("PCOUNT", format.param)
+    #  (a PCOUNT that is not there follows NAXIS2 (Sect. 7.3.1))
+    isnothing(j) ? insert!(kards, something(findfirst(card -> card.key == "NAXIS2", kards), length(kards)) + 1, count) : (kards[j] = count)
+    kards
+end
+
+#  The most combinations of the copies of TFORMn or ZFORMn that are tried
+const MAXCHOICES = 1024
+
+#  The bytes of a field of a form, or nothing if it is not one
+formbytes(value) = nothing
+function formbytes(value::AbstractString)
+    m = match(TFORMFORM, rstrip(value))
+    isnothing(m) || isnothing(tryparse(Int, "0" * m[1])) ? nothing : tformbytes("TFORM", value)
+end
+
+#  The copies of the forms with which the fields have the bytes of a row (Eq. 8), if only one combination of them does
+function fitwidths(mankeys::AbstractDict, copies::AbstractDict, root::AbstractString, rowkey::AbstractString)
+    none = Pair{String, ValueType}[]
+    row, number = get(mankeys, rowkey, nothing), get(mankeys, "TFIELDS", nothing)
+    row isa Integer && number isa Integer || return none
+    all(j -> haskey(mankeys, "$root$j"), 1:number) || return none
+    keys = ["$root$j" for j = 1:number]
+    varied = filter(key -> haskey(copies, key), keys)
+    isempty(varied) && return none
+    prod(key -> length(copies[key]), varied; init = big(1)) <= MAXCHOICES || return none
+    widths = [formbytes(mankeys[key]) for key in keys if !haskey(copies, key)]
+    any(isnothing, widths) && return none
+    fixed = sum(widths; init = 0)
+    fits(choice) = all(!isnothing, formbytes.(choice)) && fixed + sum(formbytes.(choice)) == row
+    fitting_ = [choice for choice in Iterators.product((copies[key] for key in varied)...) if fits(collect(choice))]
+    length(fitting_) == 1 ? Pair{String, ValueType}[key => value for (key, value) in zip(varied, only(fitting_))] : none
+end
+fitrows(::Val{:BINTABLE}, mankeys::AbstractDict, copies::AbstractDict) =
+    [fitwidths(mankeys, copies, "TFORM", "NAXIS1"); fitwidths(mankeys, copies, "ZFORM", "ZNAXIS1")]
 
 #  The number of bytes of a field in a row of the table from the value of its TFORMn, which must be of the form rTa
 function tformbytes(key::AbstractString, value)

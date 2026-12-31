@@ -499,7 +499,9 @@
             @test_logs zero match_mode = :any write(io, [FITSFiles.HDU(Int16[], missing), empty]; check = false)
             @test length(io.data[1:io.size]) % 2880 == 0
             bytes = take!(io)
-            back = (@test_logs zero match_mode = :any fits(IOBuffer(copy(bytes))))[2]
+            #  (CFITSIO does not open it, since it has no rows of tiles)
+            @test_throws "whose ZNAXIS1 is 0 and whose ZTILE1 is 1" fits(IOBuffer(copy(bytes)))
+            back = (@test_logs zero match_mode = :any fits(IOBuffer(copy(bytes)); standard = :fitsv4))[2]
             @test size(back) == (0, 3) && ismissing(getfield(back, :data))
             @test FITSFiles.HDU(back).data == zeros(Int16, 0, 3)
             @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), back])
@@ -638,7 +640,8 @@
                 Card("ZNAME1", "BLOCKSIZE"), Card("ZVAL1", 32), Card("ZNAME2", "BYTEPIX"), Card("ZVAL2", 2)]
             table = (COMPRESSED_DATA = [UInt8[]],)
             write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(FITSFiles.Bintable, table, cards; variable = (; COMPRESSED_DATA = "P"))])
-            @test size((@test_logs (:warn, r"ZNAXIS1 is 0") match_mode = :any fits(path))[2].data) == (0, 3)
+            @test_throws "whose ZNAXIS1 is 0 and whose ZTILE1 is 0" fits(path)
+            @test size((@test_logs (:warn, r"ZNAXIS1 is 0") match_mode = :any fits(path; standard = :fitsv4))[2].data) == (0, 3)
             cards[4] = Card("ZNAXIS1", -5)
             write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(FITSFiles.Bintable, table, cards; variable = (; COMPRESSED_DATA = "P"))])
             @test_throws ArgumentError fits(path)[2].data
@@ -819,7 +822,7 @@
             @test seed(values; seed = 42) == 42
             @test_throws ArgumentError seed(values; seed = 0)
 
-            expected = roundtrip(values; seed = 42).data
+            roundtrip(values; seed = 42)
             original = read(path)
             #  the card of ZDITHER0 is replaced by another in the file
             function patched(card)
@@ -831,15 +834,18 @@
             for (card, message) in (("COMMENT", r"ZDITHER0, the seed of the dither of the quantized values, is missing"),
                     ("ZDITHER0=                20042", r"ZDITHER0 is 20042, but the seed of the dither is from 1 to 10000"))
                 patched(card)
-                hdu = (@test_logs (:warn, message) match_mode = :any fits(path))[2]
+                #  (CFITSIO does not open a seed that is out of range)
+                standard = card == "COMMENT" ? :cfitsio : :fitsv4
+                card == "COMMENT" || @test_throws "whose ZDITHER0, 20042, is not from 1 to 10000" fits(path)
+                hdu = (@test_logs (:warn, message) match_mode = :any fits(path; standard))[2]
                 @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), hdu])
                 data = hdu.data
                 #  (a seed of 20042 is that of 42, and a missing seed is 1)
-                @test (data == expected) == (card != "COMMENT")
+                @test (data == fits(IOBuffer(original); standard)[2].data) == (card != "COMMENT")
                 @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), hdu])
                 io = IOBuffer()
                 @test_logs (:warn, message) match_mode = :any write(io, [FITSFiles.HDU(Int16[], missing), hdu]; check = false)
-                @test fits(IOBuffer(take!(io)))[2].data ≈ data rtol = 1e-2
+                @test fits(IOBuffer(take!(io)); standard)[2].data ≈ data rtol = 1e-2
             end
             #  there is no seed without a dither
             hdu = roundtrip(values; dither = 0)

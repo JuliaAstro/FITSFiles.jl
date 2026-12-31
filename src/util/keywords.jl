@@ -52,12 +52,26 @@ describe(::Type{Units}) = "a units string (Sect. 4.3)"
 
 complaint(key::AbstractString, type::Type, value) = "$key must be $(describe(type)), but its value is $(repr(value))"
 
-mismatch!(::Required, header::AbstractDict, key, type) = unusable(header, key, type)
+#  A keyword that sizes the data, or says what they are, which cannot be left out if its value is blank
+const SIZINGKEYS = ("SIMPLE", "XTENSION", "BITPIX", "NAXIS", "NAXISn", "GCOUNT", "GROUPS", "TFIELDS", "TFORMn", "TBCOLn", "ZIMAGE",
+	"ZTABLE", "ZBITPIX", "ZNAXIS", "ZNAXISn", "ZCMPTYPE", "ZFORMn", "ZCTYPn")
+
+mismatch!(::Required, header::AbstractDict, key, type) = lacking!(header[key], header, key, type)
 #  A whole number in a float or a string is read as the integer, except by cfitsio, which does not open such a file
 mismatch!(::Required, header::AbstractDict, key, type::Type{<:Integer}) =
 	accept!(governing(), bounded(header[key]), header, key, type)
 
 unusable(header::AbstractDict, key, type) = throw(ArgumentError(complaint(key, type, header[key]) * "."))
+
+#  A keyword whose value is blank is as if it were not there, as cfitsio takes it, unless it sizes the data
+lacking!(value, header::AbstractDict, key, type) = unusable(header, key, type)
+lacking!(value::Missing, header::AbstractDict, key, type) =
+	sizing(key, header) ? unusable(header, key, type) : mismatch!(Ignored(), header, key, type)
+
+#  (the heap of a table with arrays of variable length, those of the forms P and Q, is of PCOUNT bytes, so it is not left out then)
+const HEAPFORM = r"^ *[0-9]*[PQpq]"
+sizing(key::AbstractString, header::AbstractDict) = indexed(key) in SIZINGKEYS || key == "PCOUNT" && any(heaped, pairs(header))
+heaped((key, value)::Pair) = indexed(key) == "TFORMn" && value isa AbstractString && occursin(HEAPFORM, value)
 
 #  The integer that an Int holds of a value, or nothing
 function bounded(value)
@@ -69,7 +83,7 @@ end
 converting(::Standard) = true
 converting(::CFITSio) = silenced() || haskey(task_local_storage(), STRICTWRITE)
 
-accept!(standard::Standard, ::Nothing, header::AbstractDict, key, type) = unusable(header, key, type)
+accept!(standard::Standard, ::Nothing, header::AbstractDict, key, type) = lacking!(header[key], header, key, type)
 function accept!(standard::Standard, number::Int, header::AbstractDict, key, type)
 	converting(standard) || unusable(header, key, type)
 	@problem complaint(key, type, header[key]) * ". It is read as $number."

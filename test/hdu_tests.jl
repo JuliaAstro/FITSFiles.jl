@@ -34,6 +34,8 @@
         @test_logs (:warn, message) FITSFiles.verifytypes!(FITSFiles.COMMONTYPES, keys)
         @test get(keys, key, nothing) === (value === 2.0 ? 2 : isequal(value, "3") ? 3 : nothing)
     end
+    blankable = ["PCOUNT", "MJDREFI", "JDREFI", "THEAP", "TNULL1", "TNULL12", "ZTILE1", "ZDITHER0", "ZPCOUNT", "ZGCOUNT", "ZBLANK",
+        "ZTILELEN", "ZTHEAP"]
     integerkeys = [
         FITSFiles.Primary => ["BLANK"], FITSFiles.Conform => ["BLANK"], Image => ["BLANK"], Random => ["BLANK"],
         Table => ["TFIELDS", "TBCOL3"], Bintable => ["TFIELDS", "THEAP", "TNULL1", "TNULL12"],
@@ -46,8 +48,14 @@
             cards = Card{<:Any}[Card("SIMPLE", true), Card(key, value)]
             #  (a whole floating-point value of MJDREFI or JDREFI is a warning, which is tested below)
             key in ("MJDREFI", "JDREFI") && value === 3.0 && continue
-            @test_throws ArgumentError("$key must be an integer, but its value is $(repr(value)).") verified(
-                type, cards)
+            #  (a blank value of a keyword that does not size the header is a warning, and the keyword is not used)
+            if value === missing && key in blankable
+                message = "$key must be an integer, but its value is missing, so it is not used."
+                @test_logs (:warn, message) match_mode = :any try verified(type, cards) catch e; e isa ArgumentError || rethrow() end
+            else
+                @test_throws ArgumentError("$key must be an integer, but its value is $(repr(value)).") verified(
+                    type, cards)
+            end
         end
     end
 

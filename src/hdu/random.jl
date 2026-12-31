@@ -240,7 +240,50 @@ end
 countformat(::Nothing, data, mankeys, reskeys) = DataFormat(Random, data, mankeys, reskeys)
 countformat(::Nothing, data::Missing, mankeys, reskeys) = DataFormat(Random, data, mankeys)
 countformat(source::LazyArray, data, mankeys, reskeys) = source.format
-function recount!(::Type{Random}, mankeys::AbstractDict, reskeys::AbstractDict, data)
+#  The distinct counts of the copies of a count
+countcopies(cards::Cards, key::AbstractString) = unique(Int[n for n in (wholenumber(card.value) for card in cards
+    if card.key == key && !commentary(card)) if isint(n) && n >= 0])
+
+#  Of a PCOUNT and a GCOUNT that are given twice, with other values, those that the size of the data fits are read, or else those of the PCOUNT of the last
+#  PTYPEn, and otherwise the first
+function decide!(::Type{Random}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, io::IO)
+    params, groups = countcopies.(Ref(cards), GROUPCOUNTS)
+    shape = groupshape(mankeys)
+    (length(params) > 1 || length(groups) > 1) && 0 < length(params)*length(groups) <= MAXCHOICES && !isnothing(shape) || return false
+    bytes, elements = shape
+    choices = vec([(p, g) for p in params, g in groups])
+    blocks = datablocks(io)
+    fitted = isnothing(blocks) ? choices : filter(((p, g),) -> cld(Int128(bytes)*g*(p + elements), BLOCKLEN) == blocks, choices)
+    named = filter(choice -> first(choice) == lastnamed(reskeys), isempty(fitted) ? choices : fitted)
+    chosen, reason = length(fitted) == 1 ? (only(fitted), SIZEFITS) : length(named) == 1 ? (only(named), LASTNAMED) : (first(choices), "")
+    chosen == first(choices) && return false
+    for (key, count, first_) in zip(GROUPCOUNTS, chosen, first(choices))
+        count == first_ && continue
+        @problem "$key is given more than once. It is read as $count, $reason, and not as the first, $first_."
+        mankeys[key] = count
+    end
+    true
+end
+
+#  A count that is given twice is that of the data that were read
+function recall!(cards::Cards, mankeys::AbstractDict, format::DataFormat)
+    for (key, count) in zip(GROUPCOUNTS, (format.param, format.group))
+        count in countcopies(cards, key) && (mankeys[key] = count)
+    end
+    mankeys
+end
+recall!(cards::Cards, mankeys::AbstractDict, source::LazyArray) = recall!(cards, mankeys, source.format)
+recall!(cards::Cards, mankeys::AbstractDict, ::Nothing) = mankeys
+
+#  The copy of a count that the data were not read with is left out
+function recounted(::Type{Random}, cards::Cards, format::DataFormat)
+    counts = Dict(key => count for (key, count) in zip(GROUPCOUNTS, (format.param, format.group)) if count in countcopies(cards, key))
+    Card{<:Any}[card for card in cards
+        if !haskey(counts, card.key) || commentary(card) || isequal(wholenumber(card.value), counts[card.key])]
+end
+
+function recount!(::Type{Random}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, data)
+    recall!(cards, mankeys, lazysource(data))
     all(key -> haskey(mankeys, key), GROUPCOUNTS) && return nothing
     format = countformat(lazysource(data), data, mankeys, reskeys)
     for (key, count) in zip(GROUPCOUNTS, (format.param, format.group))
@@ -249,7 +292,8 @@ function recount!(::Type{Random}, mankeys::AbstractDict, reskeys::AbstractDict, 
         mankeys[key] = count
     end
 end
-function complete!(::Type{Random}, mankeys::AbstractDict, format::DataFormat)
+function complete!(::Type{Random}, cards::Cards, mankeys::AbstractDict, format::DataFormat)
+    recall!(cards, mankeys, format)
     get!(mankeys, "PCOUNT", format.param)
     get!(mankeys, "GCOUNT", format.group)
     mankeys
@@ -308,7 +352,7 @@ function verifyparamkeys(reskeys::AbstractDict, P::Integer)
             continue
         end
         verifytype!(PARAMETERTYPES, reskeys, key)
-        m[1] == "PSCAL" && reskeys[key] == 0 && @warn "$key is 0, so every physical value of the parameter is its " *
+        m[1] == "PSCAL" && get(reskeys, key, nothing) == 0 && @warn "$key is 0, so every physical value of the parameter is its " *
             "PZERO$n, and its stored values cannot be written from them. It is read as it is."
     end
 end
@@ -989,7 +1033,11 @@ of the array of a group (NAXIS2 to NAXIS), so that the size of an HDU whose data
 them. It is the size of the `data` array of the data. A group that has no axes, which a header with a NAXIS of 1 has, has one value, and the size
 is the number of groups, `(GCOUNT,)`.
 """
-Base.size(hdu::HDU{Random}) = (keyvalue(getfield(hdu, :cards), "GCOUNT", tally(getfield(hdu, :data))), datasize(getfield(hdu, :cards), 2)...)
+function Base.size(hdu::HDU{Random})
+    cards, groups = getfield(hdu, :cards), tally(getfield(hdu, :data))
+    #  (a GCOUNT that is given twice is that of the data)
+    (groups in countcopies(cards, "GCOUNT") ? groups : keyvalue(cards, "GCOUNT", groups), datasize(cards, 2)...)
+end
 
 #  The random groups that are read from a file, memory-mapped (see `mapdata`), whose data are a named tuple of the parameters and the array of a
 #  group, in the order of the groups, the array that is read, as the data of a file that is read by `read` are, and the values are those that are read.
@@ -1446,3 +1494,6 @@ end
 function namedata(::Type{Random}, data::AbstractArray{<:Tuple}, fields, format::DataFormat)
     [(; [Symbol(fields[j].name) => data[k][j] for j ∈ 1:format.param]..., data = data[k][end]) for k ∈ 1:format.group]
 end
+
+#  cfitsio takes the counts of the groups in upper case only
+lowered(::Type{Random}) = ("GCOUNT", "PCOUNT")

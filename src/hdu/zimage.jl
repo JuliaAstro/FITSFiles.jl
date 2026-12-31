@@ -100,6 +100,20 @@ function verify!(standard::Standard, ::Type{ZImage}, cards::Cards, mankeys::Abst
     cards
 end
 
+#  cfitsio does not open a compressed image with a seed of the dither that is not from 1 to ZRANDOMLENGTH, whether or not the values are
+#  dithered, nor one with an axis of no pixels whose tiles are of 1 pixel or less, which then has no rows of tiles
+function verifyranges(::Type{ZImage}, mankeys::AbstractDict, reskeys::AbstractDict)
+    seed = get(reskeys, "ZDITHER0", nothing)
+    seed isa Integer && !(seed in 1:ZRANDOMLENGTH) && refuse("whose ZDITHER0, $seed, is not from 1 to $ZRANDOMLENGTH")
+    for d in 1:get(mankeys, "ZNAXIS", 0)
+        extent = get(() -> get(reskeys, "ZNAXIS$d", nothing), mankeys, "ZNAXIS$d")
+        #  (the tiles are the rows of the image if the header does not have their size)
+        tile = get(reskeys, "ZTILE$d", d == 1 ? extent : 1)
+        extent isa Integer && tile isa Integer && extent == 0 && tile <= 1 &&
+            refuse("whose ZNAXIS$d is 0 and whose ZTILE$d is $tile")
+    end
+end
+
 #  The keywords of a compressed image that are mandatory besides those of its table (Sect. 10.1.1), which are anywhere in the header
 mandatory(::Type{ZImage}, mankeys::AbstractDict) = (header = "a compressed image", section = "Sect. 10.1.1",
     ordered = (), others = ("ZIMAGE", "ZBITPIX", "ZNAXIS", "ZNAXISn", "ZCMPTYPE"), sequence = ())
@@ -120,7 +134,8 @@ end
 #  The keywords of a compressed image, which are those of the image and of its tiles (Sect. 10.1), besides those of the binary table that holds them
 const ZIMAGETYPES = merge(ARRAYTYPES, Dict{String, Tuple}("ZBITPIX" => INTEGER, "ZNAXIS" => SIZE, "ZNAXISn" => SIZE, "ZPCOUNT" => SIZE,
     "ZGCOUNT" => SIZE, "ZTILEn" => SIZE, "ZDITHER0" => INTEGER, "ZBLANK" => INTEGER,
-    "ZSIMPLE" => LOGICAL, "ZEXTEND" => LOGICAL, "ZBLOCKED" => LOGICAL, "ZTENSION" => TEXT, "ZHECKSUM" => TEXT, "ZDATASUM" => TEXT))
+    "ZSIMPLE" => LOGICAL, "ZEXTEND" => LOGICAL, "ZBLOCKED" => LOGICAL, "ZTENSION" => TEXT, "ZHECKSUM" => TEXT, "ZDATASUM" => TEXT,
+    "ZQUANTIZ" => TEXT, "ZMASKCMP" => TEXT))
 keywords(::Type{ZImage}) = ZIMAGETYPES
 
 #  The PCOUNT and the GCOUNT of an IMAGE extension (Sect. 7.1.1)
@@ -320,7 +335,8 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     parameters = Dict{String, Any}()
     names = placednames(algorithm)
     for k in 1:ZPARAMETERS
-        named = haskey(reskeys, "ZNAME$k")
+        #  (a name without a value is not given)
+        named = !ismissing(get(reskeys, "ZNAME$k", missing))
         placed = !named && k <= length(names) && haskey(reskeys, "ZVAL$k")
         named || placed || (k < length(names) ? continue : break)
         placed && @problem "ZNAME$k is missing, but it is the name of the parameter of ZVAL$k (Sect. 10.1.2). It is read as '$(names[k])', the " *
@@ -330,7 +346,7 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
         #  (cfitsio takes the names of the parameters in either case)
         parameters[named ? word(reskeys, "ZNAME$k"; anycase = true) : names[k]] = numeric(get(reskeys, "ZVAL$k", nothing))
     end
-    quantization = haskey(reskeys, "ZQUANTIZ") ? word(reskeys, "ZQUANTIZ") : "NO_DITHER"
+    quantization = ismissing(get(reskeys, "ZQUANTIZ", missing)) ? "NO_DITHER" : word(reskeys, "ZQUANTIZ")
     message = "ZQUANTIZ is $(repr(quantization)), but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1)."
     #  (the header of an image whose quantization is not known is read, and its bytes are copied, but the values that are quantized with it cannot be decompressed)
     #  (NONE is that of cfitsio, which `verify` says for :fitsv4)
@@ -341,7 +357,7 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     image = FieldFormat(Image, DataFormat(type, prod(shape), shape, 0, 1, 0), reskeys, data)
     blank = get(reskeys, "ZBLANK", nothing)
     #  The algorithm of the masks of the undefined pixels, which are compressed without loss (Sect. 10.2.2)
-    maskcompression = haskey(reskeys, "ZMASKCMP") ? word(reskeys, "ZMASKCMP") : nothing
+    maskcompression = ismissing(get(reskeys, "ZMASKCMP", missing)) ? nothing : word(reskeys, "ZMASKCMP")
     isnothing(maskcompression) || maskcompression in ZMASKALGORITHMS ||
         @problem "ZMASKCMP is $(repr(maskcompression)), but it is one of $(join(ZMASKALGORITHMS, ", ", " or ")), the algorithms without loss (Sect. 10.2.2). It is read as it is, but an image that has masks cannot be decompressed."
     ZImageField(table, image, shape, tile, algorithm, parameters, quantization, isint(get(reskeys, "ZDITHER0", ZSEED)) ? Int(get(reskeys, "ZDITHER0", ZSEED)) : ZSEED, isint(blank) ? Int(blank) : nothing, maskcompression)
@@ -873,6 +889,10 @@ places(::Type{ZImage}) = TABLEPLACES
 tabless(::Type{ZImage}) = (TABLETABS..., "ZBITPIX", "ZNAXIS", "ZNAXISn", "ZVALn")
 crashing(::Type{ZImage}) = CRASHTABS
 capitalized(::Type{ZImage}) = ("TFORM",)
+untabbed(::Type{ZImage}) = ("TFORMn", "ZCMPTYPE", "ZQUANTIZ")
+lowered(::Type{ZImage}) = ("ZIMAGE",)
+misled(::Type{ZImage}) = ("ZIMAGE", "ZDITHERn")
+arrayed(::Type{ZImage}) = false
 
 function needed(::Type{ZImage}, mankeys::AbstractDict, reskeys::AbstractDict)
     algorithm = uppercase(strip(string(get(() -> get(reskeys, "ZCMPTYPE", ""), mankeys, "ZCMPTYPE"))))
@@ -886,14 +906,20 @@ const SCALECOLUMNS = ("ZSCALE",)
 
 function verifynames(::Type{ZImage}, cards::Cards)
     for card in cards
-        indexed(card.key) == "TTYPEn" && !inplace(card, card.key) || continue
+        indexed(card.key) == "TTYPEn" && (!inplace(card, card.key) || led(card)) || continue
         name = uppercase(strip(string(card.value)))
-        name in NEEDEDCOLUMNS && refuse("whose keyword $(card.key), of the column $name, is in lower case")
-        name in SCALECOLUMNS && @warn "The keyword $(card.key), of the column $name, is in lower case, so CFITSIO reads other values. It is read as it is."
+        name in NEEDEDCOLUMNS && refuse("whose keyword $(card.key), of the column $name, is in lower case or has a tab before its value")
+        name in SCALECOLUMNS && @warn "The keyword $(card.key), of the column $name, is in lower case or has a tab before its value, " *
+            "so CFITSIO reads other values. It is read as it is."
     end
 end
 
 verifywidth(::Type{ZImage}, mankeys::AbstractDict, reskeys::AbstractDict) = verifywidth(Bintable, mankeys, reskeys)
+#  Its PCOUNT is that of a binary table
+infer!(::Type{ZImage}, mankeys::AbstractDict, reskeys::AbstractDict, io::IO) = infer!(Bintable, mankeys, reskeys, io)
+recount!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, data) = recount!(Bintable, cards, mankeys, reskeys, data)
+complete!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, format::DataFormat) = complete!(Bintable, cards, mankeys, format)
+recounted(::Type{ZImage}, cards::Cards, format::DataFormat) = recounted(Bintable, cards, format)
 #  (the sums of the image that was read are not those of the data that were changed)
 outdate(::Type{ZImage}, cards::Cards) = unsum(cards)
 level(gzip::Gzip) = gzip.level
@@ -1065,7 +1091,7 @@ function headercompression(standard::Standard, cards::Cards, type::Type, values:
     parameters = Dict{String, Any}()
     names = placednames(algorithm)
     for k in 1:ZPARAMETERS
-        named = haskey(cards, "ZNAME$k")
+        named = haskey(cards, "ZNAME$k") && !ismissing(cards["ZNAME$k"])
         named || (k <= length(names) && haskey(cards, "ZVAL$k")) || (k < length(names) ? continue : break)
         parameters[named ? headerword(cards, "ZNAME$k", "") : names[k]] = numeric(get(cards, "ZVAL$k", nothing))
     end
