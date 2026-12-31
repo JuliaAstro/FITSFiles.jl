@@ -63,8 +63,8 @@ const ZTABLETYPES = Dict{String, Tuple}("ZNAXIS" => SIZE, "ZNAXISn" => SIZE, "ZP
 keywords(::Type{ZTable}) = ZTABLETYPES
 
 #  The keywords that describe the compressed table are integers (Sect. 10.3.1), and the header is that of a binary table
-function verify!(::Type{ZTable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    cards = verify!(Bintable, cards, keptheap(mankeys, reskeys) ? filter(pair -> pair.first != "THEAP", mankeys) : mankeys, reskeys)
+function verify!(standard::Standard, ::Type{ZTable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+    cards = verify!(standard, Bintable, cards, keptheap(mankeys, reskeys) ? filter(pair -> pair.first != "THEAP", mankeys) : mankeys, reskeys)
     #  (a table has two axes, which a compressed table does not have a keyword for)
     axes_ = Dict{AbstractString, ValueType}("ZNAXIS" => 2)
     verifytypes!(keywords(ZTable), axes_, mankeys, reskeys)
@@ -96,9 +96,6 @@ verifyunused(::Type{ZTable}, cards::Cards) = verifyunused(Bintable, cards)
 #  The format of the data on the disk is that of a binary table
 DataFormat(::Type{ZTable}, data::Union{Missing, AbstractArray, NamedTuple, Tuple}, mankeys::Dict{S, V}) where {S <: AbstractString, V <: ValueType} = DataFormat(Bintable, missing, mankeys)
 verify!(::Type{ZTable}, cards::Cards, format::DataFormat, mankeys::AbstractDict) = verify!(Bintable, cards, format, mankeys)
-
-#  The data of a `ZTable` are first made a `Bintable` (see `keywordcards!`), whose cards are verified, so they are not verified again
-verifymade(::Type{ZTable}, cards::Cards) = nothing
 
 function FieldFormat(::Type{ZTable}, format::DataFormat, reskeys::Dict{S, V}, data::Union{Missing, AbstractArray, NamedTuple, Tuple}; kwds...) where {S <: AbstractString, V <: ValueType}
     table = FieldFormat(Bintable, format, reskeys, missing; kwds...)
@@ -198,7 +195,7 @@ said(algorithm::AbstractString) = algorithm == UNSAID ? "is missing" : "is $(rep
 isvariable(form) = form isa AbstractString && occursin(r"^\s*\d*[PQ]", form)
 
 #  RICE_1 is for the integers that the standard that is followed compresses by it (see `isrice`), whose bytes are read all the same
-function verify(::Type{ZTable}, cards::Cards, fields::ZTableField, standard::Standard)
+function verify!(standard::Standard, ::Type{ZTable}, cards::Cards, fields::ZTableField)
     for (j, (field, algorithm)) in enumerate(zip(fields.fields, fields.algorithms))
         algorithm == "RICE_1" && !(isnothing(field.pntr) && isempty(field.slice)) && !isrice(field.type, standard) &&
             @warn "ZCTYP$j is 'RICE_1', but the column $j has the type $(field.type), and $(ricetypes(standard)). It is read as it is."
@@ -835,12 +832,9 @@ function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, standard::Un
     if isnothing(lazysource(data)) && !ismissing(data)
         cards = writewcs(ZTable, restate(hdu), getfield(hdu, :wcs))
         mankeys, reskeys = getreservedkeys(cards)
-        tolerate!(mankeys, reskeys, target)
-        disuse!(mankeys, reskeys, cards, target)
-        cards = follow(verify!, target, ZTable, cards, mankeys, reskeys)
-        format = DataFormat(ZTable, missing, mankeys)
-        cards = verify!(ZTable, cards, format, mankeys)
-        fields = FieldFormat(ZTable, format, reskeys, data)
+        cards, format, fields = verify!(ZTable, cards, mankeys, reskeys; standard = target, path = Compressing()) do format
+            FieldFormat(ZTable, format, reskeys, data)
+        end
         #  the table that is compressed is written as the table of the data, whose header says the structure of the compressed table
         buffer = IOBuffer()
         #  (the table gives only the bytes of the values, so its cards are those that the values are read with)
@@ -864,8 +858,7 @@ function writehdu(io::IO, hdu::HDU{ZTable}; checksum::Bool = false, standard::Un
         for j in 1:length(ufields.fields) cards["ZFORM$j"] = ureskeys["TFORM$j"] end
         haskey(umankeys, "THEAP") ? (cards["ZTHEAP"] = umankeys["THEAP"]) : haskey(cards, "ZTHEAP") && popat!(cards, "ZTHEAP")
         kards, bytes = compresstable(ufields, record!(cards, target), table, target)
-        verifyhierarch(kards, target)
-        verifyrecords(kards, target)
+        verify!(kards; standard = target)
         length(bytes) % BLOCKLEN == 0 || (bytes = vcat(bytes, zeros(UInt8, BLOCKLEN - length(bytes) % BLOCKLEN)))
         if outdated(kards, getfield(hdu, :data), checksum)
             buffer = IOBuffer()

@@ -910,8 +910,8 @@ function verifygroupsize(mankeys::AbstractDict)
         "values) is more than $(typemax(Int)) bytes."))
 end
 
-function verify!(::Type{Random}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Random, cards,
+function verify!(standard::Standard, ::Type{Random}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+    cards = invoke(verify!, Tuple{Standard, Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, standard, Random, cards,
         mankeys, reskeys)
     #  The keywords that describe the array of a group (Sect. 4.4.2.5), and the keywords of the primary header, which is the
     #  header of random groups

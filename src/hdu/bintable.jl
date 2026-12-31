@@ -386,10 +386,10 @@ keywords(::Type{Bintable}) = BINTABLETYPES
 
 verifytime(::Type{Bintable}, cards) = verifytime(cards; table = true)
 
-function verify!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+function verify!(standard::Standard, ::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     #  A header that is being created does not have the keywords yet, and is arranged when it is created.
     created = !haskey(mankeys, "XTENSION")
-    cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Bintable, cards,
+    cards = invoke(verify!, Tuple{Standard, Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, standard, Bintable, cards,
         mankeys, reskeys)
     verifyrows(Bintable, mankeys)
     verifysize(Bintable, mankeys)

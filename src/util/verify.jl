@@ -2,8 +2,124 @@
 
 #  The verify functions of one type of HDU are in the file of that type of HDU in src/hdu
 
+
+####    The verification of an HDU, which every read, write, and creation calls
+
+#  What a header is verified for, which says the checks that are run: a header that is read, or written, or whose compressed table is written, or that an
+#  HDU is made with
+abstract type Path end
+struct Reading <: Path end
+struct Writing <: Path end
+struct Compressing <: Path end
+struct Making <: Path end
+
 """
-    verify!(type, cards, mankeys, reskeys)
+    verify!(fieldsof, type, cards, mankeys, reskeys; standard, path, source = missing)
+
+Verify the header of an HDU of the type `type`, which is read, written, or made, as `path` says, where `source` is the stream that it is read from, or
+its data. `fieldsof(format)` creates the fields of the data format. Return the cards, the format, the fields, and whether mandatory keywords were
+inferred from the stream.
+"""
+function verify!(fieldsof::Function, type::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict;
+	standard::Standard, path::Path, source = missing)
+	inferred = repair!(standard, path, type, cards, mankeys, reskeys, source)
+	cards, format = examine!(standard, path, type, cards, mankeys, reskeys, source)
+	cards = verify!(type, cards, format, mankeys)
+	fields = fieldsof(format)
+	conclude!(standard, path, type, cards, mankeys, reskeys)
+	(cards, format, fields, inferred)
+end
+
+#  The keywords that are read before the type of HDU is known, which they say
+function verify!(cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict; standard::Standard)
+	disclaim!(mankeys, cards)
+	tolerate!(mankeys, reskeys, standard)
+end
+
+#  The cards that an HDU of the type is made with without data
+verify!(type::Type{<:AbstractHDU}, cards::Cards; standard::Standard) = verifylayout(type, cards, standard)
+
+#  The records of cards that are made to be written
+function verify!(cards::Cards; standard::Standard)
+	verifyhierarch(cards, standard)
+	verifyrecords(cards, standard)
+end
+
+#  What is changed, or found, before the values are verified. Return whether mandatory keywords were inferred from the stream
+function repair!(standard::Standard, ::Reading, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, io::IO)
+	disuse!(mankeys, reskeys, cards, standard)
+	inferred = infer!(type, mankeys, reskeys, io)
+	verifyparamcount(type, io, mankeys)
+	inferred
+end
+
+function repair!(standard::Standard, ::Writing, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, data)
+	verifyhierarch(cards, standard)
+	verify!(cards, mankeys, reskeys; standard)
+	disuse!(mankeys, reskeys, cards, standard)
+	recount!(type, mankeys, reskeys, data)
+	false
+end
+
+function repair!(standard::Standard, ::Compressing, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, ::Missing)
+	tolerate!(mankeys, reskeys, standard)
+	disuse!(mankeys, reskeys, cards, standard)
+	false
+end
+
+function repair!(standard::Standard, ::Making, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, ::Missing)
+	verifyhierarch(cards, standard)
+	tolerate!(mankeys, reskeys, standard)
+	false
+end
+
+function repair!(standard::Standard, ::Making, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, data)
+	verifymade(type, cards, standard)
+	false
+end
+
+#  The verify! of the type of HDU, and the data format of the keywords, or of the data that an HDU is made of. Return the cards and the format
+function examine!(standard::Standard, ::Path, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, source)
+	cards = follow(verify!, standard, standard, type, cards, mankeys, reskeys)
+	(cards, DataFormat(type, missing, mankeys))
+end
+
+#  (a header of a file can have the parameters and groups of cfitsio, see `regroup!`)
+function examine!(standard::Standard, ::Union{Reading, Writing}, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, source)
+	groups = regroup!(standard, type, mankeys)
+	cards = follow(verify!, standard, standard, type, cards, mankeys, reskeys)
+	restore!(mankeys, groups)
+	(cards, DataFormat(type, missing, mankeys))
+end
+
+function examine!(standard::Standard, ::Making, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, data::Union{AbstractArray, Tuple, NamedTuple})
+	format = DataFormat(type, data, mankeys, reskeys)
+	follow(verifycards!, standard, type, cards, mankeys, reskeys, format)
+	(cards, format)
+end
+
+#  The checks of the records and of the whole header, after those of the values
+conclude!(::Standard, ::Path, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict) = nothing
+
+function conclude!(standard::Standard, ::Writing, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+	verifyrecords(cards, standard)
+	verifyunused(type, cards)
+end
+
+function conclude!(standard::Standard, ::Reading, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+	verifyrecord(type, cards, standard)
+	verifyhierarch(cards, standard)
+	verifyrecords(cards, standard)
+	verifyunused(type, cards)
+	verifyconventions(cards, standard)
+	reject(standard, type, cards, mankeys, reskeys)
+end
+
+
+####    The verify! of the values of the keywords
+
+"""
+    verify!(standard, type, cards, mankeys, reskeys)
 
 Verify the values of the mandatory and reserved keywords of a header, `mankeys` and `reskeys`, before
 the data format is created from them. Return the cards. A verify! method of an HDU type corrects the cards and the
@@ -15,7 +131,7 @@ the XTENSION value is not padded.
 The verify! methods that also have a data format argument are for the HDU types that create
 the format from data and then correct the header to match the data.
 """
-function verify!(type::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+function verify!(standard::Standard, type::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
 	verifytypes!(keywords(type), mankeys, reskeys)
 	verifymandatory(type, cards, mankeys, reskeys)
 	verifyrange(cards)
@@ -904,13 +1020,13 @@ function verifycardkeys(type::Type, cards::Cards, mankeys::AbstractDict, reskeys
 	keys = madekeys(mankeys)
 	#  (BITPIX is that of the data, which BLANK is a value of)
 	haskey(TYPE2BITS, format.type) && (keys["BITPIX"] = TYPE2BITS[format.type])
-	verify!(type, cards, keys, reskeys)
+	verify!(governing(), type, cards, keys, reskeys)
 	verifyunused(type, cards)
 end
 
 #  The checks of every header, without those of the structure of its type, which is made from the data
 function verifycommon(type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-	invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, type, cards, madekeys(mankeys), reskeys)
+	invoke(verify!, Tuple{Standard, Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, governing(), type, cards, madekeys(mankeys), reskeys)
 	verifyunused(type, cards)
 end
 

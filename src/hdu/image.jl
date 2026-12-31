@@ -57,8 +57,8 @@ mandatory(::Type{Image}, mankeys::AbstractDict) = (header = "an IMAGE extension"
 #  (verifywcs verifies the time keywords)
 verifytime(::Type{Image}, cards) = nothing
 
-function verify!(::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Image, cards,
+function verify!(standard::Standard, ::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+    cards = invoke(verify!, Tuple{Standard, Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, standard, Image, cards,
         mankeys, reskeys)
     verifyarray(Image, mankeys, reskeys)
     verifywcs(cards)

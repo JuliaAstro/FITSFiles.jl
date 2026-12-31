@@ -88,8 +88,8 @@ struct ZImageField <: AbstractField
 end
 
 #  The keywords that describe the compressed image are integers (Sect. 10.1), and the header is that of a binary table
-function verify!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    cards = verify!(Bintable, cards, mankeys, reskeys)
+function verify!(standard::Standard, ::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+    cards = verify!(standard, Bintable, cards, mankeys, reskeys)
     verifytypes!(keywords(ZImage), mankeys, reskeys)
     verifymandatory(ZImage, cards, mankeys, reskeys)
     verifyaxes(mankeys, reskeys)
@@ -217,7 +217,7 @@ end
 
 #  What of the header of a compressed image is that of one standard only is said when it is read with the other. An integer image whose undefined pixels cfitsio takes from ZBLANK is read as
 #  cfitsio reads it, which is said too, and the Rice of 64-bit integers, which cfitsio does not have, is read as the standard has it
-function verify(::Type{ZImage}, cards::Cards, fields::ZImageField, standard::CFITSio)
+function verify!(standard::CFITSio, ::Type{ZImage}, cards::Cards, fields::ZImageField)
     bytepix = get(fields.parameters, "BYTEPIX", nothing)
     canonical(standard, fields.algorithm) == "RICE_1" && bytepix isa Integer && bytepix > ricelimit(standard) &&
         @warn "BYTEPIX is $bytepix, but cfitsio has no Rice of 64-bit integers. It is read as the standard has it (Table 37)."
@@ -238,7 +238,7 @@ function verify(::Type{ZImage}, cards::Cards, fields::ZImageField, standard::CFI
 end
 
 #  What cfitsio has and the standard does not is not read as cfitsio reads it (the block sizes of Rice are read all the same, since the tiles have no other meaning)
-function verify(::Type{ZImage}, cards::Cards, fields::ZImageField, ::FITSv4)
+function verify!(::FITSv4, ::Type{ZImage}, cards::Cards, fields::ZImageField)
     algorithm, parameters = fields.algorithm, fields.parameters
     haskey(ZALIASES, algorithm) &&
         @warn "ZCMPTYPE is $(repr(algorithm)), the name that cfitsio has for $(ZALIASES[algorithm]), which is not a value of Table 36 of the standard. The image cannot be decompressed with standard = :fitsv4."
@@ -758,7 +758,7 @@ end
 #  The keywords of the table are made when it is written (the structure of the table is that of the tiles that are made then), so the cards of an HDU that is made from an image have those of
 #  the table of its tiles with no values, which are its structure
 function createcards!(::Type{ZImage}, format::DataFormat, fields::ZImageField, cards::Cards; standard::Union{Symbol, Nothing} = nothing, kwds...)
-    verify(ZImage, cards, fields, Standard(ZImage, cards, standard))
+    verify!(Standard(ZImage, cards, standard), ZImage, cards, fields)
     offsetcards!(cards, fields.image)
 end
 scalecards!(::Type{ZImage}, cards::Cards, data::ScaledArray) = scalecards!(Image, cards, data)
@@ -1467,13 +1467,10 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
     if isnothing(lazysource(image)) && !ismissing(image)
         cards = writewcs(ZImage, getfield(hdu, :cards), getfield(hdu, :wcs))
         mankeys, reskeys = getreservedkeys(cards; unchecked = !get(kwds, :check, true))
-        tolerate!(mankeys, reskeys, target)
-        disuse!(mankeys, reskeys, cards, target)
-        cards = follow(verify!, target, ZImage, cards, mankeys, reskeys)
-        format = DataFormat(ZImage, missing, mankeys)
-        cards = verify!(ZImage, cards, format, mankeys)
         #  (the undefined values of the data are those of the standard of the HDU, whatever that of the write is)
-        fields = adopt(getfield(hdu, :standard), FieldFormat(ZImage, format, reskeys, image))
+        cards, format, fields = verify!(ZImage, cards, mankeys, reskeys; standard = target, path = Compressing()) do format
+            adopt(getfield(hdu, :standard), FieldFormat(ZImage, format, reskeys, image))
+        end
         stored = image
         if image isa ScaledArray && unscaled(target, cards)
             @warn "cfitsio does not use the BSCALE and BZERO of a quantized floating-point image, so the physical values are compressed, without them."

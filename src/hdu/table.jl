@@ -239,10 +239,10 @@ verifytime(::Type{Table}, cards) = verifytime(cards; table = true)
 
 verifyunused(::Type{Table}, cards::Cards) = verifyarraykeys(cards, "TABLE")
 
-function verify!(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+function verify!(standard::Standard, ::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     #  A header that is being created does not have the keywords yet, and is arranged when it is created.
     created = !haskey(mankeys, "XTENSION")
-    cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Table, cards,
+    cards = invoke(verify!, Tuple{Standard, Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, standard, Table, cards,
         mankeys, reskeys)
     verifyrows(Table, mankeys)
     verifysize(Table, mankeys)
