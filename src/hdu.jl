@@ -1286,7 +1286,7 @@ end
 ####    Generic IO Functions
 
 #  The number of bytes that are left to read in `io`, or the largest integer if they are not known.
-unreadbytes(io::IOBuffer) = bytesavailable(io)
+unreadbytes(io::Base.GenericIOBuffer) = bytesavailable(io)
 unreadbytes(io::IOStream) = filesize(io) - position(io)
 unreadbytes(io::IO) = typemax(Int)
 

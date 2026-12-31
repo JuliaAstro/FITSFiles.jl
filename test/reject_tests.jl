@@ -408,6 +408,15 @@ using Logging: with_logger, NullLogger
         @test_logs (:warn, r"CFITSIO reads other values") match_mode = :any fits(IOBuffer(changed(change, bytes)))
     end
 
+    #  a buffer over a view is in memory, so its length is known
+    @testset "random groups without $gone in a buffer over a view" for (gone, G, message) in (
+            ("GCOUNT", 700, r"up to the last byte of the data that is not zero"), ("PCOUNT", 1440, r"the size of the data fits"))
+        file = groups(G, 2, 3; named = false, missing_ = (gone,))
+        hdus = @test_logs (:warn, message) match_mode = :any fits(IOBuffer(view(file, 1:length(file))))
+        @test size(hdus[1]) == (G, 3)
+        @test rewritten(hdus; check = false) == file
+    end
+
     #  a `Base.Filesystem.File` does not say how many bytes are left in it
     @testset "random groups without $gone in a stream of unknown length" for (gone, groups_, message) in (
             ("GCOUNT", 1, r"It is read as 1, as cfitsio reads it"), ("PCOUNT", 3, r"the number of the last PTYPEn"))
