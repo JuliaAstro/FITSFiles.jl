@@ -380,6 +380,35 @@
     end
 
     #  setvalue! of a commentary card needs a string, and an END card has no value.
+    @testset "setvalue! of a record that the standard does not read" begin
+        #  (rpad counts no width for a tab)
+        record(text) = text * " "^(80 - ncodeunits(text))
+        unread(text) = Base.CoreLogging.with_logger(() -> parse(Card, record(text); standard = :fitsv4), Base.CoreLogging.NullLogger())
+        for (text, value, comment) in (("OBJECT  = 'm31", "m33", ""), ("OBJECT  = 'm31", 5, ""),
+                ("NAXIS1  =                    4\t / width", 7, "width"), ("object  = 5 / c", 2.5, "c"))
+            card = unread(text)
+            @test FITSFiles.typename(card) == FITSFiles.Invalid
+            new = FITSFiles.setvalue!(card, value)
+            @test new.value == value && new.comment == comment && new.key == uppercase(card.key)
+            @test ncodeunits(repr(new)) == 80 && parse(Card, repr(new); standard = :fitsv4).value == value
+        end
+        card = unread("OBJECT  = 'm31")
+        @test FITSFiles.setvalue!(card, card.value) === card
+        @test_throws ArgumentError FITSFiles.setvalue!(unread("KEY WORD= 5"), 7)
+
+        #  the header that is written has records of 80 characters, and the others as they were
+        records = record.(["SIMPLE  =                    T", "BITPIX  =                    8", "NAXIS   =                    0",
+            "OBJECT  = 'm31", "OBSERVER= 'x", "END"])
+        bytes = Vector{UInt8}(codeunits(rpad(join(records), 2880)))
+        hdus = Base.CoreLogging.with_logger(() -> fits(IOBuffer(bytes); standard = :fitsv4), Base.CoreLogging.NullLogger())
+        hdus[1].cards["OBJECT"] = "m33"
+        buffer = IOBuffer()
+        Base.CoreLogging.with_logger(() -> write(buffer, hdus; check = false), Base.CoreLogging.NullLogger())
+        written = String(take!(buffer))
+        @test ncodeunits(written) == 2880
+        @test written[241:320] == record("OBJECT  = 'm33'") && written[321:400] == records[5]
+    end
+
     @testset "setvalue! of the wrong type" begin
         @test_throws ArgumentError FITSFiles.setvalue!(Card("COMMENT", "a"), 1.5)
         @test_throws ArgumentError FITSFiles.setvalue!(Card("HISTORY", "a"), true)

@@ -82,6 +82,7 @@
 
 ### Fixed
 
+- A new value of a card whose record the standard does not read makes a normal card, with the comment of the record if it can be read. A number could not be written, and a string was written as a record of the wrong length, which corrupted the file.
 - A tab after the keyword of a `COMMENT`, or of a card read with `standard = :fitsv4`, was lost when the header was written.
 - A record that begins `CONTINUE= ` was a value of the keyword `CONTINUE`. It is commentary, and with `:fitsv4` invalid.
 - A card with a byte that is not ASCII and a tab at the end lost the tab when it was written.

@@ -48,6 +48,7 @@ the default of a layout keyword is the layout of the card.
   that fits, or at any character if `nothing`.
 
 The card is replaced by the new card when a layout keyword is given, even if the value is the same.
+A card whose record the standard does not read is replaced by a normal card of the value, with the comment of the record if it can be read.
 """
 function setvalue!(card::Card, value::ValueInput; fixed::Union{Bool, Nothing} = nothing,
 	append::Bool = false, slash::Union{Integer, Nothing} = nothing,
@@ -134,6 +135,13 @@ function setvalue!(card::Card, value::ValueInput; fixed::Union{Bool, Nothing} = 
 		end
 	end
 	card
+end
+
+#  A record that the standard does not read cannot hold a new value as it is, so it becomes a normal card, with the comment of a lenient reading
+function setvalue!(card::Card{Invalid}, value::ValueInput; kwds...)
+	isequal(value, card.value) && isempty(kwds) && return card
+	comment = silence(() -> readcard(card_image(card); standard = Standard(LENIENT; lenient = true)).comment)
+	Card(card.key, value, asciify(comment); kwds...)
 end
 
 """
