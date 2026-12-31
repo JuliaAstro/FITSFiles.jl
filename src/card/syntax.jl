@@ -98,9 +98,12 @@ const BITPIX = "BITPIX"
 const NAXIS = "NAXIS"
 const PCOUNT = "PCOUNT"
 const GCOUNT = "GCOUNT"
-#  The logical values (Sect. 4.2.2)
+#  The logical values (Sect. 4.2.2), and the words that CFITSIO reads as them
 const TRUE = "T"
 const FALSE = "F"
+const TRUEWORD = "TRUE"
+const FALSEWORD = "FALSE"
+const TRUTHS = (TRUE, TRUEWORD)
 
 #  The keyword fields of commentary and END, and the beginnings of the records of HIERARCH and CONTINUE
 const COMMENTFIELD = rpad(COMMENT, KEYLENGTH)
@@ -144,8 +147,8 @@ const CONTROL_CHARS = Regex("[" * CONTROLSET * "]")
 const LEADING = "^ *"
 const QUOTEDCHARS = "(?:[^']|'')*"
 const OPEN_STRING_RE = Regex(LEADING * QUOTE)
-const CLOSED_STRING_RE = Regex(LEADING * QUOTE * QUOTEDCHARS * QUOTE)
-const LOWER_LOGICAL_RE = Regex(LEADING * "[" * lowercase(TRUE * FALSE) * "](?= *(?:/|\$))")
+#  (possessive, so that two quotes are not taken as a closing quote)
+const CLOSED_STRING_RE = Regex(LEADING * QUOTE * QUOTEDCHARS * "+" * QUOTE)
 
 #  The parts of the patterns of keywords
 anycase(pattern) = "(?i:" * pattern * ")"
@@ -225,16 +228,17 @@ const NON_ASCII_TEXT = Regex("[^" * PRINTABLESET * "]")
 #  Note that a non-greedy match is done for a string, since a greedy
 #  match will find a single-quote after the comment separator
 #  resulting in an incorrect match.
-#  regex for a FSC real number substring that has a lower case exponent letter, which is
-#  not allowed by the standard but is valid FORTRAN.
-const NUMBER_LOWER_STR = SIGN * MANTISSA * "(?:[" * DEXPONENT * EXPONENT * lowercase(DEXPONENT) * lowercase(EXPONENT) * "]" * EXPONENTDIGITS * ")?"
+#  The exponent letters of the other standards may be in lower case, which the FITS Standard does not allow
+const ANYLETTERS = DEXPONENT * EXPONENT * lowercase(DEXPONENT * EXPONENT)
+const NUMBER_ANYCASE = SIGN * MANTISSA * "(?:[" * ANYLETTERS * "]" * EXPONENTDIGITS * ")?"
 
 #  The parts of the patterns of a value field: its string, logical value, numbers, and comment
 const STRINGCHARS = "(?:[ -&(-~]|''|)*?"
 const FIELDEND = "(?=\$|/| )"
 const LOGICALFIELD = "(?<bool>[" * FALSE * TRUE * "])|"
 numberfield(number) = "(?<numr>" * number * ")|"
-complexfield(number) = "(?<cplx>\\( *(?<real>" * number * ") *, *(?<imag>" * number * ") *\\))|"
+complexgroup(number) = "(?<cplx>\\( *(?<real>" * number * ") *, *(?<imag>" * number * ") *\\))"
+complexfield(number) = complexgroup(number) * "|"
 const MISSINGFIELD = "(?<miss> *)"
 const SLASHFIELD = "(?<slash>/)? *"
 const COMMENTTEXT = "(?<comment>[!-~][ -~]*?)?(?= *\$) *\$"
@@ -253,9 +257,45 @@ hierarchfsc(number) = Regex(
 	") *" * SLASHFIELD * COMMENTTEXT)
 
 const VALUE_FSC_2    = valuefsc(NUMBER_FSC_STR_2)
-const VALUE_LOWER    = valuefsc(NUMBER_LOWER_STR)
 const HIERARCH_FSC   = hierarchfsc(NUMBER_FSC_STR_2)
-const HIERARCH_LOWER = hierarchfsc(NUMBER_LOWER_STR)
+
+#  The value fields of CFITSIO and of what can be interpreted have the groups of those of the FITS Standard, but their comment need not have a slash.
+#  (Their tabs are spaces when they are matched, see `blanked`)
+const TEXTEND = " *\\z"
+const TOKENEND = "(?=\\z|[ /])"
+const WORDCHARS = "[A-Za-z0-9]"
+const VALUEENDS = "[A-Za-z0-9.)]"      # the last character of a logical, number, or complex value
+#  Text without a slash after such a value may not begin like more of a number
+const NUMBERLIKE = "(?!" * either("[\\d+.\\-]", "[" * ANYLETTERS * "]" * SIGN * "\\d") * ")"
+const SLASHMARK = " *(?<slash>/) *"
+const PLAINTEXT = "(?<comment>[^ ].*?)?" * TEXTEND
+const LOGICALWORDS = either(TRUEWORD, FALSEWORD, TRUE, FALSE)
+#  A string ends at its first quote that is not one of two
+const CONTINUEDSTRING = QUOTE * "(?>(?:[^']|'')*?(?<ampr>&)? *'(?!'))"
+const PLAINSTRING = QUOTE * "(?>(?:[^']|'')*?'(?!'))"
+const HIERARCH_FIELD = " *(?<key>" * HIERARCH_KEY * ") *(?<equal>=)"
+
+#  A value of CFITSIO ends at a space or a slash, and text after a string or after a space is its comment
+cfitsiofield(string) = " *" * either(
+	"(?<strg>" * string * ")" * TOKENEND,
+	either("(?<bool>" * LOGICALWORDS * ")", "(?<numr>" * NUMBER_ANYCASE * ")") * TOKENEND,
+	complexgroup(NUMBER_ANYCASE),
+	"(?<miss>)(?= *(?:\\z|/))") *
+	either(SLASHMARK, "(?<=') +", "(?<=" * VALUEENDS * ") ++" * NUMBERLIKE, " *(?=\\z)") * PLAINTEXT
+
+#  What can be interpreted has text after any value, and logical values in either case
+lenientfield(string) = " *" * either(
+	"(?<strg>" * string * ")",
+	"(?<bool>" * anycase(LOGICALWORDS) * ")(?!" * WORDCHARS * ")",
+	"(?<numr>" * NUMBER_ANYCASE * ")",
+	complexgroup(NUMBER_ANYCASE),
+	"(?<miss>)") *
+	either(SLASHMARK, "(?<=') ++", "(?<=" * VALUEENDS * ") ++" * NUMBERLIKE, " *(?=\\z)") * PLAINTEXT
+
+const VALUE_CFITSIO    = Regex("^" * cfitsiofield(CONTINUEDSTRING), "s")
+const HIERARCH_CFITSIO = Regex("^" * HIERARCH_FIELD * cfitsiofield(PLAINSTRING), "s")
+const VALUE_LENIENT    = Regex("^" * lenientfield(CONTINUEDSTRING), "s")
+const HIERARCH_LENIENT = Regex("^" * HIERARCH_FIELD * lenientfield(PLAINSTRING), "s")
 
 #  values must be right padded to 8 characters
 const XTENSION_VALUES = ("BINTABLE", "IMAGE", "TABLE")

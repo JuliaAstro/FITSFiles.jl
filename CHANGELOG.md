@@ -38,6 +38,7 @@
 - The `INHERIT` of an extension that is made is immediately after the mandatory keywords. A binary table, and a compressed image or table, with `INHERIT` could not be written.
 - The keyword `strict` of `parse`, `read`, and `fits` is removed, and `standard` says what of a card is read: `strict = true` was `standard = :fitsv4`, and `strict = false` is the default, so a number with a lower case exponent letter is a number and not an invalid card. `fits` and `read` of an `HDU` ignore `strict`, as they do other keywords that they do not have.
 - `parse` warns of a card that does not have the syntax of its standard.
+- With `:cfitsio`, the default, a comment may follow a value without a slash, e.g., `1 text`, and `TRUE` and `FALSE` are logical values, as CFITSIO reads them. Each is written as it was read. `:lenient` reads logical values in any case.
 - `hierarch` in lower case is a HIERARCH keyword with `standard = :lenient` only.
 - A HIERARCH keyword with lower case or dots is a warning, and is refused when it is written, only with `standard = :fitsv4`.
 - A record that cannot be read, or a mandatory keyword that is repeated, is now a warning when it is read, and an error when it is written, unless `check = false`.

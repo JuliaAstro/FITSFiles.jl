@@ -566,7 +566,9 @@
     end
 
     #  the groups of the two HIERARCH regexes are the same
-    @test FITSFiles.groupindexes(FITSFiles.HIERARCH_LOWER) == FITSFiles.groupindexes(FITSFiles.HIERARCH_FSC)
+    for pattern in (FITSFiles.HIERARCH_CFITSIO, FITSFiles.HIERARCH_LENIENT)
+        @test FITSFiles.groupindexes(pattern) == FITSFiles.groupindexes(FITSFiles.HIERARCH_FSC)
+    end
 
     #  a CONTINUE record has spaces in bytes 9 and 10, and a string, otherwise it is commentary text.
     for img in ("CONTINUE  'a' b", "CONTINUE  abc", "CONTINUE  12", "CONTINUE  'a", "CONTINUE   [abc", "CONTINUEx 'a'",
@@ -688,12 +690,15 @@
     #  numbers that are not valid FORTRAN or standard numbers are invalid cards with :cfitsio too.
     for img in ("K       = 1 000", "K       = 1,5", "K       = 1.5.5", "K       = 1.5+3", "K       = 1.0 e3",
                 "K       = 1.0e 3", "K       = 1.0ee3", "K       = + 2.1", "K       = 1.0e", "K       = e3",
-                "K       = 1.0e+", "K       = 1.0f3", "K       = 1.0 d 3", "K       = (1.0e3 2)", "K       = Inf",
+                "K       = 1.0e+", "K       = 1.0f3", "K       = (1.0e3 2)", "K       = Inf",
                 "K       = NaN", "K       = 0x10")
         for standard in (:fitsv4, :cfitsio)
             @test parse(Card, rpad(img, 80); standard) isa Card{Invalid}
         end
     end
+    #  CFITSIO ends a number at a space, so what follows is a comment
+    card = parse(Card, rpad("K       = 1.0 d 3", 80); standard = :cfitsio)
+    @test (card.value, card.comment) == (1.0, "d 3")
     #  A HIERARCH card with an empty value field has a missing value.
     @testset "HIERARCH with undefined value" begin
         for image in ("HIERARCH ESO A =", "HIERARCH ESO A =                  ")
@@ -785,8 +790,12 @@
     #  The offsets of a match are found by the indexes of the named groups, which are the same for
     #  the regexes of the standard and of the lenient parser.
     @testset "regex groups" begin
-        @test FITSFiles.groupindexes(FITSFiles.VALUE_LOWER) == FITSFiles.VALUE_GROUPS
-        @test FITSFiles.groupindexes(FITSFiles.HIERARCH_LOWER) == FITSFiles.HIERARCH_GROUPS
+        for pattern in (FITSFiles.VALUE_CFITSIO, FITSFiles.VALUE_LENIENT)
+            @test FITSFiles.groupindexes(pattern) == FITSFiles.VALUE_GROUPS
+        end
+        for pattern in (FITSFiles.HIERARCH_CFITSIO, FITSFiles.HIERARCH_LENIENT)
+            @test FITSFiles.groupindexes(pattern) == FITSFiles.HIERARCH_GROUPS
+        end
         @test Set(keys(FITSFiles.VALUE_GROUPS)) ==
             Set((:strg, :ampr, :bool, :numr, :cplx, :real, :imag, :miss, :slash, :comment))
         @test Set(keys(FITSFiles.HIERARCH_GROUPS)) ==

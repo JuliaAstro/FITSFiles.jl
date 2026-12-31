@@ -93,7 +93,7 @@ function setvalue!(card::Card, value::ValueInput; fixed::Union{Bool, Nothing} = 
 			type = T{typeof(value)}
 			fixed = something(fixed, f.fixd)
 			lpad = something(lpad, f.slsh > 0 && f.slsh - 1 <= f.vend ? 0 : 1)
-			rpad = something(rpad, max(f.cbeg, f.ubeg) > 0 ? (f.ubeg > 0 ? f.ubeg : f.cbeg) - f.slsh - 1 : 1)
+			rpad = something(rpad, f.slsh > 0 && max(f.cbeg, f.ubeg) > 0 ? (f.ubeg > 0 ? f.ubeg : f.cbeg) - f.slsh - 1 : 1)
 			upad_given, upad = upad, something(upad, f.ubeg > 0 && f.cbeg > 0 ? f.cbeg - f.uend - 1 : 1)
 			#  A units string at the beginning of the comment of a card that is parsed without
 			#  units is replaced by the units of the new value.

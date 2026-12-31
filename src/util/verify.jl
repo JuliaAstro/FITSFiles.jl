@@ -149,7 +149,7 @@ keywordfield(card::Card) = match(KEYWORD_FIELD, bytewise(card_image(card))).matc
 #  keyword by `verifyhierarch`, if the record is one that the reader of the standard reads as that card)
 valued(card::Card, standard::Standard) = typename(card) != Invalid && (adheres(getstandard(card), standard) || strictly(card))
 strictly(card::Card) = typename(card) <: CommentCardType &&
-	basetype(typename(parsecard(card_image(card); strict = true))) == basetype(typename(card))
+	basetype(typename(parsecard(card_image(card)))) == basetype(typename(card))
 #  Commentary text is printable ASCII (Sect. 4.1.2.3), in which cfitsio takes tabs too
 textual(card::Card, standard::Standard) = !(typename(card) <: Union{Comment, History}) || printable(standard, card.value)
 printable(::CFITSio, text) = all(c -> ' ' <= c <= '~' || c == '\t', text)
@@ -568,7 +568,7 @@ function quotednumber(text::AbstractString)
 	text = strip(text)
 	occursin(NUMBERTEXT, text) ? parsenumber(text) : nothing
 end
-const NUMBERTEXT = Regex("^" * NUMBER_LOWER_STR * "\$")
+const NUMBERTEXT = Regex("^" * NUMBER_ANYCASE * "\$")
 
 #  Is `text` a date of the form YYYY-MM-DD, YYYY-MM-DDThh:mm:ss[.sss...], or, before 2000, DD/MM/YY (Sect. 4.4.2.1)?
 function isdatestring(text::AbstractString)

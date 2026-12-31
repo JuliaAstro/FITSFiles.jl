@@ -117,24 +117,19 @@ function formathierarch(key::K, value::V, units, comment::C,
 			padded(replace(value, QUOTE => QUOTES), format.vend-format.vbeg-1) * QUOTE
 	elseif format.vbeg > format.ampr && !ismissing(value)
 		#  The value begins at the index of the image.
-		text = SPACE^(format.vbeg-format.ampr-1) *
-			(isempty(format.vfmt) ? asstring(value, format.expn) : printfmt(format.vfmt, value))
+		text = SPACE^(format.vbeg-format.ampr-1) * asstring(value, format)
 	else
-		text = lpad(isempty(format.vfmt) ? asstring(value, format.expn) : printfmt(format.vfmt, value),
-			format.vend-format.ampr)
+		text = lpad(asstring(value, format), format.vend-format.ampr)
 	end
 	valu = SPACE^format.hpad * padded(key, format.ampr-1-format.hpad) * EQUALS * text
-	padl = SPACE^gaplength(format.slsh, format.vend, format.ampr + ncodeunits(text))
-	slash = format.slsh > 0 ? SLASH : SPACE
+	between = separation(format, format.ampr + ncodeunits(text), comment)
 	if format.ubeg > 0
-		padr = SPACE^max(0, format.ubeg-1 - format.slsh)
 		unts = string(UNITOPEN, unitimage(units, format), UNITCLOSE)
 		padu = SPACE^max(0, format.cbeg-1 - format.uend)
 	else
-		padr = SPACE^max(0, (format.cbeg-1) - format.slsh)
 		unts, padu = "", ""
 	end
-	rpadimage(HIERARCH_START * valu * padl * slash * padr * unts * padu * comment)
+	rpadimage(HIERARCH_START * valu * between * unts * padu * comment)
 end
 
 #  Format History card using only keyword and value.
@@ -185,7 +180,7 @@ function formatvalue(key::K, value::V, units, comment::C,
 
 	#  Fixed format boolean value is at index 30, and a free format value is at the beginning index.
 	padlen = format.fixd ? FIXEDINDEX - 1 : max(0, format.vbeg - 1)
-	value = SPACE^padlen * (value == true ? TRUE : FALSE)
+	value = SPACE^padlen * asstring(value, format)
 	rpadimage(key, value, "", comment, format)
 end
 
@@ -304,6 +299,23 @@ function gaplength(slash::Integer, vend::Integer, extent::Integer)
 	max(min(1, gap), gap - max(0, extent - vend))
 end
 
+#  The text of a value in the form of a format. A logical that was read as a word, e.g., TRUE, is written as it
+asstring(value::ValueType, format::CardFormat) = isempty(format.vfmt) ? asstring(value, format.expn) : printfmt(format.vfmt, value)
+function asstring(value::Bool, format::CardFormat)
+	word = value ? TRUEWORD : FALSEWORD
+	format.vbeg > 0 && format.vend - format.vbeg + 1 == ncodeunits(word) ? word : asstring(value, format.expn)
+end
+
+#  What is between a value, which ends at the index `extent`, and its units or comment: the comment separator and its spaces, or, as some cards that are
+#  read have it, only spaces. A comment that has no place in the format follows a separator
+function separation(format::CardFormat, extent::Integer, comment::AbstractString)
+	start = format.ubeg > 0 ? Int(format.ubeg) : Int(format.cbeg)
+	format.slsh > 0 &&
+		return SPACE^gaplength(format.slsh, format.vend, extent) * SLASH * SPACE^max(0, start - 1 - format.slsh)
+	start > 0 && return SPACE^max(1, start - 1 - max(Int(format.vend), extent))
+	isempty(comment) ? "" : SPACE * SLASH * SPACE
+end
+
 #  Format card for key, value, and comment arguments
 function rpadimage(key::K, value::V, units::U, comment::C, format::F) where
 {K <: AbstractString, V <: AbstractString, U <: AbstractString,
@@ -312,18 +324,15 @@ function rpadimage(key::K, value::V, units::U, comment::C, format::F) where
 	#  Ensure value and comment are properly padded.
 	equal = key == CONTINUE ? SPACE^ncodeunits(EQUAL_TOKEN) : EQUAL_TOKEN
 	valu = padded(value, max(0, (format.vend > CARDLENGTH ? CARDLENGTH : format.vend)))
-	padl = SPACE^gaplength(format.slsh, format.vend, ncodeunits(value))
-	slash = format.slsh > 0 ? SLASH : SPACE
+	between = separation(format, ncodeunits(value), comment)
 	if format.ubeg > 0
-		padr = SPACE^max(0, format.ubeg-1 - format.slsh)
 		unts = string(UNITOPEN, units, UNITCLOSE)
 		padu = SPACE^max(0, format.cbeg-1 - format.uend)
 	else
-		padr = SPACE^max(0, format.cbeg-1 - format.slsh)
 		unts, padu = "", ""
 	end
 	head = format.equl == STANDARDEQUALS ? rpadkey(key) * equal : padded(SPACE^(format.kbeg - 1) * key, format.equl - 1) * EQUALS
-	rpadimage(head * valu * padl * slash * padr * unts * padu * comment)
+	rpadimage(head * valu * between * unts * padu * comment)
 end
 
 #  Format card to 80 bytes by either padding or truncating length, without dividing a character.

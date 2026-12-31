@@ -542,6 +542,20 @@ The keyword `standard` of `parse` and `Card` (`:cfitsio` by default) is the synt
 
 A tab in the keyword field, up to the equals sign, is read as a space, with a warning with `:fitsv4` and `:cfitsio`.
 
+The value field also has a syntax for each standard:
+
+| Value field | `:fitsv4` | `:cfitsio` | `:lenient` |
+|:--|:--|:--|:--|
+| `1 text`, `'abc' text`, i.e., a comment without a slash | invalid | a value and a comment | a value and a comment |
+| `TRUE`, `FALSE` | invalid | a logical | a logical |
+| `t`, `true` | invalid | invalid | a logical |
+| `1.5e2`, `1.5d2`, `(1.5d0, 2)`, a tab before or after a number | invalid | a number | a number |
+| A tab or a control character in a comment or a string | invalid | a value | a value |
+| `1 000`, `1.5 E2`, `+ 1`, `'a'b'` | invalid | invalid | invalid |
+
+A card is written as it was read. A comment without a slash follows one when the card is changed. CFITSIO reads no number with a lower case `d` or a tab
+after it, so a scale, a zero, or an undefined value of the data that is written in one of these forms is not used with `:cfitsio`.
+
 The other bytes of a keyword field that are not printable ASCII (Sect. 3.2), i.e., control characters and bytes that are not ASCII, are part of the name to CFITSIO.
 So with `:cfitsio` they are part of the name, with a warning, and `:lenient` reads a control character as a space. CFITSIO ends a card at a NUL, and refuses a header
 that has such a byte after the eighth of a name, so `:cfitsio` does not read such a card. A header that has a card with such a byte in a keyword field, other than a

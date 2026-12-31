@@ -37,21 +37,23 @@ end
 
 padded(field::AbstractString, width::Integer) = field * SPACE^max(0, width - ncodeunits(field))
 
+#  What a standard reads as spaces in a value field
+blanked(::CFITSio) = TAB
+blanked(::Lenient) = CONTROL_CHARS
+
 #  The value field of a card, in the form that the standard has: a tab is a space, and a string without a closing
-#  quote ends at the end of the card, which `closed` records. With `lenient`, other control characters are spaces, and a logical may be in lower
-#  case. The source has its bytes, and the field has a ? for each that is not ASCII
-function valuefield(rest::AbstractString, width::Integer; lenient::Bool)
-	field = replace(rest, (lenient ? CONTROL_CHARS : TAB) => SPACE)
+#  quote ends at the end of the card, which `closed` records. The source has its bytes, and the field has a ? for each that is not ASCII
+function valuefield(rest::AbstractString, width::Integer; standard::Standard)
+	field = replace(rest, blanked(standard) => SPACE)
 	closed = !occursin(OPEN_STRING_RE, field) || occursin(CLOSED_STRING_RE, field)
 	closed || (field = rstrip(field) * QUOTE)
-	lenient && (field = replace(field, LOWER_LOGICAL_RE => uppercase))
 	field = rstrip(field)
 	field *= SPACE^max(0, width - length(field))
 	(String(map(c -> isascii(c) ? c : MASK, field)), UInt8[c for c in field], closed)
 end
 
 #  A card of a keyword whose value field follows the match of the keyword and the equals sign, or nothing if it has no value
-function valuecard(text::AbstractString, keyword::RegexMatch; units, lenient::Bool)
+function valuecard(text::AbstractString, keyword::RegexMatch; units, standard::Standard)
 	key = capitals(keyname(keyword[:key]))
 	#  (END has no value)
 	key == END && return nothing
@@ -60,13 +62,13 @@ function valuecard(text::AbstractString, keyword::RegexMatch; units, lenient::Bo
 	begins = length(SubString(keyword.match, 1, prevind(keyword.match, keyword.offsets[1]))) + 1
 	equals = length(keyword.match)
 	spaced = startswith(rest, SPACE)
-	standard = begins == 1 && spaced && equals == max(KEYLENGTH, ncodeunits(key)) + 1
-	field, source, closed = valuefield(SubString(rest, 1 + spaced), standard ? CARDLENGTH - TOKENLEN : CARDLENGTH - equals - spaced; lenient)
-	parsed = parsevaluecomment(Value, field; strict = false, units = isfixedkey(key) ? false : units, source)
+	inplace = begins == 1 && spaced && equals == max(KEYLENGTH, ncodeunits(key)) + 1
+	field, source, closed = valuefield(SubString(rest, 1 + spaced), inplace ? CARDLENGTH - TOKENLEN : CARDLENGTH - equals - spaced; standard)
+	parsed = parsevaluecomment(Value, field; standard, units = isfixedkey(key) ? false : units, source)
 	isnothing(parsed) && return nothing
 	format = parsed[end]
 	format.closed = closed
-	if !standard
+	if !inplace
 		format.kbeg, format.equl = begins, equals
 		#  the indexes are from the column after the equals sign
 		spaced && shift!(format)
@@ -82,8 +84,8 @@ function shift!(format::CardFormat)
 	format
 end
 
-function hierarchcard(text::AbstractString; units, lenient::Bool)
-	rest = replace(SubString(text, TOKENLEN), (lenient ? CONTROL_CHARS : TAB) => SPACE)
+function hierarchcard(text::AbstractString; units, standard::Standard)
+	rest = replace(SubString(text, TOKENLEN), blanked(standard) => SPACE)
 	mark = something(findfirst(EQUALS, rest), ncodeunits(rest) + 1)
 	name = SubString(rest, 1, prevind(rest, mark))
 	#  (the name keeps its bytes, and a byte that the value pattern does not take is a ? for it)
@@ -91,7 +93,7 @@ function hierarchcard(text::AbstractString; units, lenient::Bool)
 	trimmed = rstrip(rest)
 	source = UInt8[c for c in trimmed]
 	field = String(rstrip(map(c -> isascii(c) ? c : MASK, field)))
-	parsed = parsevaluecomment(Hierarch, padded(field, CARDLENGTH - TOKENLEN + 1); strict = false, units, source)
+	parsed = parsevaluecomment(Hierarch, padded(field, CARDLENGTH - TOKENLEN + 1); standard, units, source)
 	isnothing(parsed) && return nothing
 	key = all(legal, name) ? parsed[1] : keyname(strip(==(SPACE), name))
 	Card(Hierarch{typeof(parsed[2])}, key, Base.tail(parsed)...)
@@ -111,9 +113,9 @@ function commentcard(image::AbstractString, text::AbstractString)
 	Card(key == HISTORY ? History : Comment, key, rstrip(==(SPACE), body), "", format)
 end
 
-function continuecard(image::AbstractString, text::AbstractString; lenient::Bool)
-	field, source, closed = valuefield(SubString(text, TOKENLEN + 1), CARDLENGTH - TOKENLEN; lenient)
-	parsed = parsevaluecomment(Value, field; strict = false, units = false, source)
+function continuecard(image::AbstractString, text::AbstractString; standard::Standard)
+	field, source, closed = valuefield(SubString(text, TOKENLEN + 1), CARDLENGTH - TOKENLEN; standard)
+	parsed = parsevaluecomment(Value, field; standard, units = false, source)
 	continuation(parsed, closed, image, text)
 end
 
@@ -128,13 +130,13 @@ continuation(parsed, closed::Bool, image::AbstractString, text::AbstractString) 
 function interpret(::CFITSio, image::AbstractString, text::AbstractString; units)
 	plain = replace(text, TAB => SPACE)
 	refused(text) && return nothing
-	startswith(plain, CONTINUE_START) && return continuecard(image, plain; lenient = false)
+	startswith(plain, CONTINUE_START) && return continuecard(image, plain; standard = CFITSio())
 	match(COMMENTARY_NAME, text).match == END && return nothing
 	(occursin(COMMENTARY_WORD, text) || occursin(CFITSIO_COMMENTARY, text)) && return commentcard(image, text)
 	keyword = match(CFITSIO_KEYWORD, text)
-	isnothing(keyword) || return valuecard(text, keyword; units, lenient = false)
+	isnothing(keyword) || return valuecard(text, keyword; units, standard = CFITSio())
 	startswith(text, HIERARCH_START) && occursin(HIERARCH_ASSIGN_RE, map(c -> legal(c) ? c : MASK, plain)) &&
-		return hierarchcard(plain; units, lenient = false)
+		return hierarchcard(plain; units, standard = CFITSio())
 	#  an equals sign that does not follow the keyword is not that of its value
 	occursin(CFITSIO_INDICATOR, text) ? nothing : commentcard(image, text)
 end
@@ -142,11 +144,11 @@ end
 #  The card of what can be interpreted
 function interpret(::Lenient, image::AbstractString, text::AbstractString; units)
 	plain = replace(text, CONTROL_CHARS => SPACE)
-	startswith(plain, CONTINUE_START) && return continuecard(image, plain; lenient = true)
+	startswith(plain, CONTINUE_START) && return continuecard(image, plain; standard = Lenient())
 	match(COMMENTARY_NAME, text).match == END && return nothing
-	occursin(LENIENT_HIERARCH, plain) && return hierarchcard(plain; units, lenient = true)
+	occursin(LENIENT_HIERARCH, plain) && return hierarchcard(plain; units, standard = Lenient())
 	keyword = match(LENIENT_KEYWORD, plain)
-	isnothing(keyword) ? commentcard(image, plain) : valuecard(plain, keyword; units, lenient = true)
+	isnothing(keyword) ? commentcard(image, plain) : valuecard(plain, keyword; units, standard = Lenient())
 end
 
 commented(card::Card) = typename(card) <: Union{Comment, History}
@@ -188,7 +190,7 @@ end
 
 #  The card of an image: that of the FITS Standard, unless the image may be another card to the standard
 function readcard(image::AbstractString; standard::Standard, units::Union{Bool, Module} = true)
-	card = parsecard(image; strict = true, units)
+	card = parsecard(image; units)
 	ncodeunits(image) == CARDLENGTH || return card
 	valid = typename(card) != Invalid
 	plain = isfitsv4(card, image) ? FITSV4 : refused(detab(bytewise(image))) ? LENIENT : CFITSIO
