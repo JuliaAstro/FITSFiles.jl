@@ -39,7 +39,8 @@ table that are not changed are written as the bytes that they were read from.
 | `BSCALE` or `TSCALn` of 0 | is a warning | is a warning |
 | A `TSCALn` or `TZEROn` that is a number, of the compressed bytes of a compressed image | is a warning, and is not used | is a warning, and is not used |
 | `CONTINUE` for a keyword that the Standard defines, e.g., `OBJECT` | is read | is a warning |
-| Last block that is short | is read | is a warning |
+| Last block that is short, so that CFITSIO cannot read the data | is a warning | is a warning |
+| `IMAGE` extension with a `GCOUNT` of more than 1 | is the image of the first group, with a warning | is a warning, and is a conforming extension |
 | `XTENSION` of `IUEIMAGE`, `A3DTABLE`, `3DTABLE` | is an image or a binary table | is a conforming extension |
 | `XTENSION` with blanks before its name, or `IMAGE` in lower case (`:lenient` reads every name in any case) | is the extension of the name | is a warning, and is a conforming extension |
 | `XTENSION` that is blank, or `TABLE` or `BINTABLE` in lower case | is a warning, and is a conforming extension | is a warning, and is a conforming extension |
@@ -72,6 +73,16 @@ table that are not changed are written as the bytes that they were read from.
 The mandatory keywords of each HDU must all be present, in order, and in fixed format (Sects. 4.4 and 7). A header without one that the data cannot be
 read without is an error. Other departures are warnings, and errors when written, unless `check = false`. The values of the columns of a table that are
 read or made are held to `TDMINn` and `TDMAXn` in the same way.
+
+With `:cfitsio`, a file that CFITSIO does not open is an error when it is read, though the data could be read:
+
+- `SIMPLE` or `XTENSION`, `BITPIX`, `NAXIS`, and the `NAXISn` not first, in order, and in upper case, and, for a table, compressed or not, `PCOUNT`, `GCOUNT`, and `TFIELDS` after them;
+- a tab after the number of one of these, of `PCOUNT` or `GCOUNT`, of `TBCOLn`, or of `ZBITPIX`, `ZNAXIS`, `ZNAXISn`, `ZVALn`, `ZTILELEN`, or `ZPCOUNT` of a compressed HDU. A tab after `NAXISn` of a table, which CFITSIO runs out of memory on, is a warning;
+- `TFORMn` of a table, compressed or not, or `TBCOLn` in lower case, and, of a compressed image, the `TTYPEn` of the columns `COMPRESSED_DATA`, `GZIP_COMPRESSED_DATA`, or `ZZERO` in lower case. That of `ZSCALE` in lower case, with which CFITSIO reads other values, is a warning;
+- a `NAXIS1` that is wider than the fields of a binary table.
+
+With `:fitsv4`, each of these is a warning, and a mandatory keyword or one of a compression whose record is not that of the standard, e.g., with a tab, is read so that the data can be. With `:fitsv4` and `:lenient`,
+a required integer that is a whole floating-point number or a string, e.g., `BITPIX = 16.0` or `'16'`, is that integer, with a warning with `:fitsv4`. With `:cfitsio`, it is an error.
 
 The HIERARCH convention is taken to be part of FITS 4.0. Compressed images and tables differ in more ways, see [CFITSIO and the FITS Standard](compression.md#CFITSIO-and-the-FITS-Standard).
 

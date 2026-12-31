@@ -255,6 +255,7 @@ verify(::Type{<:AbstractHDU}, cards, fields, standard::Standard) = nothing
 #  Whether the data of an HDU of the type may not be written from memory as the bytes that they were read from, e.g., a quantized image that is compressed again, or
 #  a number of an ASCII table that is written in another form. The bytes of those that are read at once are kept, and are copied if the data are not changed
 buffered(::Type{<:AbstractHDU}) = false
+buffered(type::Type{<:AbstractHDU}, format::DataFormat) = buffered(type)
 
 #  The format and the fields of the data that are in the file, which a type of HDU whose files of another program have more data than their header says measures from `io`, which is at their first
 #  byte and is left there, for the standard that is followed
@@ -603,10 +604,12 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 	#  (what of the keywords other readers take is read before the type of HDU is known, which it can name)
 	disclaim!(mankeys, cards)
 	tolerate!(mankeys, reskeys, Standard(something(standard, STANDARD)))
-	type_  = type === nothing ? typeofhdu(mankeys) : type
+	type_  = type === nothing ? classify(Standard(something(standard, STANDARD)), mankeys) : type
 	disuse!(mankeys, reskeys, cards, Standard(type_, cards, standard))
 	verifyparamcount(type_, io, mankeys)
+	groups = regroup!(Standard(type_, cards, standard), type_, mankeys)
 	cards  = follow(verify!, Standard(type_, cards, standard), type_, cards, mankeys, reskeys)
+	restore!(mankeys, groups)
 	format = DataFormat(type_, missing, mankeys)
 	cards  = verify!(type_, cards, format, mankeys)
 	#  The standard is that of the keyword, or that which the header of a compressed HDU records
@@ -617,6 +620,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 	verifyrecords(cards, followed)
 	verifyunused(type_, cards)
 	verifyconventions(cards, followed)
+	reject(followed, type_, cards, mankeys, reskeys)
 	format.leng > 0 && ((format, fields) = measure(type_, io, cards, format, fields, followed))
 	verify(type_, cards, fields, followed)
 	reading = options(type_, followed, kwds)
@@ -632,7 +636,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
 			data = lazyarray(io, format, fields, remembered(reading))
 			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
-		elseif buffered(type_) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS, cards)
+		elseif buffered(type_, format) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS, cards)
 			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed, as they are too
 			#  if a card of a scale, a zero, or an undefined value is one that not every standard reads, if the stored values of the scaled
 			#  data may not be computed from their values, or if a change of the data is to be seen to make their checksums again)
@@ -641,7 +645,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 		else
 			data = read(io, type_, format, fields; reading...)
 		end
-		verifyfill(io, type_, pos, N; kept = !isnothing(lazysource(data)), standard = followed)
+		verifyfill(io, type_, pos, N; kept = !isnothing(lazysource(data)))
 		seek(io, pos + BLOCKLEN*div(N, BLOCKLEN, RoundUp))
 	else
 		#  There are no data blocks, so the data are missing, or the empty array that the axes describe
@@ -853,7 +857,9 @@ function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, stand
 	disuse!(mankeys, reskeys, cards, followed)
 
 	type   = typeofhdu(hdu)
+	groups = regroup!(followed, type, mankeys)
 	cards  = follow(verify!, followed, type, cards, mankeys, reskeys)
+	restore!(mankeys, groups)
 	format = DataFormat(type, missing, mankeys)
 	cards  = verify!(type, cards, format, mankeys)
 	fields = follow(FieldFormat, followed, type, format, reskeys, missing)
@@ -1084,10 +1090,11 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 			(silenced() || unchecked) && push!(records, j)
 			continue
 		end
-		mandatorykey = isrootkey(MANDATORYKEYS, card.key)
-		first_ = mandatorykey || occursin(ZCOMPRESSIONKEYS, card.key)
-		mandatorykey && !haskey(mankeys, card.key) && (mankeys[card.key] = joinvalue(cards, j))
-		isrootkey(RESERVEDKEYS, card.key) && !(first_ && haskey(reskeys, card.key)) && (reskeys[card.key] = joinvalue(cards, j))
+		key, value = keyed(card, cards, j)
+		mandatorykey = isrootkey(MANDATORYKEYS, key)
+		first_ = mandatorykey || occursin(ZCOMPRESSIONKEYS, key)
+		mandatorykey && !haskey(mankeys, key) && (mankeys[key] = value)
+		isrootkey(RESERVEDKEYS, key) && !(first_ && haskey(reskeys, key)) && (reskeys[key] = value)
 	end
 	for j in records
 		key, text = cards[j].key, joinvalue(cards, j)
@@ -1100,6 +1107,24 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 		isrootkey(RESERVEDKEYS, key) && !haskey(reskeys, key) && (reskeys[key] = value)
 	end
 	(mankeys, reskeys)
+end
+
+#  A card that the standard that is followed does not read, as cfitsio reads it
+reread(card::Card) = card
+reread(card::Card{Invalid}) = readcard(card_image(card); standard = CFITSio())
+
+#  Whether the data cannot be determined without the keyword: a mandatory one, one of a compression, or the name of a column of a compressed image
+structural(key::AbstractString, value) = isrootkey(MANDATORYKEYS, key) || occursin(ZCOMPRESSIONKEYS, key) || compressedcolumn(key, value)
+compressedcolumn(key::AbstractString, value) = false
+compressedcolumn(key::AbstractString, value::AbstractString) =
+	indexed(key) == "TTYPEn" && uppercase(strip(value)) in (NEEDEDCOLUMNS..., SCALECOLUMNS...)
+
+#  The keyword and the value of a card for the dictionaries: such a keyword has its value though its card is not read by the standard that is followed,
+#  which is a warning of the record (see `verifyrecords`), so that the data can be read
+keyed(card::Card, cards::Cards, j::Integer) = card.key, joinvalue(cards, j)
+function keyed(card::Card{Invalid}, cards::Cards, j::Integer)
+	again = reread(card)
+	!(again isa Card{Invalid}) && structural(uppercase(card.key), again.value) ? (again.key, again.value) : (card.key, joinvalue(cards, j))
 end
 
 #  Whether the header of the data may have the numbers of such records: that of data that are not read yet says whether it was read with
@@ -1180,9 +1205,15 @@ end
 
 #  The value of a mandatory keyword of the cards, which `standard = :lenient` reads from a record that has no value indicator too
 function keyvalue(cards::Cards, key::AbstractString, default)
-	value = get(cards, key, default)
-	value isa AbstractString ? something(recordvalue(value), value) : value
+	j = Base.findfirst(key, cards)
+	ismissing(j) ? counted(default) : counted(reread(cards[j]).value)
 end
+
+#  A number that is in a string, or in a record that has no value indicator, and a whole number as an integer
+counted(value) = something(wholenumber(value), value)
+counted(value::AbstractString) = counted(recordvalue(value), value)
+counted(::Nothing, text) = text
+counted(value, text) = counted(value)
 
 datatype(cards::Cards) = BITS2TYPE[keyvalue(cards, "BITPIX", 32)]
 datadims(cards::Cards) = keyvalue(cards, "NAXIS", 0)

@@ -27,12 +27,16 @@ function unfixed(format::CardFormat)
 	copied
 end
 
+#  The column before the value field, which a long keyword moves
+valuebase(key::AbstractString, format::CardFormat) =
+	format.equl == STANDARDEQUALS ? max(KEYLENGTH, ncodeunits(key)) + ncodeunits(EQUAL_TOKEN) : Int(format.equl)
+
 #  The image with the closing quote, the lower case letters, and the bytes that the writers of the values do not give
 function restored(image::AbstractString, key::AbstractString, format::CardFormat)
 	format.lower == NOLETTERS && isempty(format.blanks) && format.closed && return image
 	bytes = Vector{UInt8}(String(image))
-	#  the column before the value field, which a long keyword moves, and the closing quote
-	quoted = (format.equl == STANDARDEQUALS ? max(KEYLENGTH, ncodeunits(key)) + ncodeunits(EQUAL_TOKEN) : Int(format.equl)) + format.vend
+	#  the column of the closing quote
+	quoted = valuebase(key, format) + format.vend
 	!format.closed && quoted <= length(bytes) && bytes[quoted] == QUOTEBYTE && (bytes[quoted] = SPACEBYTE)
 	for j in eachindex(bytes)
 		isodd(format.lower >> (j - 1)) && bytes[j] in UPPERBYTES && (bytes[j] += CASEGAP)

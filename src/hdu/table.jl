@@ -49,6 +49,10 @@ extensionof(::Type{Table}, cards::Cards) = "TABLE"
 
 #  The numbers of a table that is written from memory may have other characters than those that they were read from
 buffered(::Type{Table}) = true
+places(::Type{Table}) = TABLEPLACES
+tabless(::Type{Table}) = (TABLETABS..., "TBCOLn")
+capitalized(::Type{Table}) = ("TFORM", "TBCOL")
+crashing(::Type{Table}) = CRASHTABS
 
 #  The fill after the data is ASCII spaces (see `verifyfill`)
 fillrule(::Type{Table}) = (0x20, "ASCII spaces", "Sect. 7.2.3")

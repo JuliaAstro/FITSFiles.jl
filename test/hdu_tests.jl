@@ -651,9 +651,9 @@
         #  data that fill the last block have no fill, and a file that ends after the data does not have it
         @test_logs reading(written(HDU(Primary, zeros(Int16, 1440))))
         @test_logs reading(written(HDU(Primary, zeros(Int16, 1441))))
-        @test_logs reading(primarybytes[1:2880+12])
-        @test_logs reading(primarybytes[1:2880+12+5])
-        @test_logs (:warn, r"not all zeros") reading([primarybytes[1:2880+12+5]; 0x01])
+        @test_logs (:warn, r"before the end of the last data block") reading(primarybytes[1:2880+12])
+        @test_logs (:warn, r"before the end of the last data block") reading(primarybytes[1:2880+12+5])
+        @test_logs (:warn, r"not all zeros") (:warn, r"before the end of the last data block") reading([primarybytes[1:2880+12+5]; 0x01])
         #  an HDU without data has no fill, and the fill of a file of HDUs is verified for each
         @test_logs reading(written(HDU(Primary)))
         mktemp() do path, io

@@ -859,6 +859,26 @@ checktiles(standard::Standard, ::HCompress, shape::Tuple, tile::Tuple) = checkhc
 retain(::Type{ZImage}; compression = nothing, kwds...) = compression
 
 buffered(::Type{ZImage}) = true
+places(::Type{ZImage}) = TABLEPLACES
+tabless(::Type{ZImage}) = (TABLETABS..., "ZBITPIX", "ZNAXIS", "ZNAXISn", "ZVALn")
+crashing(::Type{ZImage}) = CRASHTABS
+capitalized(::Type{ZImage}) = ("TFORM",)
+
+#  cfitsio finds the columns of a compressed image by the TTYPEn that are in upper case: without those of the compressed data and of the zeros it cannot
+#  decompress the image, and without that of the scales it reads other values
+const NEEDEDCOLUMNS = ("COMPRESSED_DATA", "GZIP_COMPRESSED_DATA", "ZZERO")
+const SCALECOLUMNS = ("ZSCALE",)
+
+function verifynames(::Type{ZImage}, cards::Cards)
+    for card in cards
+        indexed(card.key) == "TTYPEn" && !inplace(card, card.key) || continue
+        name = uppercase(strip(string(card.value)))
+        name in NEEDEDCOLUMNS && refuse("whose keyword $(card.key), of the column $name, is in lower case")
+        name in SCALECOLUMNS && @warn "The keyword $(card.key), of the column $name, is in lower case, so CFITSIO reads other values. It is read as it is."
+    end
+end
+
+verifywidth(::Type{ZImage}, mankeys::AbstractDict, reskeys::AbstractDict) = verifywidth(Bintable, mankeys, reskeys)
 #  (the sums of the image that was read are not those of the data that were changed)
 outdate(::Type{ZImage}, cards::Cards) = unsum(cards)
 level(gzip::Gzip) = gzip.level

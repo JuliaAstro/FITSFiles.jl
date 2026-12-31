@@ -1271,17 +1271,18 @@
         @test_logs reading(asfile([firstcards; groupcards[[2, 3]]; kw("OBJECT", "'x'"); groupcards[1]]))
         #  nothing is between them, and they are in order
         @test_logs (:warn, orderwarning(5, "GROUPS", "NAXIS2")) reading(
-            asfile([firstcards[1:4]; groupcards[1]; firstcards[5]; groupcards[2:3]]))
+            asfile([firstcards[1:4]; groupcards[1]; firstcards[5]; groupcards[2:3]]); standard = :fitsv4)
         @test_logs (:warn, orderwarning(3, "OBJECT", "NAXIS")) reading(
-            asfile([firstcards[1:2]; kw("OBJECT", "'x'"); firstcards[3:5]; groupcards]))
-        @test_logs (:warn, orderwarning(2, "NAXIS", "BITPIX")) reading(asfile([firstcards[[1, 3, 2]]; firstcards[4:5]; groupcards]))
-        @test_logs (:warn, orderwarning(1, "OBJECT", "SIMPLE")) reading(asfile([kw("OBJECT", "'x'"); firstcards; groupcards]))
+            asfile([firstcards[1:2]; kw("OBJECT", "'x'"); firstcards[3:5]; groupcards]); standard = :fitsv4)
+        @test_logs (:warn, orderwarning(2, "NAXIS", "BITPIX")) reading(asfile([firstcards[[1, 3, 2]]; firstcards[4:5]; groupcards]); standard = :fitsv4)
+        @test_logs (:warn, orderwarning(1, "OBJECT", "SIMPLE")) reading(asfile([kw("OBJECT", "'x'"); firstcards; groupcards]); standard = :fitsv4)
         @test_logs (:warn, orderwarning(4, "NAXIS2", "NAXIS1")) reading(
-            asfile([firstcards[1:3]; firstcards[5]; firstcards[4]; groupcards]))
+            asfile([firstcards[1:3]; firstcards[5]; firstcards[4]; groupcards]); standard = :fitsv4)
         #  the cards are not reordered, so the file is written as it was read
         misordered = asfile([firstcards[1:4]; groupcards[1]; firstcards[5]; groupcards[2:3]])
+        @test_throws ArgumentError reading(misordered)
         @test_logs (:warn, orderwarning(5, "GROUPS", "NAXIS2")) (:warn, orderwarning(5, "GROUPS", "NAXIS2")) @test written(
-            reading(misordered)) == misordered
+            reading(misordered; standard = :fitsv4)) == misordered
         #  the values of the mandatory keywords are in fixed format, and so are the keywords of random groups
         free = asfile([firstcards[1]; "BITPIX  = 16"; firstcards[3:5]; groupcards[1]; "PCOUNT  = 2"; groupcards[3]])
         freewarning = "The value of BITPIX, PCOUNT is not in fixed format (Sect. 4.4.1): a fixed-format value is " *

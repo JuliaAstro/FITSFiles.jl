@@ -379,7 +379,7 @@
             ([xtension, bitpix, naxis, naxis1, pcount, kw("GCOUNT", 2)], 6, r"PCOUNT is 0 and GCOUNT is 2"),
             ([xtension, bitpix, naxis, naxis1, kw("PCOUNT", 3), kw("GCOUNT", 2)], 12, r"PCOUNT is 3 and GCOUNT is 2"))
             bytes = filebytes(cards, reduce(vcat, [UInt8[0, k] for k = 1:n]))
-            hdu = @test_logs (:warn, message) reading(bytes)
+            hdu = @test_logs (:warn, message) reading(bytes; standard = :fitsv4)
             @test hdu isa HDU{Conform} && hdu.data == Int16.(1:n)
             @test @test_logs((:warn, message), written(hdu)) == codeunits(bytes)
             @testthrows ArgumentError "an IMAGE extension has PCOUNT 0 and GCOUNT 1" written(hdu; check = true)
@@ -400,10 +400,14 @@
             #  one warning, and the file is read and written as it is
             bytes = filebytes(cards, data)
             message = Regex("Keyword $j of the header is $key, but the Standard requires $required \\(Sects. 4.4.1.2 and 7.1.1\\)")
-            hdu = @test_logs (:warn, message) reading(bytes)
+            hdu = @test_logs (:warn, message) reading(bytes; standard = :fitsv4)
             @test hdu isa HDU{Image} && hdu.data == Int16[1, 2, 3]
             @test @test_logs((:warn, message), written(hdu)) == codeunits(bytes)
         end
+#  and CFITSIO does not open the first of them
+for cards in ([bitpix, xtension, naxis, naxis1, pcount, gcount], [xtension, naxis, bitpix, naxis1, pcount, gcount])
+    @test_throws ArgumentError reading(filebytes(cards, data))
+end
         #  the keywords after GCOUNT are in any order
         silent([header; "OBJECT  = 'NGC 1275'"; kw("BSCALE", 2.0); "BUNIT   = 'adu'"])
         #  and the keywords of an array that has no axes, or a zero axis, are the keywords that it has
@@ -740,7 +744,7 @@
         @test_throws r"as its header says, but the file has only 6 of them" reading(
             filebytes(header(16, 2^61), bytesof(Int16[1, 2, 3]); pad = false))
         #  and the fill of the last block is not required
-        hdu = @test_logs reading(filebytes(header(16, 3), bytesof(Int16[1, 2, 3]); pad = false))
+        hdu = @test_logs (:warn, r"before the end of the last data block") reading(filebytes(header(16, 3), bytesof(Int16[1, 2, 3]); pad = false))
         @test hdu.data == [1, 2, 3]
         #  an array of two axes is in the order of the first axis, as is an array of three, and no axes has no data and a zero axis has an empty array
         bytes = filebytes(["XTENSION= 'IMAGE   '", kw("BITPIX", 16), kw("NAXIS", 2), kw("NAXIS1", 2), kw("NAXIS2", 3),

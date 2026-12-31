@@ -4,6 +4,9 @@
 
 ### Added
 
+- With `:cfitsio`, the default, a file that CFITSIO does not open is an error when it is read: mandatory keywords that are out of place or in lower case, `TFORMn` or `TBCOLn` in lower case, the `TTYPEn` of the compressed data or of the zeros of a compressed image in lower case, a tab after the number of a mandatory keyword, and a `NAXIS1` that is wider than the fields of a binary table. Read such a file with `standard = :fitsv4` or `:lenient`. These were read.
+- With `:fitsv4`, a mandatory keyword, or one of a compression, whose record is not of the standard, e.g., with a tab, is read with a warning. With `:fitsv4` and `:lenient`, a required integer that is a whole floating-point number or a string is read as the integer. These were errors.
+- With `:cfitsio`, an `IMAGE` extension with a `GCOUNT` of more than 1 is read as the image of its first group, with a warning, and a file whose last block is short is a warning.
 - `standard` applies to every HDU, not only to compressed ones (see the table of the standards in the documentation):
   - With `:cfitsio`, the default, what CFITSIO reads is read: cards with a lower case keyword or exponent letter, a tab, a string without a closing quote, or no space after `=`; `XTENSION` of `IUEIMAGE`, `A3DTABLE`, and `3DTABLE`; `TFORMn` in lower case or with spaces before it; `rAw` as strings of w characters; numbers in strings; and spaces in the numbers of an ASCII table. Each is written as it was read, unless it is changed.
   - With `:cfitsio`, the scales, zeros, and undefined values (`BSCALE`, `BZERO`, `BLANK`, `TSCALn`, `TZEROn`, `TNULLn`) are used as CFITSIO uses them. Of an image or a column, those that are a string, have a lower case keyword or exponent letter d, are followed by a tab, or are a `BLANK` or `TNULLn` such as `2.0`, are not used, with a warning. They were used. CFITSIO uses the strings, lower case keywords, and `2.0` of a compressed image, so they are used there. With `:lenient` every number is used.
@@ -93,7 +96,7 @@
 - A `BYTEPIX`, `BLOCKSIZE`, `SMOOTH`, or `SCALE` of a compressed image of the wrong type, a `BLANK` of a floating-point compressed image, an `INHERIT` of a conforming
   extension that is not a logical, and a blank `TDIMn` are warnings. They were silent.
 - An IMAGE extension with a `PCOUNT` other than 0 or a `GCOUNT` other than 1 is not written, unless `check = false`.
-- With `standard = :fitsv4`, a conforming extension with `naxis` in lower case lost its data when read, and was a `MethodError` when written. It is an error.
+- With `standard = :fitsv4`, a conforming extension with `naxis` in lower case lost its data when read, and was a `MethodError` when written. It is read, with a warning.
 - With `standard = :lenient`, a mandatory integer of a record without `= ` is read, and a header that has one is written as it was with `check = false`.
 - The integers of a header are limited to those of an `Int64` (Sect. 4.2.3), except `BZERO`, `TZEROn`, and `PZEROn`, which are 2^63 for unsigned 64-bit integers. A larger one is a warning when read or made, and an error when written, unless `check = false`. `standard = :lenient` takes it. The integer fields of an ASCII table are not limited.
 - Random groups whose `PCOUNT` is more than 999, and more parameters than the bytes of the file hold, are an `ArgumentError`. Reading a header such as `PCOUNT = 999999999` hung.

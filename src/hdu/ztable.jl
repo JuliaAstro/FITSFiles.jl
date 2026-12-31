@@ -821,6 +821,11 @@ function compresstable(fields::ZTableField, cards::Cards, table::AbstractVector{
 end
 
 buffered(::Type{ZTable}) = true
+places(::Type{ZTable}) = TABLEPLACES
+tabless(::Type{ZTable}) = (TABLETABS..., "ZNAXISn", "ZPCOUNT", "ZTILELEN")
+crashing(::Type{ZTable}) = CRASHTABS
+capitalized(::Type{ZTable}) = ("TFORM",)
+verifywidth(::Type{ZTable}, mankeys::AbstractDict, reskeys::AbstractDict) = verifywidth(Bintable, mankeys, reskeys)
 #  (the sums of the table that was read are not those of the data that were changed)
 outdate(::Type{ZTable}, cards::Cards) = unsum(cards)
 

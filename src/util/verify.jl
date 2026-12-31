@@ -133,6 +133,74 @@ function verifyindexes(cards::Cards)
 	nothing
 end
 
+####    What cfitsio does not open a file with, which is an error when a header is read with standard = :cfitsio
+
+#  The keywords that cfitsio reads by their place in the header: the first is one of FIRSTKEYS, those of an array follow it, and those of a table follow them
+const FIRSTKEYS = ("SIMPLE", "XTENSION")
+const TABLEPLACES = ("PCOUNT", "GCOUNT", "TFIELDS")
+#  The keywords whose numbers cfitsio does not read before a tab
+const ARRAYTABS = ("BITPIX", "NAXIS", "NAXISn", "PCOUNT", "GCOUNT")
+const TABLETABS = ("BITPIX", "NAXIS", "PCOUNT", "GCOUNT", "TFIELDS")
+#  The keywords of a table whose numbers before a tab cfitsio runs out of memory on, so the header is read, with a warning
+const CRASHTABS = ("NAXISn",)
+
+#  Those of a type of HDU, which the files of the types that differ define
+places(::Type{<:AbstractHDU}) = ()
+tabless(::Type{<:AbstractHDU}) = ARRAYTABS
+#  The roots of the indexed keywords of the fields that cfitsio reads in upper case only
+capitalized(::Type{<:AbstractHDU}) = ()
+crashing(::Type{<:AbstractHDU}) = ()
+
+reject(::Standard, ::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict) = nothing
+function reject(::CFITSio, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+	silenced() && return nothing
+	verifyplaces(type, cards, mankeys)
+	verifytabs(type, cards)
+	verifycase(type, cards, mankeys)
+	verifynames(type, cards)
+	verifywidth(type, mankeys, reskeys)
+end
+
+refuse(what::AbstractString) = throw(ArgumentError("CFITSIO does not open a file with a header $what. Read it with standard = :lenient or :fitsv4."))
+
+#  Whether the card has the keyword, in upper case
+inplace(card::Card, key::AbstractString) = card.key == key && card.format.lower & KEYCOLUMNS == NOLETTERS
+
+function verifyplaces(type::Type, cards::Cards, mankeys::AbstractDict)
+	axes = ["NAXIS$j" for j = 1:get(mankeys, "NAXIS", 0)]
+	expected = [FIRSTKEYS, tuple.(["BITPIX"; "NAXIS"; axes; places(type)...])...]
+	for (j, keys) in enumerate(expected)
+		j <= length(cards) && any(key -> inplace(cards[j], key), keys) ||
+			refuse("whose keyword $j is not $(join(keys, " or ")), in upper case")
+	end
+end
+
+#  Whether a tab follows the value of the card
+trailed(card::Card) = card.format.vend > 0 && any(==((valuebase(card.key, card.format) + card.format.vend + 1, UInt8(TAB))), card.format.blanks)
+
+function verifytabs(type::Type, cards::Cards)
+	for card in cards
+		trailed(card) || continue
+		key = indexed(card.key)
+		key in tabless(type) && refuse("whose number of $(card.key) is followed by a tab")
+		key in crashing(type) && @warn "The number of $(card.key) is followed by a tab, which CFITSIO runs out of memory on. It is read as it is."
+	end
+end
+
+function verifycase(type::Type, cards::Cards, mankeys::AbstractDict)
+	fields = 1:get(mankeys, "TFIELDS", 0)
+	keys = Set(root * string(j) for root in capitalized(type) for j in fields)
+	for card in cards
+		!inplace(card, card.key) && card.key in keys && refuse("whose keyword $(card.key) is in lower case")
+	end
+end
+
+#  The names of the columns of a compressed image, which a type that has them verifies
+verifynames(::Type, cards::Cards) = nothing
+
+#  The bytes of a row beyond the fields, which cfitsio does not take in a binary table
+verifywidth(::Type, mankeys::AbstractDict, reskeys::AbstractDict) = nothing
+
 ####    What other readers take, and what of the records the standard does not allow
 
 #  Whether the standard that is followed has the card as it is: not an invalid card, nor one that is read in a form that other readers take (see `repair`) and
@@ -852,15 +920,15 @@ end
 fillrule(::Type{<:AbstractHDU}) = (0x00, "zeros", "Sect. 3.3.2")
 
 """
-	verifyfill(io, type, pos, nbytes; kept = false, standard = CFITSio())
+	verifyfill(io, type, pos, nbytes; kept = false)
 
 Warn if the fill of the last data block after the `nbytes` bytes of the data of an HDU of the type `type`, which begin at
 the position `pos` of `io`, is not what the standard says: all bits zero, or ASCII spaces for an ASCII table (Sects. 3.3.2,
 6.2, 7.2.3, and 7.3.3). The data are read as they are. The fill is `kept` if the data are not read, so that they are copied from the file with
 their fill when the HDU is written (see `rawcopy`), and otherwise it is written as it should be. A last block that is not filled, which is a file
-that ends before the block does, is a warning with `standard = FITSv4()` only. The position of `io` is not kept.
+that ends before the block does, is a warning, since cfitsio cannot read its data. The position of `io` is not kept.
 """
-function verifyfill(io::IO, type::Type{<:AbstractHDU}, pos::Integer, nbytes::Integer; kept::Bool = false, standard::Standard = CFITSio())
+function verifyfill(io::IO, type::Type{<:AbstractHDU}, pos::Integer, nbytes::Integer; kept::Bool = false)
 	nfill = BLOCKLEN*cld(nbytes, BLOCKLEN) - nbytes
 	nfill == 0 && return nothing
 	byte, name, section = fillrule(type)
@@ -868,12 +936,8 @@ function verifyfill(io::IO, type::Type{<:AbstractHDU}, pos::Integer, nbytes::Int
 	bytes = read(io, nfill)
 	all(==(byte), bytes) || @warn "The fill of the last data block of the HDU is not all $name ($section). The data are " *
 		"read as they are, and the fill is $(kept ? "written as it is." : "not kept: it is written as $name.")"
-	verifyend(standard, nfill - length(bytes), section)
-end
-
-#  The last block of an HDU is BLOCKLEN bytes (Sects. 3.1 and 3.3.2), but cfitsio reads a file that ends before it does
-verifyend(::CFITSio, missed::Integer, section::AbstractString) = nothing
-function verifyend(::FITSv4, missed::Integer, section::AbstractString)
+	missed = nfill - length(bytes)
+	#  The last block of an HDU is BLOCKLEN bytes (Sects. 3.1 and 3.3.2), and cfitsio cannot read the data of a file that ends before it does
 	missed > 0 && @warn "The file ends $missed bytes before the end of the last data block of the HDU, which is filled to " *
 		"$BLOCKLEN bytes ($section). The data are read as they are, and the block is written in full."
 	nothing

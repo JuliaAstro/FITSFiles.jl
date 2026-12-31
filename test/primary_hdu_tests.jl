@@ -246,13 +246,14 @@
         @test HDU(Primary, Int16[1 2 3], Card{<:Any}[Card("OBJECT", "x")]) isa HDU{Primary}
         @test HDU(Primary) isa HDU{Primary}
 
-        #  a header that conforms is read and written without a warning, as it is, with or without the fill
-        for pad in (true, false)
-            bytes = filebytes(header, data; pad)
-            hdu = @test_logs reading(bytes)
-            @test hdu isa HDU{Primary} && hdu.data == [1, 2, 3]
-            @test @test_logs(written(hdu)) == codeunits(filebytes(header, data))
-        end
+        #  a header that conforms is read and written without a warning, as it is
+        hdu = @test_logs reading(filebytes(header, data))
+        @test hdu isa HDU{Primary} && hdu.data == [1, 2, 3]
+        @test @test_logs(written(hdu)) == codeunits(filebytes(header, data))
+        #  without the fill, which CFITSIO cannot read the data without, it is read with a warning, and written with the fill
+        hdu = @test_logs (:warn, r"before the end of the last data block") reading(filebytes(header, data; pad = false))
+        @test hdu isa HDU{Primary} && hdu.data == [1, 2, 3]
+        @test @test_logs(written(hdu)) == codeunits(filebytes(header, data))
 
         ####    SIMPLE (Sect. 4.4.1.1)
 
@@ -299,7 +300,7 @@
             ([xtension, kw("BITPIX", 16), kw("NAXIS", 0), gcount, pcount], r"Keyword 4 of the header is GCOUNT, but the Standard requires PCOUNT \(Sect. 4.4.1.2\)"),
             ([xtension, "BITPIX  = 16", kw("NAXIS", 0), pcount, gcount], r"The value of BITPIX is not in fixed format \(Sect. 4.4.1\)"))
             bytes = filebytes(cards, UInt8[])
-            hdu = @test_logs (:warn, pattern) reading(bytes)
+            hdu = @test_logs (:warn, pattern) reading(bytes; standard = :fitsv4)
             @test hdu isa HDU{Conform}
             @testthrows ArgumentError pattern written(hdu; check = true)
             @test @test_logs((:warn, pattern), written(hdu)) == codeunits(bytes)
@@ -341,16 +342,20 @@
             #  one warning, and the file is read and written as it is
             bytes = filebytes(cards, data)
             message = Regex("Keyword $j of the header is $key, but the Standard requires $required")
-            hdu = @test_logs (:warn, message) reading(bytes)
+            hdu = @test_logs (:warn, message) reading(bytes; standard = :fitsv4)
             @test hdu isa HDU{Primary}
             @test @test_logs((:warn, message), written(hdu)) == codeunits(bytes)
         end
         #  the extra cards after the mandatory keywords are in any order
+#  and CFITSIO does not open such files
+for cards in ([bitpix, simple, naxis, naxis1], [simple, naxis, bitpix, naxis1], [simple, bitpix, naxis1, naxis])
+    @test_throws ArgumentError reading(filebytes(cards, data))
+end
         hdu = @test_logs reading(filebytes([header; ["DATE    = '2020-01-01'", "BZERO   =                  1.0"]], data))
         @test hdu.data == Int16[1, 2, 3]
         #  a Conform HDU of a file that does not conform has the same header
         @test_logs (:warn, r"SIMPLE is F") (:warn, r"Keyword 2 of the header is NAXIS, but the Standard requires BITPIX") reading(
-            filebytes([simplef, naxis, bitpix, naxis1], data))
+            filebytes([simplef, naxis, bitpix, naxis1], data); standard = :fitsv4)
 
         ####    The fixed format of the mandatory keywords (Sect. 4.4.1)
 
