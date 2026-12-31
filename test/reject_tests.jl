@@ -169,6 +169,14 @@
         @test_throws ArgumentError rewritten(reading(file))
     end
 
+    @testset "a size with a tab is written as it is: $key" for key in ("BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT", "GCOUNT")
+        for bytes in (image, bintable, ascii, zipped, packed), standard in (:fitsv4, :lenient)
+            file = changed(after(key), bytes)
+            @test rewritten(reading(file; standard); check = false) == file
+        end
+        @test_throws ArgumentError rewritten(reading(changed(after(key), bintable); standard = :fitsv4))
+    end
+
     #  A file of random groups of GCOUNT groups of PCOUNT parameters and an array of M values, without some keywords, with the PTYPEn if `named`
     padded(bytes, fill_ = 0x00) = vcat(bytes, fill(fill_, mod(-length(bytes), 2880)))
     headed(records) = padded(codeunits(join([records; record("END")])), 0x20)

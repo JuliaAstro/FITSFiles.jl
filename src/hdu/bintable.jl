@@ -427,13 +427,10 @@ function verify!(::Type{Bintable}, cards::Cards, format::DataFormat,
     mankeys::AbstractDict)
 
     verifyshape!(cards, mankeys, format)
-    #  A NAXIS1 or a NAXIS2 that the cards give without the other is the length of a row and the number of rows of the data too
-    for j = 1:2
-        key = "NAXIS$j"
-        if haskey(cards, key) && cards[key] != format.shape[j]
-            @warn "$key set to $(format.shape[j])"
-            cards[key] = format.shape[j]
-        end
+    #  A NAXIS2 that the cards give without NAXIS and NAXIS1, by which `verifyshape!` goes, is the number of rows of the data too
+    if !haskey(mankeys, "NAXIS") && !haskey(mankeys, "NAXIS1") && haskey(cards, "NAXIS2") && cards["NAXIS2"] != format.shape[2]
+        @warn "NAXIS2 set to $(format.shape[2])"
+        cards["NAXIS2"] = format.shape[2]
     end
     verifycounts!(cards, mankeys, format)
 end
