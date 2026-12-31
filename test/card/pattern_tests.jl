@@ -93,4 +93,11 @@
     for pattern in (FITSFiles.VALUE_CFITSIO, FITSFiles.VALUE_LENIENT)
         @test FITSFiles.groupindexes(pattern) == FITSFiles.VALUE_GROUPS
     end
+
+    #  (the functions that make these patterns run only when the package is precompiled)
+    for (field, value, hierarch) in ((FITSFiles.cfitsiofield, FITSFiles.VALUE_CFITSIO, FITSFiles.HIERARCH_CFITSIO),
+            (FITSFiles.lenientfield, FITSFiles.VALUE_LENIENT, FITSFiles.HIERARCH_LENIENT))
+        @test value.pattern == "^" * field(FITSFiles.CONTINUEDSTRING)
+        @test hierarch.pattern == "^" * FITSFiles.HIERARCH_FIELD * field(FITSFiles.PLAINSTRING)
+    end
 end

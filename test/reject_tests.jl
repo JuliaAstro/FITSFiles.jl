@@ -223,4 +223,49 @@
         #  data that do not fit the size, and no count that does
         @test_throws "PCOUNT is missing" reading(groups(1440, 2, 3; missing_ = ("PCOUNT",))[1:2880+2880])
     end
+
+    @testset "random groups without GCOUNT whose data are zeros" begin
+        file = groups(700, 2, 3; missing_ = ("GCOUNT",))
+        file[2881:end] .= 0x00
+        #  the fewest groups that end in the last block
+        hdus = @test_logs (:warn, r"It is read as 577") match_mode = :any fits(IOBuffer(file))
+        @test size(hdus[1]) == (577, 3)
+        @test rewritten(hdus; check = false) == file
+    end
+
+    #  a `Base.Filesystem.File` does not say how many bytes are left in it
+    @testset "random groups without $gone in a stream of unknown length" for (gone, groups_, message) in (
+            ("GCOUNT", 1, r"It is read as 1, as cfitsio reads it"), ("PCOUNT", 3, r"the number of the last PTYPEn"))
+        path = joinpath(mktempdir(), "groups.fits")
+        write(path, groups(3, 2, 3; missing_ = (gone,)))
+        io = Base.Filesystem.open(path, Base.Filesystem.JL_O_RDONLY)
+        try
+            hdu = @test_logs (:warn, message) match_mode = :any read(io, HDU)
+            @test size(hdu) == (groups_, 3) && length(hdu.data.p2) == groups_
+        finally
+            close(io)
+        end
+    end
+
+    @testset "random groups that are made, whose $gone card is removed" for gone in ("PCOUNT", "GCOUNT")
+        data = (p1 = Int16[1, 2], data = Int16[1 2 3; 4 5 6])
+        for (hdu, shape) in ((HDU(Random, data), (2, 3)), (HDU(Random), (0,)))
+            filter!(card -> card.key != gone, hdu.cards)
+            @test size(hdu) == shape
+            @test_throws "$gone is missing" bytesof(hdu)
+            buffer = IOBuffer()
+            @test_logs (:warn, Regex("$gone is missing")) match_mode = :any write(buffer, hdu; check = false)
+            @test size(reading(take!(buffer))[1]) == shape
+        end
+    end
+
+    #  CFITSIO runs out of memory on these, which is why they are read
+    @testset "a tab after NAXIS1 of $name is a warning" for (name, bytes) in (("a table", ascii), ("a compressed table", packed))
+        @test_logs (:warn, r"which CFITSIO runs out of memory on") match_mode = :any fits(IOBuffer(changed(after("NAXIS1"), bytes)))
+    end
+
+    @testset "a size that is a string is read as its number, and other text is left" begin
+        @test FITSFiles.counted("2.0") === 2
+        @test FITSFiles.counted("abc") == "abc"
+    end
 end
