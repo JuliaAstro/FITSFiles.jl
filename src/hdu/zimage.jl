@@ -39,6 +39,11 @@ canonical(standard::Standard, algorithm::AbstractString) = accepting(standard) ?
 const RICEBLOCKSIZES = (16, 32)
 #  The greatest index of ZNAMEi and ZVALi (Sect. 10.1.2)
 const ZPARAMETERS = 999
+#  The names of the parameters of an algorithm in their places (Tables 37 and 39), by which cfitsio takes their values
+const PARAMETERNAMES = Dict("RICE_1" => ("BLOCKSIZE", "BYTEPIX"), "HCOMPRESS_1" => ("SCALE", "SMOOTH"))
+placednames(algorithm) = isnothing(algorithm) ? () : get(PARAMETERNAMES, get(ZALIASES, algorithm, algorithm), ())
+#  The algorithms whose first parameter cfitsio requires
+const ZVALUED = ("RICE_1", "HCOMPRESS_1")
 #  The values of ZQUANTIZ (Sect. 10.2.1), which is NO_DITHER if the header does not have it
 const ZIMAGEQUANTIZATIONS = ["NO_DITHER", "SUBTRACTIVE_DITHER_1", "SUBTRACTIVE_DITHER_2"]
 #  The values of ZQUANTIZ that are dithered, and the seed of a dither that has no ZDITHER0
@@ -83,8 +88,8 @@ struct ZImageField <: AbstractField
 end
 
 #  The keywords that describe the compressed image are integers (Sect. 10.1), and the header is that of a binary table
-function verify!(::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    cards = verify!(Bintable, cards, mankeys, reskeys)
+function verify!(standard::Standard, ::Type{ZImage}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+    cards = verify!(standard, Bintable, cards, mankeys, reskeys)
     verifytypes!(keywords(ZImage), mankeys, reskeys)
     verifymandatory(ZImage, cards, mankeys, reskeys)
     verifyaxes(mankeys, reskeys)
@@ -212,7 +217,7 @@ end
 
 #  What of the header of a compressed image is that of one standard only is said when it is read with the other. An integer image whose undefined pixels cfitsio takes from ZBLANK is read as
 #  cfitsio reads it, which is said too, and the Rice of 64-bit integers, which cfitsio does not have, is read as the standard has it
-function verify(::Type{ZImage}, cards::Cards, fields::ZImageField, standard::CFITSio)
+function verify!(standard::CFITSio, ::Type{ZImage}, cards::Cards, fields::ZImageField)
     bytepix = get(fields.parameters, "BYTEPIX", nothing)
     canonical(standard, fields.algorithm) == "RICE_1" && bytepix isa Integer && bytepix > ricelimit(standard) &&
         @warn "BYTEPIX is $bytepix, but cfitsio has no Rice of 64-bit integers. It is read as the standard has it (Table 37)."
@@ -233,7 +238,7 @@ function verify(::Type{ZImage}, cards::Cards, fields::ZImageField, standard::CFI
 end
 
 #  What cfitsio has and the standard does not is not read as cfitsio reads it (the block sizes of Rice are read all the same, since the tiles have no other meaning)
-function verify(::Type{ZImage}, cards::Cards, fields::ZImageField, ::FITSv4)
+function verify!(::FITSv4, ::Type{ZImage}, cards::Cards, fields::ZImageField)
     algorithm, parameters = fields.algorithm, fields.parameters
     haskey(ZALIASES, algorithm) &&
         @warn "ZCMPTYPE is $(repr(algorithm)), the name that cfitsio has for $(ZALIASES[algorithm]), which is not a value of Table 36 of the standard. The image cannot be decompressed with standard = :fitsv4."
@@ -313,12 +318,17 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     algorithm in ZIMAGEALGORITHMS || haskey(ZALIASES, algorithm) ||
         @problem "ZCMPTYPE is $(repr(algorithm)), but it is one of $(join(ZIMAGEALGORITHMS, ", ", " or ")) (Table 36 of the standard). It is read as it is, but its image cannot be decompressed."
     parameters = Dict{String, Any}()
+    names = placednames(algorithm)
     for k in 1:ZPARAMETERS
-        haskey(reskeys, "ZNAME$k") || break
+        named = haskey(reskeys, "ZNAME$k")
+        placed = !named && k <= length(names) && haskey(reskeys, "ZVAL$k")
+        named || placed || (k < length(names) ? continue : break)
+        placed && @problem "ZNAME$k is missing, but it is the name of the parameter of ZVAL$k (Sect. 10.1.2). It is read as '$(names[k])', the " *
+            "parameter of that place."
         ismissing(get(reskeys, "ZVAL$k", nothing)) && @problem "ZVAL$k has no value, but it is that of the parameter ZNAME$k (Sect. 10.1.2), " *
             "which has its default value."
         #  (cfitsio takes the names of the parameters in either case)
-        parameters[word(reskeys, "ZNAME$k"; anycase = true)] = numeric(get(reskeys, "ZVAL$k", nothing))
+        parameters[named ? word(reskeys, "ZNAME$k"; anycase = true) : names[k]] = numeric(get(reskeys, "ZVAL$k", nothing))
     end
     quantization = haskey(reskeys, "ZQUANTIZ") ? word(reskeys, "ZQUANTIZ") : "NO_DITHER"
     message = "ZQUANTIZ is $(repr(quantization)), but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1)."
@@ -748,7 +758,7 @@ end
 #  The keywords of the table are made when it is written (the structure of the table is that of the tiles that are made then), so the cards of an HDU that is made from an image have those of
 #  the table of its tiles with no values, which are its structure
 function createcards!(::Type{ZImage}, format::DataFormat, fields::ZImageField, cards::Cards; standard::Union{Symbol, Nothing} = nothing, kwds...)
-    verify(ZImage, cards, fields, Standard(ZImage, cards, standard))
+    verify!(Standard(ZImage, cards, standard), ZImage, cards, fields)
     offsetcards!(cards, fields.image)
 end
 scalecards!(::Type{ZImage}, cards::Cards, data::ScaledArray) = scalecards!(Image, cards, data)
@@ -859,6 +869,31 @@ checktiles(standard::Standard, ::HCompress, shape::Tuple, tile::Tuple) = checkhc
 retain(::Type{ZImage}; compression = nothing, kwds...) = compression
 
 buffered(::Type{ZImage}) = true
+places(::Type{ZImage}) = TABLEPLACES
+tabless(::Type{ZImage}) = (TABLETABS..., "ZBITPIX", "ZNAXIS", "ZNAXISn", "ZVALn")
+crashing(::Type{ZImage}) = CRASHTABS
+capitalized(::Type{ZImage}) = ("TFORM",)
+
+function needed(::Type{ZImage}, mankeys::AbstractDict, reskeys::AbstractDict)
+    algorithm = uppercase(strip(string(get(() -> get(reskeys, "ZCMPTYPE", ""), mankeys, "ZCMPTYPE"))))
+    get(ZALIASES, algorithm, algorithm) in ZVALUED ? ("ZVAL1",) : ()
+end
+
+#  cfitsio finds the columns of a compressed image by the TTYPEn that are in upper case: without those of the compressed data and of the zeros it cannot
+#  decompress the image, and without that of the scales it reads other values
+const NEEDEDCOLUMNS = ("COMPRESSED_DATA", "GZIP_COMPRESSED_DATA", "ZZERO")
+const SCALECOLUMNS = ("ZSCALE",)
+
+function verifynames(::Type{ZImage}, cards::Cards)
+    for card in cards
+        indexed(card.key) == "TTYPEn" && !inplace(card, card.key) || continue
+        name = uppercase(strip(string(card.value)))
+        name in NEEDEDCOLUMNS && refuse("whose keyword $(card.key), of the column $name, is in lower case")
+        name in SCALECOLUMNS && @warn "The keyword $(card.key), of the column $name, is in lower case, so CFITSIO reads other values. It is read as it is."
+    end
+end
+
+verifywidth(::Type{ZImage}, mankeys::AbstractDict, reskeys::AbstractDict) = verifywidth(Bintable, mankeys, reskeys)
 #  (the sums of the image that was read are not those of the data that were changed)
 outdate(::Type{ZImage}, cards::Cards) = unsum(cards)
 level(gzip::Gzip) = gzip.level
@@ -1028,9 +1063,11 @@ function headercompression(standard::Standard, cards::Cards, type::Type, values:
     algorithm = headeralgorithm(standard, cards)
     isnothing(algorithm) && return nothing
     parameters = Dict{String, Any}()
+    names = placednames(algorithm)
     for k in 1:ZPARAMETERS
-        haskey(cards, "ZNAME$k") || break
-        parameters[headerword(cards, "ZNAME$k", "")] = numeric(get(cards, "ZVAL$k", nothing))
+        named = haskey(cards, "ZNAME$k")
+        named || (k <= length(names) && haskey(cards, "ZVAL$k")) || (k < length(names) ? continue : break)
+        parameters[named ? headerword(cards, "ZNAME$k", "") : names[k]] = numeric(get(cards, "ZVAL$k", nothing))
     end
     parameter(key, default) = (value = get(parameters, key, default); value isa Real ? value : default)
     integer = quantized ? Int32 : type
@@ -1430,13 +1467,10 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
     if isnothing(lazysource(image)) && !ismissing(image)
         cards = writewcs(ZImage, getfield(hdu, :cards), getfield(hdu, :wcs))
         mankeys, reskeys = getreservedkeys(cards; unchecked = !get(kwds, :check, true))
-        tolerate!(mankeys, reskeys, target)
-        disuse!(mankeys, reskeys, cards, target)
-        cards = follow(verify!, target, ZImage, cards, mankeys, reskeys)
-        format = DataFormat(ZImage, missing, mankeys)
-        cards = verify!(ZImage, cards, format, mankeys)
         #  (the undefined values of the data are those of the standard of the HDU, whatever that of the write is)
-        fields = adopt(getfield(hdu, :standard), FieldFormat(ZImage, format, reskeys, image))
+        cards, format, fields = verify!(ZImage, cards, mankeys, reskeys; standard = target, path = Compressing()) do format
+            adopt(getfield(hdu, :standard), FieldFormat(ZImage, format, reskeys, image))
+        end
         stored = image
         if image isa ScaledArray && unscaled(target, cards)
             @warn "cfitsio does not use the BSCALE and BZERO of a quantized floating-point image, so the physical values are compressed, without them."

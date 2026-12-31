@@ -60,10 +60,9 @@
             (conform, "NAXIS", "NAXIS is missing"), (conform, "NAXIS2", "NAXIS2 is missing, but NAXIS is 2."),
             (image, "BITPIX", "BITPIX is missing, but it is a mandatory keyword of an IMAGE extension"),
             (table, "TFORM1", "TFORM1 is missing, but TFIELDS is 2."), (table, "TBCOL2", "TBCOL2 is missing, but TFIELDS is 2."),
-            (bintable, "TFORM2", "TFORM2 is missing, but TFIELDS is 2."), (groups, "PCOUNT", "PCOUNT is missing"),
+            (bintable, "TFORM2", "TFORM2 is missing, but TFIELDS is 2."),
             (zimage, "ZCMPTYPE", "ZCMPTYPE is missing"), (zimage, "ZNAXIS1", "ZNAXIS1 is missing, but ZNAXIS is 2."),
-            (ztable, "ZTILELEN", "ZTILELEN is missing"), (ztable, "ZFORM1", "ZFORM1 is missing, but TFIELDS is 2."),
-            (ztable, "ZCTYP1", "ZCTYP1 is missing, but TFIELDS is 2"))
+            (ztable, "ZTILELEN", "ZTILELEN is missing"), (ztable, "ZFORM1", "ZFORM1 is missing, but TFIELDS is 2."))
             for standard in standards
                 @testthrows ArgumentError message reading(changed(without(key), bytes); standard)
             end
@@ -77,14 +76,19 @@
         #  a keyword that has a value to be read with is a warning, and the header is not written
         for (bytes, key) in ((conform, "PCOUNT"), (image, "GCOUNT"), (table, "PCOUNT"), (bintable, "GCOUNT"))
             damaged = changed(without(key), bytes)
-            hdus = @test_logs (:warn, Regex("$key is missing")) match_mode = :any reading(damaged)
+            hdus = @test_logs (:warn, Regex("$key is missing")) match_mode = :any reading(damaged; standard = :fitsv4)
             @testthrows ArgumentError "$key is missing" rewritten(hdus)
             @test @test_logs((:warn, Regex("$key is missing")), match_mode = :any, rewritten(hdus; check = false)) == damaged
         end
-        #  a lower case keyword is not the keyword with :fitsv4
+        #  CFITSIO does not open a table without them
+        for (bytes, key) in ((table, "PCOUNT"), (bintable, "GCOUNT"))
+            @test_throws ArgumentError reading(changed(without(key), bytes))
+        end
+        #  a lower case keyword is not of the standard, so CFITSIO does not open the file, and :fitsv4 reads it with a warning
         lower = changed(rs -> [startswith(r, "NAXIS   ") ? "naxis" * r[6:end] : r for r in rs], conform)
-        @testthrows ArgumentError "NAXIS is missing" reading(lower; standard = :fitsv4)
-        @test reading(lower)[2].data == x
+        @test @test_logs((:warn, r"not of the form of a keyword record"), match_mode = :any, reading(lower; standard = :fitsv4))[2].data == x
+        @test_throws ArgumentError reading(lower)
+        @test reading(lower; standard = :lenient)[2].data == x
     end
 
     @testset "order and fixed format" begin

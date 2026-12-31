@@ -769,26 +769,29 @@
         @test_logs reread(tablebytes(fields, ["   1"]))
         swapped = [normal[1:3]; normal[5]; normal[4]; normal[6:7]]
         @test_logs (:warn, r"Keyword 4 of the header is NAXIS2, but the Standard requires NAXIS1 \(Sects. 4.4.1.2 and 7.2.1\)") reread(
-            tablebytes(fields, ["   1"]; mandatory = swapped))
+            tablebytes(fields, ["   1"]; mandatory = swapped); standard = :fitsv4)
         @test_logs (:warn, r"Keyword 8 of the header is TTYPE1, but the Standard requires TFIELDS") reread(
-            tablebytes([sk("TTYPE1", "a"); fields], ["   1"]))
+            tablebytes([sk("TTYPE1", "a"); fields], ["   1"]); standard = :fitsv4)
         @test_logs (:warn, r"Keyword 6 of the header is TFIELDS, but the Standard requires PCOUNT") reread(
-            tablebytes(fields[2:end], ["   1"]; mandatory = [normal[1:5]; fields[1]; normal[6:7]]))
+            tablebytes(fields[2:end], ["   1"]; mandatory = [normal[1:5]; fields[1]; normal[6:7]]); standard = :fitsv4)
+#  CFITSIO does not open such a table
+@test_throws ArgumentError reread(tablebytes(fields, ["   1"]; mandatory = swapped))
+@test_throws ArgumentError reread(tablebytes(fields, ["   1"]; mandatory = normal[[1:5; 7]]))
         #  the values are in fixed format
         @test_logs (:warn, r"The value of NAXIS1 is not in fixed format \(Sect. 4.4.1\)") reread(
             tablebytes(fields, ["   1"]; mandatory = [normal[1:3]; "NAXIS1  = 4"; normal[5:7]]))
         #  PCOUNT and GCOUNT are read as 0 and 1 if they are missing
         @test_logs (:warn, r"PCOUNT is missing, but it is a mandatory keyword of a TABLE extension \(Sect. 7.2.1\), and has the value 0") reread(
-            tablebytes(fields, ["   1"]; mandatory = normal[[1:5; 7]])).data.column1 == [1]
+            tablebytes(fields, ["   1"]; mandatory = normal[[1:5; 7]]); standard = :fitsv4).data.column1 == [1]
         @test_logs (:warn, r"GCOUNT is missing, but it is a mandatory keyword of a TABLE extension \(Sect. 7.2.1\), and has the value 1") reread(
-            tablebytes(fields, ["   1"]; mandatory = normal[1:6]))
+            tablebytes(fields, ["   1"]; mandatory = normal[1:6]); standard = :fitsv4)
         @test_throws ArgumentError("BITPIX is missing, but it is a mandatory keyword of a TABLE extension (Sect. 7.2.1).") reread(
             tablebytes(fields, ["   1"]; mandatory = normal[[1, 3, 4, 5, 6, 7]]))
         @test_throws ArgumentError("NAXIS is missing, but it is a mandatory keyword of a TABLE extension (Sect. 7.2.1).") reread(
             tablebytes(fields, ["   1"]; mandatory = normal[[1, 2, 4, 5, 6, 7]]))
         #  TFIELDS is mandatory, and a header that does not have it has no fields
         @test_logs (:warn, r"TFIELDS is missing, but it is a mandatory keyword of a TABLE extension \(Sect. 7.2.1\), and the table has no fields. It is read as 0.") @test reread(
-            tablebytes(String[], ["    "])).data == NamedTuple()
+            tablebytes(String[], ["    "]); standard = :fitsv4).data == NamedTuple()
         #  the keywords that describe arrays are not used in a table (Sect. 4.4.2.5)
         for (key, value) in ["BSCALE" => "2.0", "BZERO" => "1.0", "BLANK" => "5", "DATAMIN" => "2.0", "DATAMAX" => "9.0"]
             @test_logs (:warn, Regex("$key must not be used in a TABLE extension header \\(Sect. 4.4.2.5\\), since it describes an array, and the header " *

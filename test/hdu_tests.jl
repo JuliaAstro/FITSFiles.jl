@@ -3,20 +3,20 @@
 
     #  an HDU type that raises an error when its mandatory keywords are verified
     struct ProbeHDU <: FITSFiles.AbstractHDU end
-    FITSFiles.verify!(::Type{ProbeHDU}, cards::FITSFiles.Cards, mankeys::AbstractDict, reskeys::AbstractDict) =
+    FITSFiles.verify!(::FITSFiles.Standard, ::Type{ProbeHDU}, cards::FITSFiles.Cards, mankeys::AbstractDict, reskeys::AbstractDict) =
         error("verified $(sort(collect(keys(mankeys))))")
 
     #  the verification of the cards of a header, with its mandatory and reserved keywords
     function verified(type, cards)
         mankeys, reskeys = FITSFiles.getreservedkeys(cards)
-        FITSFiles.verify!(type, cards, mankeys, reskeys)
+        FITSFiles.verify!(FITSFiles.Standard(:cfitsio), type, cards, mankeys, reskeys)
     end
 
     #  the generic method returns the cards, and leaves the keywords unchanged.
     cards = Card{<:Any}[Card("SIMPLE", true), Card("BITPIX", 16), Card("NAXIS", 0)]
     mankeys = Dict{AbstractString, FITSFiles.ValueType}("BITPIX" => 16)
     reskeys = Dict{AbstractString, FITSFiles.ValueType}("BSCALE" => 2.5)
-    @test FITSFiles.verify!(FITSFiles.Primary, cards, mankeys, reskeys) === cards
+    @test FITSFiles.verify!(FITSFiles.Standard(:cfitsio), FITSFiles.Primary, cards, mankeys, reskeys) === cards
     @test mankeys == Dict("BITPIX" => 16) && reskeys == Dict("BSCALE" => 2.5)
 
     #  the values of the keywords that the standard requires to be integers must be integers (Sects. 4.4.1, 4.4.2,
@@ -651,9 +651,9 @@
         #  data that fill the last block have no fill, and a file that ends after the data does not have it
         @test_logs reading(written(HDU(Primary, zeros(Int16, 1440))))
         @test_logs reading(written(HDU(Primary, zeros(Int16, 1441))))
-        @test_logs reading(primarybytes[1:2880+12])
-        @test_logs reading(primarybytes[1:2880+12+5])
-        @test_logs (:warn, r"not all zeros") reading([primarybytes[1:2880+12+5]; 0x01])
+        @test_logs (:warn, r"before the end of the last data block") reading(primarybytes[1:2880+12])
+        @test_logs (:warn, r"before the end of the last data block") reading(primarybytes[1:2880+12+5])
+        @test_logs (:warn, r"not all zeros") (:warn, r"before the end of the last data block") reading([primarybytes[1:2880+12+5]; 0x01])
         #  an HDU without data has no fill, and the fill of a file of HDUs is verified for each
         @test_logs reading(written(HDU(Primary)))
         mktemp() do path, io

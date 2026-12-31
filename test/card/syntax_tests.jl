@@ -1,8 +1,8 @@
 @testset "Card syntax" begin
     value = FITSFiles.valuefsc(FITSFiles.NUMBER_FSC_STR_2)
-    lower = FITSFiles.valuefsc(FITSFiles.NUMBER_LOWER_STR)
+    lower = FITSFiles.valuefsc(FITSFiles.NUMBER_ANYCASE)
     hier  = FITSFiles.hierarchfsc(FITSFiles.NUMBER_FSC_STR_2)
-    hlow  = FITSFiles.hierarchfsc(FITSFiles.NUMBER_LOWER_STR)
+    hlow  = FITSFiles.hierarchfsc(FITSFiles.NUMBER_ANYCASE)
 
     #  The fields of a value regex are the string, logical, number, complex, separator, and comment.
     @testset "valuefsc" begin

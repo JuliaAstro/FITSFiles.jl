@@ -29,6 +29,10 @@ union!(RESERVEDKEYS, ["INHERIT", "TFIELDS", "TFORM", "TSCAL", "TZERO", "TNULL", 
 
 #  A table that is written from memory may have other bytes than those that it was read from, e.g., of a logical that is not T, F, or 0
 buffered(::Type{Bintable}) = true
+places(::Type{Bintable}) = TABLEPLACES
+tabless(::Type{Bintable}) = TABLETABS
+capitalized(::Type{Bintable}) = ("TFORM",)
+crashing(::Type{Bintable}) = CRASHTABS
 
 #  The fill after the data (see `verifyfill`)
 fillrule(::Type{Bintable}) = (0x00, "zeros", "Sect. 7.3.3")
@@ -382,10 +386,10 @@ keywords(::Type{Bintable}) = BINTABLETYPES
 
 verifytime(::Type{Bintable}, cards) = verifytime(cards; table = true)
 
-function verify!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+function verify!(standard::Standard, ::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     #  A header that is being created does not have the keywords yet, and is arranged when it is created.
     created = !haskey(mankeys, "XTENSION")
-    cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Bintable, cards,
+    cards = invoke(verify!, Tuple{Standard, Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, standard, Bintable, cards,
         mankeys, reskeys)
     verifyrows(Bintable, mankeys)
     verifysize(Bintable, mankeys)
@@ -423,13 +427,10 @@ function verify!(::Type{Bintable}, cards::Cards, format::DataFormat,
     mankeys::AbstractDict)
 
     verifyshape!(cards, mankeys, format)
-    #  A NAXIS1 or a NAXIS2 that the cards give without the other is the length of a row and the number of rows of the data too
-    for j = 1:2
-        key = "NAXIS$j"
-        if haskey(cards, key) && cards[key] != format.shape[j]
-            @warn "$key set to $(format.shape[j])"
-            cards[key] = format.shape[j]
-        end
+    #  A NAXIS2 that the cards give without NAXIS and NAXIS1, by which `verifyshape!` goes, is the number of rows of the data too
+    if !haskey(mankeys, "NAXIS") && !haskey(mankeys, "NAXIS1") && haskey(cards, "NAXIS2") && cards["NAXIS2"] != format.shape[2]
+        @warn "NAXIS2 set to $(format.shape[2])"
+        cards["NAXIS2"] = format.shape[2]
     end
     verifycounts!(cards, mankeys, format)
 end
@@ -1880,12 +1881,24 @@ end
 #  The number of bytes of a row is the sum of the bytes of the fields (Eq. 8 of the standard), and is the value of NAXIS1. The fields
 #  do not fit in a row that has fewer bytes, so the table cannot be read. The bytes of a row that no field has are not read, and are written
 #  as zeros.
-function verifyrowbytes(mankeys::AbstractDict, reskeys::AbstractDict)
+function rowbytes(mankeys::AbstractDict, reskeys::AbstractDict)
     N = get(mankeys, "TFIELDS", 0)
-    N isa Integer && N > 0 || return
-    all(j -> haskey(reskeys, "TFORM$j"), 1:N) || return
+    N isa Integer && N > 0 && all(j -> haskey(reskeys, "TFORM$j"), 1:N) || return nothing
     nbytes = sum(tformbytes("TFORM$j", reskeys["TFORM$j"]) for j = 1:N)
-    row = get(mankeys, "NAXIS1", nbytes)
+    (get(mankeys, "NAXIS1", nbytes), nbytes)
+end
+
+function verifywidth(::Type{Bintable}, mankeys::AbstractDict, reskeys::AbstractDict)
+    widths = rowbytes(mankeys, reskeys)
+    isnothing(widths) && return nothing
+    row, nbytes = widths
+    row > nbytes && refuse("whose NAXIS1 is $row, but whose fields have $nbytes bytes in a row")
+end
+
+function verifyrowbytes(mankeys::AbstractDict, reskeys::AbstractDict)
+    widths = rowbytes(mankeys, reskeys)
+    isnothing(widths) && return nothing
+    row, nbytes = widths
     row < nbytes && throw(ArgumentError("NAXIS1 is $row, but the fields of TFORMn have $nbytes bytes in a row, " *
         "which is the value that NAXIS1 must have (Eq. 8, Sect. 7.3.1)."))
     row > nbytes && problem("NAXIS1 is $row, but the fields of TFORMn have $nbytes bytes in a row, which is the value that NAXIS1 " *

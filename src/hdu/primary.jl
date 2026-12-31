@@ -26,8 +26,8 @@ verifycards!(::Type{Primary}, cards::Cards, mankeys::AbstractDict, reskeys::Abst
 #  (verifywcs verifies the time keywords)
 verifytime(::Type{Primary}, cards) = nothing
 
-function verify!(::Type{Primary}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Primary, cards,
+function verify!(standard::Standard, ::Type{Primary}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+    cards = invoke(verify!, Tuple{Standard, Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, standard, Primary, cards,
         mankeys, reskeys)
     verifyarray(Primary, mankeys, reskeys)
     verifyprimarykeys(reskeys)

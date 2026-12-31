@@ -474,6 +474,7 @@
                 Card{<:Any}[cards[1], Card("ZBITPIX", -32), cards[3:7]..., Card("ZCMPTYPE", "NOCOMPRESS"), Card("ZQUANTIZ", "NO_DITHER")])
             @test hdu.data == Float32.(0.5 .* integers .+ 100)
             cards[end] = Card("ZCMPTYPE", "RICE_1")
+            append!(cards, Card{<:Any}[Card("ZNAME1", "BLOCKSIZE"), Card("ZVAL1", 32), Card("ZNAME2", "BYTEPIX"), Card("ZVAL2", 2)])
             hdu = written((COMPRESSED_DATA = [UInt8[] for _ in 1:4], UNCOMPRESSED_DATA = tiles), cards)
             @test hdu.data == image
             hdu = written((COMPRESSED_DATA = [UInt8[] for _ in 1:4], GZIP_COMPRESSED_DATA = [FITSFiles.encode(Gzip{Int16}(), tile) for tile in tiles]), cards)
@@ -633,7 +634,8 @@
             end
 
             #  an axis of no pixels has no tiles, whether or not their size is given, and the size of an axis is not negative
-            cards = Card{<:Any}[Card("ZIMAGE", true), Card("ZBITPIX", 16), Card("ZNAXIS", 2), Card("ZNAXIS1", 0), Card("ZNAXIS2", 3), Card("ZCMPTYPE", "RICE_1")]
+            cards = Card{<:Any}[Card("ZIMAGE", true), Card("ZBITPIX", 16), Card("ZNAXIS", 2), Card("ZNAXIS1", 0), Card("ZNAXIS2", 3), Card("ZCMPTYPE", "RICE_1"),
+                Card("ZNAME1", "BLOCKSIZE"), Card("ZVAL1", 32), Card("ZNAME2", "BYTEPIX"), Card("ZVAL2", 2)]
             table = (COMPRESSED_DATA = [UInt8[]],)
             write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(FITSFiles.Bintable, table, cards; variable = (; COMPRESSED_DATA = "P"))])
             @test size((@test_logs (:warn, r"ZNAXIS1 is 0") match_mode = :any fits(path))[2].data) == (0, 3)
@@ -1217,7 +1219,7 @@
             end
 
             @testset "the column UNCOMPRESSED_DATA" begin
-                cards = Card{<:Any}[Card("ZIMAGE", true), Card("ZBITPIX", 16), Card("ZNAXIS", 1), Card("ZNAXIS1", 3), Card("ZCMPTYPE", "RICE_1")]
+                cards = Card{<:Any}[Card("ZIMAGE", true), Card("ZBITPIX", 16), Card("ZNAXIS", 1), Card("ZNAXIS1", 3), Card("ZCMPTYPE", "RICE_1"), Card("ZNAME1", "BLOCKSIZE"), Card("ZVAL1", 32), Card("ZNAME2", "BYTEPIX"), Card("ZVAL2", 2)]
                 table = (COMPRESSED_DATA = [UInt8[]], UNCOMPRESSED_DATA = [Int16[4, 5, 6]])
                 write(path, [primary, FITSFiles.HDU(FITSFiles.Bintable, table, cards; variable = (; COMPRESSED_DATA = "P", UNCOMPRESSED_DATA = "P"))])
                 @test (@test_logs fits(path))[2].data == [4, 5, 6]

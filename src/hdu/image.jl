@@ -17,6 +17,31 @@ frommandatory(::Type{Image}, mankeys) = isequal(xtensionvalue(mankeys), "IMAGE")
 imagecounts(mankeys) = isequal(get(mankeys, "PCOUNT", 0), 0) && isequal(get(mankeys, "GCOUNT", 1), 1)
 registerhdu!(Image)
 
+#  Whether the header is one of an IMAGE extension with more than one group, which cfitsio reads as an image
+regroupable(mankeys::AbstractDict) = isequal(xtensionvalue(mankeys), "IMAGE") && isequal(get(mankeys, "PCOUNT", 0), 0) &&
+    several(get(mankeys, "GCOUNT", 1))
+several(count) = false
+several(count::Integer) = count > 1
+
+#  The type of the HDU of a header that is read
+classify(::Standard, mankeys::AbstractDict) = typeofhdu(mankeys)
+classify(::CFITSio, mankeys::AbstractDict) = !silenced() && regroupable(mankeys) ? Image : typeofhdu(mankeys)
+
+#  The header of such an image is verified with a GCOUNT of 1, and the count is restored for the data, which have all the groups
+regroup!(::Standard, ::Type, mankeys::AbstractDict) = nothing
+function regroup!(::CFITSio, ::Type{Image}, mankeys::AbstractDict)
+    (silenced() || !regroupable(mankeys)) && return nothing
+    count = mankeys["GCOUNT"]
+    @problem "GCOUNT is $count, but an IMAGE extension has a GCOUNT of 1 (Sect. 7.1.1). As CFITSIO does, the image of the first group is read."
+    mankeys["GCOUNT"] = 1
+    count
+end
+restore!(mankeys::AbstractDict, ::Nothing) = mankeys
+restore!(mankeys::AbstractDict, count) = (mankeys["GCOUNT"] = count; mankeys)
+
+#  The bytes of the groups that are not read are kept, to be written as they are
+buffered(::Type{Image}, format::DataFormat) = format.group > 1
+
 #  The mandatory and reserved keywords of the HDU (see `getreservedkeys`)
 union!(MANDATORYKEYS, ["XTENSION", "PCOUNT", "GCOUNT"])
 union!(RESERVEDKEYS, ["INHERIT", "BSCALE", "BZERO", "BUNIT", "BLANK", "DATAMAX", "DATAMIN"])
@@ -32,8 +57,8 @@ mandatory(::Type{Image}, mankeys::AbstractDict) = (header = "an IMAGE extension"
 #  (verifywcs verifies the time keywords)
 verifytime(::Type{Image}, cards) = nothing
 
-function verify!(::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
-    cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Image, cards,
+function verify!(standard::Standard, ::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+    cards = invoke(verify!, Tuple{Standard, Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, standard, Image, cards,
         mankeys, reskeys)
     verifyarray(Image, mankeys, reskeys)
     verifywcs(cards)

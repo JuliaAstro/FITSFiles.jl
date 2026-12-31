@@ -31,8 +31,8 @@ function Base.parse(::Type{Card}, image::AbstractString; standard::Symbol = STAN
 	card
 end
 
-#  The card of an image as the standard says it is, but, with `strict = false`, numbers may have a lower case exponent letter
-function parsecard(image::AbstractString; strict::Bool, units::Union{Bool, Module} = true)
+#  The card of an image as the FITS Standard says it is
+function parsecard(image::AbstractString; units::Union{Bool, Module} = true)
 	#  Parse Card image for keys, values, and comments. Construct Card.
 	#
 	#  Card is a parametric type containing Comment, Continue, End, Hierarch, History, and
@@ -47,7 +47,7 @@ function parsecard(image::AbstractString; strict::Bool, units::Union{Bool, Modul
 			card = Card(End, END, missing, "", CardFormat())
 		elseif key != END && (m = match(VALUE_CARD_RE, image[1:TOKENLEN])) !== nothing
 			#  The mandatory keywords have no units.
-			parsed = parsevaluecomment(Value, image[(TOKENLEN+1):end]; strict,
+			parsed = parsevaluecomment(Value, image[(TOKENLEN+1):end];
 				units = isfixedkey(key) ? false : units)
 			card = isnothing(parsed) ?
 				Card(Invalid, key, image[(KEYLENGTH+1):end], "", CardFormat()) :
@@ -56,7 +56,7 @@ function parsecard(image::AbstractString; strict::Bool, units::Union{Bool, Modul
 			comment = image[(KEYLENGTH+1):end]
 			#  A HIERARCH card without a value is commentary text.
 			hier = m[:key] == HIERARCH && image[KEYLENGTH+1] == SPACE ?
-				parsevaluecomment(Hierarch, image[TOKENLEN:end]; strict, units) : nothing
+				parsevaluecomment(Hierarch, image[TOKENLEN:end]; units) : nothing
 			if !isnothing(hier)
 				card = Card(Hierarch{typeof(hier[2])}, hier...)
 			elseif m[:key] == HIERARCH && occursin(HIERARCH_ASSIGN_RE, image)
@@ -67,7 +67,7 @@ function parsecard(image::AbstractString; strict::Bool, units::Union{Bool, Modul
 					rstrip(==(SPACE), comment), "", CardFormat(FIXED, TEXTSTART, length(comment)))
 			end
 		elseif (m = match(CONTINUE_CARD_RE, image[1:TOKENLEN])) !== nothing
-			parsed = parsevaluecomment(Value, image[(TOKENLEN+1):end]; strict, units = false)
+			parsed = parsevaluecomment(Value, image[(TOKENLEN+1):end]; units = false)
 			if !isnothing(parsed) && parsed[1] isa AbstractString
 				card = Card(Continue, m[:key], parsed...)
 			else
@@ -155,11 +155,26 @@ end
 ismalformed(valus::Union{RegexMatch, Nothing}) =
 	isnothing(valus) || (!isnothing(valus[:comment]) && isnothing(valus[:slash]))
 
+#  The patterns of the value fields of the standards
+valuepattern(::FITSv4) = VALUE_FSC_2
+valuepattern(::CFITSio) = VALUE_CFITSIO
+valuepattern(::Lenient) = VALUE_LENIENT
+hierarchpattern(::FITSv4) = HIERARCH_FSC
+hierarchpattern(::CFITSio) = HIERARCH_CFITSIO
+hierarchpattern(::Lenient) = HIERARCH_LENIENT
+
+#  The match of a value field of a standard, or nothing. Only the FITS Standard needs a slash before a comment, which its pattern does not say
+function getmatch(::FITSv4, pattern::Regex, image::AbstractString)
+	found = match(pattern, image)
+	ismalformed(found) ? nothing : found
+end
+getmatch(::Standard, pattern::Regex, image::AbstractString) = match(pattern, image)
+
 #  The match is of the image, and the strings are those of the bytes of the source at the same indexes
-function parsevaluecomment(::Type{Value}, image::AbstractString; strict::Bool = true,
+function parsevaluecomment(::Type{Value}, image::AbstractString; standard::Standard = FITSv4(),
 	units::Union{Bool, Module} = true, source::AbstractVector{UInt8} = codeunits(image))
-	valus = match(strict ? VALUE_FSC_2 : VALUE_LOWER, image)
-	ismalformed(valus) && return nothing
+	valus = getmatch(standard, valuepattern(standard), image)
+	isnothing(valus) && return nothing
 	offsets = namedoffsets(valus, VALUE_GROUPS)
 	value, format = parsevalue(valuetype(valus), valus, offsets, source)
 	unit, comment, format = parsecomment!(format, valus, offsets, source; units)
@@ -184,9 +199,10 @@ function parsevalue(::Type{Bool}, valus::RegexMatch,
 	offsets::NamedTuple, source::AbstractVector{UInt8})::Tuple{Bool, CardFormat}
 
 	format = CardFormat()
-	value = valus[:bool] == TRUE
-	format.fixd = offsets[:bool] == FIXEDINDEX ? true : false
-	format.vbeg, format.vend = Int8(offsets[:bool]), Int8(offsets[:bool])
+	value = uppercase(valus[:bool]) in TRUTHS
+	#  (a logical in fixed format is a letter)
+	format.fixd = offsets[:bool] == FIXEDINDEX && ncodeunits(valus[:bool]) == 1
+	format.vbeg, format.vend = Int8(offsets[:bool]), Int8(offsets[:bool] + ncodeunits(valus[:bool]) - 1)
 	(value, format)
 end
 
@@ -221,10 +237,10 @@ function parsevalue(::Type{Missing}, valus::RegexMatch,
 	(missing, format)
 end
 
-function parsevaluecomment(::Type{Hierarch}, image::AbstractString; strict::Bool = true,
+function parsevaluecomment(::Type{Hierarch}, image::AbstractString; standard::Standard = FITSv4(),
 	units::Union{Bool, Module} = true, source::AbstractVector{UInt8} = codeunits(image))
-	values = match(strict ? HIERARCH_FSC : HIERARCH_LOWER, image)
-	ismalformed(values) && return nothing
+	values = getmatch(standard, hierarchpattern(standard), image)
+	isnothing(values) && return nothing
 	offsets = namedoffsets(values, HIERARCH_GROUPS)
 
 	format = CardFormat(false, offsets[:key], 0, offsets[:equal])
@@ -238,8 +254,8 @@ function parsevaluecomment(::Type{Hierarch}, image::AbstractString; strict::Bool
 		format.vbeg, format.vend = Int8(vbeg), Int8(vend)
 		value = trimvalue(replace(spelled(view(source, (vbeg+1):(vend-1))), QUOTES => QUOTE))
 	elseif !isnothing(values[:bool])
-		value = values[:bool] == TRUE
-		format.vbeg, format.vend = Int8(offsets[:bool]), Int8(offsets[:bool])
+		value = uppercase(values[:bool]) in TRUTHS
+		format.vbeg, format.vend = Int8(offsets[:bool]), Int8(offsets[:bool] + ncodeunits(values[:bool]) - 1)
 	elseif !isnothing(values[:numr])
 		value = parsenumber(values[:numr])
 		format.vbeg, format.vend = Int8(offsets[:numr]), Int8(offsets[:numr]+length(values[:numr])-1)
@@ -262,29 +278,27 @@ function parsecomment!(format::F, values::R, offsets::N, source::AbstractVector{
 
 	unit = nothing
 	comment = ""
-	if !isnothing(values[:slash])
-		format.slsh = Int8(offsets[:slash])
-		if !isnothing(values[:comment])
-			masked = values[:comment]
-			cbeg, clen = offsets[:comment], ncodeunits(masked)
-			start = cbeg
-			format.cbeg, format.cend = Int8(cbeg), Int8(cbeg+clen-1)
-			#  The units of a number are in square brackets at the beginning of the comment
-			#  (Sect. 4.3.2). Text that is not a unit string, or has a scale factor, is a comment.
-			backend = unitsbackend(units)
-			m = !isnothing(backend) && (!isnothing(values[:numr]) || !isnothing(values[:cplx])) ?
-				match(COMMENTUNITS, masked) : nothing
-			parsed = isnothing(m) ? nothing : parseunit(backend, m[1])
-			if isunit(parsed)
-				unit, start = parsed, cbeg + ncodeunits(m.match)
-				format.ubeg, format.uend = Int8(cbeg), Int8(cbeg+length(m.match)-length(m[2])-1)
-				format.ufmt = unitstyle(m[1])
-				format.utext, format.unit = String(m[1]), parsed
-				format.cbeg, format.cend = start > cbeg+clen-1 ? (Int8(0), Int8(0)) :
-					(Int8(start), Int8(cbeg+clen-1))
-			end
-			comment = spelled(view(source, start:(cbeg+clen-1)))
+	isnothing(values[:slash]) || (format.slsh = Int8(offsets[:slash]))
+	if !isnothing(values[:comment])
+		masked = values[:comment]
+		cbeg, clen = offsets[:comment], ncodeunits(masked)
+		start = cbeg
+		format.cbeg, format.cend = Int8(cbeg), Int8(cbeg+clen-1)
+		#  The units of a number are in square brackets at the beginning of the comment
+		#  (Sect. 4.3.2). Text that is not a unit string, or has a scale factor, is a comment.
+		backend = unitsbackend(units)
+		m = !isnothing(backend) && (!isnothing(values[:numr]) || !isnothing(values[:cplx])) ?
+			match(COMMENTUNITS, masked) : nothing
+		parsed = isnothing(m) ? nothing : parseunit(backend, m[1])
+		if isunit(parsed)
+			unit, start = parsed, cbeg + ncodeunits(m.match)
+			format.ubeg, format.uend = Int8(cbeg), Int8(cbeg+length(m.match)-length(m[2])-1)
+			format.ufmt = unitstyle(m[1])
+			format.utext, format.unit = String(m[1]), parsed
+			format.cbeg, format.cend = start > cbeg+clen-1 ? (Int8(0), Int8(0)) :
+				(Int8(start), Int8(cbeg+clen-1))
 		end
+		comment = spelled(view(source, start:(cbeg+clen-1)))
 	end
 	(unit, comment, format)
 end

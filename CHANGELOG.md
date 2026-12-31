@@ -4,6 +4,12 @@
 
 ### Added
 
+- With `:cfitsio`, the default, a file that CFITSIO does not open is an error when it is read: mandatory keywords that are out of place or in lower case, `TFORMn` or `TBCOLn` in lower case, the `TTYPEn` of the compressed data or of the zeros of a compressed image in lower case, a tab after the number of a mandatory keyword, and a `NAXIS1` that is wider than the fields of a binary table. Read such a file with `standard = :fitsv4` or `:lenient`. These were read.
+- With `:fitsv4`, a mandatory keyword, or one of a compression, whose record is not of the standard, e.g., with a tab, is read with a warning. With `:fitsv4` and `:lenient`, a required integer that is a whole floating-point number or a string is read as the integer. These were errors.
+- A `PCOUNT` or `GCOUNT` that random groups do not have is found from the size of the data, the `PTYPEn`, or the last byte of the data, and a `ZNAMEi` of a parameter of `RICE_1` or `HCOMPRESS_1` is that of its place, with a warning. These were errors, or lost the parameter.
+- A compressed table without a `ZCTYPn` is read, with a warning, and so are the other HDUs of its file. Its data are an error. The file was an error.
+- With `:cfitsio`, a compressed table without `ZPCOUNT`, and a compressed image of `RICE_1` or `HCOMPRESS_1` without `ZVAL1`, are errors, as CFITSIO has it. They were read.
+- With `:cfitsio`, an `IMAGE` extension with a `GCOUNT` of more than 1 is read as the image of its first group, with a warning, and a file whose last block is short is a warning.
 - `standard` applies to every HDU, not only to compressed ones (see the table of the standards in the documentation):
   - With `:cfitsio`, the default, what CFITSIO reads is read: cards with a lower case keyword or exponent letter, a tab, a string without a closing quote, or no space after `=`; `XTENSION` of `IUEIMAGE`, `A3DTABLE`, and `3DTABLE`; `TFORMn` in lower case or with spaces before it; `rAw` as strings of w characters; numbers in strings; and spaces in the numbers of an ASCII table. Each is written as it was read, unless it is changed.
   - With `:cfitsio`, the scales, zeros, and undefined values (`BSCALE`, `BZERO`, `BLANK`, `TSCALn`, `TZEROn`, `TNULLn`) are used as CFITSIO uses them. Of an image or a column, those that are a string, have a lower case keyword or exponent letter d, are followed by a tab, or are a `BLANK` or `TNULLn` such as `2.0`, are not used, with a warning. They were used. CFITSIO uses the strings, lower case keywords, and `2.0` of a compressed image, so they are used there. With `:lenient` every number is used.
@@ -38,6 +44,7 @@
 - The `INHERIT` of an extension that is made is immediately after the mandatory keywords. A binary table, and a compressed image or table, with `INHERIT` could not be written.
 - The keyword `strict` of `parse`, `read`, and `fits` is removed, and `standard` says what of a card is read: `strict = true` was `standard = :fitsv4`, and `strict = false` is the default, so a number with a lower case exponent letter is a number and not an invalid card. `fits` and `read` of an `HDU` ignore `strict`, as they do other keywords that they do not have.
 - `parse` warns of a card that does not have the syntax of its standard.
+- With `:cfitsio`, the default, a comment may follow a value without a slash, e.g., `1 text`, and `TRUE` and `FALSE` are logical values, as CFITSIO reads them. Each is written as it was read. `:lenient` reads logical values in any case.
 - `hierarch` in lower case is a HIERARCH keyword with `standard = :lenient` only.
 - A HIERARCH keyword with lower case or dots is a warning, and is refused when it is written, only with `standard = :fitsv4`.
 - A record that cannot be read, or a mandatory keyword that is repeated, is now a warning when it is read, and an error when it is written, unless `check = false`.
@@ -75,6 +82,7 @@
 
 ### Fixed
 
+- A new value of a card whose record the standard does not read makes a normal card, with the comment of the record if it can be read. A number could not be written, and a string was written as a record of the wrong length, which corrupted the file.
 - A tab after the keyword of a `COMMENT`, or of a card read with `standard = :fitsv4`, was lost when the header was written.
 - A record that begins `CONTINUE= ` was a value of the keyword `CONTINUE`. It is commentary, and with `:fitsv4` invalid.
 - A card with a byte that is not ASCII and a tab at the end lost the tab when it was written.
@@ -92,7 +100,7 @@
 - A `BYTEPIX`, `BLOCKSIZE`, `SMOOTH`, or `SCALE` of a compressed image of the wrong type, a `BLANK` of a floating-point compressed image, an `INHERIT` of a conforming
   extension that is not a logical, and a blank `TDIMn` are warnings. They were silent.
 - An IMAGE extension with a `PCOUNT` other than 0 or a `GCOUNT` other than 1 is not written, unless `check = false`.
-- With `standard = :fitsv4`, a conforming extension with `naxis` in lower case lost its data when read, and was a `MethodError` when written. It is an error.
+- With `standard = :fitsv4`, a conforming extension with `naxis` in lower case lost its data when read, and was a `MethodError` when written. It is read, with a warning.
 - With `standard = :lenient`, a mandatory integer of a record without `= ` is read, and a header that has one is written as it was with `check = false`.
 - The integers of a header are limited to those of an `Int64` (Sect. 4.2.3), except `BZERO`, `TZEROn`, and `PZEROn`, which are 2^63 for unsigned 64-bit integers. A larger one is a warning when read or made, and an error when written, unless `check = false`. `standard = :lenient` takes it. The integer fields of an ASCII table are not limited.
 - Random groups whose `PCOUNT` is more than 999, and more parameters than the bytes of the file hold, are an `ArgumentError`. Reading a header such as `PCOUNT = 999999999` hung.

@@ -45,7 +45,7 @@ function Base.write(io::IO, ::Type{Conform}, data::AbstractArray, format::DataFo
     end
 end
 
-function verify!(::Type{Conform}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+function verify!(standard::Standard, ::Type{Conform}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     #  An IMAGE extension with another PCOUNT or GCOUNT is read as a Conform HDU (see `imagecounts`)
     isequal(xtensionvalue(mankeys), "IMAGE") && !imagecounts(mankeys) && @problem "XTENSION is IMAGE, but PCOUNT is " *
         "$(repr(get(mankeys, "PCOUNT", 0))) and GCOUNT is $(repr(get(mankeys, "GCOUNT", 1))), and an IMAGE extension has PCOUNT 0 and " *
@@ -53,7 +53,7 @@ function verify!(::Type{Conform}, cards::Cards, mankeys::AbstractDict, reskeys::
     #  A Conform HDU with SIMPLE is the primary HDU of a file that does not conform to the Standard
     get(mankeys, "SIMPLE", true) === false && @problem "SIMPLE is F, so the file does not conform to the " *
         "Standard (Sect. 4.4.1.1). The primary HDU is read as a Conform HDU, and its data are not scaled."
-    cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Conform, cards,
+    cards = invoke(verify!, Tuple{Standard, Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, standard, Conform, cards,
         mankeys, reskeys)
     verifyarray(Conform, mankeys, reskeys)
     haskey(mankeys, "XTENSION") && verifyextension(cards)

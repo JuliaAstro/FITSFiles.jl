@@ -215,19 +215,16 @@ function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing,
 	end
 
 	given = Standard(type, kards, get(kwds, :standard, nothing))
-	verifylayout(type, kards, given)
+	verify!(type, kards; standard = given)
 	kards = recast(type, kards, given)
 
 	#  Create dictionaries of mandatory and reserved keywords
 	mankeys, reskeys = getreservedkeys(kards)
 	foreach(pair -> get!(mankeys, first(pair), last(pair)), assumed(type))
-	verifyhierarch(kards, given)
-	tolerate!(mankeys, reskeys, given)
 
-	kards  = follow(verify!, Standard(type, kards, get(kwds, :standard, nothing)), type, kards, mankeys, reskeys)
-	format = DataFormat(type, missing, mankeys)
-	kards  = verify!(type, kards, format, mankeys)
-	fields = follow(FieldFormat, given, type, format, reskeys, missing)
+	kards, format, fields = verify!(type, kards, mankeys, reskeys; standard = given, path = Making()) do format
+		follow(FieldFormat, given, type, format, reskeys, missing)
+	end
 	kards  = inherit!(createcards!(type, format, fields, kards; kwds...))
 	data   = createdata(type, format, fields; kwds...)
 
@@ -250,15 +247,22 @@ options(::Type{<:AbstractHDU}, standard::Standard, kwds) = (; kwds...)
 decodable(::Type{<:AbstractHDU}, fields, standard::Standard) = true
 
 #  Verify what of the header of an HDU of the type depends on the standard that is followed. A type of HDU that is compressed defines its own
-verify(::Type{<:AbstractHDU}, cards, fields, standard::Standard) = nothing
+verify!(::Standard, ::Type{<:AbstractHDU}, cards, fields) = nothing
 
 #  Whether the data of an HDU of the type may not be written from memory as the bytes that they were read from, e.g., a quantized image that is compressed again, or
 #  a number of an ASCII table that is written in another form. The bytes of those that are read at once are kept, and are copied if the data are not changed
 buffered(::Type{<:AbstractHDU}) = false
+buffered(type::Type{<:AbstractHDU}, format::DataFormat) = buffered(type)
 
 #  The format and the fields of the data that are in the file, which a type of HDU whose files of another program have more data than their header says measures from `io`, which is at their first
 #  byte and is left there, for the standard that is followed
 measure(::Type{<:AbstractHDU}, io::IO, cards::Cards, format::DataFormat, fields, standard::Standard) = (format, fields)
+
+#  The mandatory keywords that a header does not have, and whose values its data have, which a type of HDU defines: `infer!` finds them in the data
+#  unit of the file, which `io` is at, and says whether it did, `recount!` in the data that are written, and `complete!` in their format
+infer!(::Type{<:AbstractHDU}, mankeys::AbstractDict, reskeys::AbstractDict, io::IO) = false
+recount!(::Type{<:AbstractHDU}, mankeys::AbstractDict, reskeys::AbstractDict, data) = nothing
+complete!(::Type{<:AbstractHDU}, mankeys::AbstractDict, format::DataFormat) = mankeys
 
 #  Whether the file, which `io` is at the data of, can have the parameters that the header says, which only random groups have
 verifyparamcount(::Type{<:AbstractHDU}, io::IO, mankeys::AbstractDict) = nothing
@@ -329,16 +333,15 @@ function HDU(type::Type, data::AbstractArray, cards::C = missing; wcs = nothing,
 	#  Create dictionaries of mandatory and reserved keywords
 	mankeys, reskeys = getreservedkeys(kards)
 
-	verifymade(type, kards, Standard(type, kards, get(kwds, :standard, nothing)))
-	format = DataFormat(type, data, mankeys, reskeys)
-	follow(verifycards!, Standard(type, kards, get(kwds, :standard, nothing)), type, kards, mankeys, reskeys, format)
-	kards  = verify!(type, kards, format, mankeys)
-	fields = follow(FieldFormat, Standard(type, kards, get(kwds, :standard, nothing)), type, format, reskeys, data)
+	given  = Standard(type, kards, get(kwds, :standard, nothing))
+	kards, format, fields = verify!(type, kards, mankeys, reskeys; standard = given, path = Making(), source = data) do format
+		follow(FieldFormat, given, type, format, reskeys, data)
+	end
 	kards  = createcards!(type, format, fields, kards; kwds...)
 	kards  = inherit!(scalecards!(type, kards, data))
-	data   = namedata(type, data, fields, format)
+	named  = namedata(type, data, fields, format)
 
-	HDU{type}(kards, data, wcs, retain(type; kwds...), Standard(type, kards, get(kwds, :standard, nothing)))
+	HDU{type}(kards, named, wcs, retain(type; kwds...), Standard(type, kards, get(kwds, :standard, nothing)))
 end
 
 function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) where
@@ -362,17 +365,15 @@ function HDU(type::Type, data::U, cards::C = missing; wcs = nothing, kwds...) wh
 	#  Create dictionaries of mandatory and reserved keywords
 	mankeys, reskeys = getreservedkeys(kards)
 
-	verifymade(type, kards, Standard(type, kards, get(kwds, :standard, nothing)))
-	format = DataFormat(type, data, mankeys, reskeys)
-	follow(verifycards!, Standard(type, kards, get(kwds, :standard, nothing)), type, kards, mankeys, reskeys, format)
-	kards  = verify!(type, kards, format, mankeys)
 	given  = Standard(type, kards, get(kwds, :standard, nothing))
-	fields = follow(() -> FieldFormat(type, format, reskeys, data; kwds...), given)
+	kards, format, fields = verify!(type, kards, mankeys, reskeys; standard = given, path = Making(), source = data) do format
+		follow(() -> FieldFormat(type, format, reskeys, data; kwds...), given)
+	end
 	kards  = createcards!(type, format, fields, kards; kwds...)
 	kards  = inherit!(scalecards!(type, kards, data))
-	data   = namedata(type, data, fields, format)
+	named  = namedata(type, data, fields, format)
 
-	HDU{type}(kards, data, wcs, retain(type; kwds...), Standard(type, kards, get(kwds, :standard, nothing)))
+	HDU{type}(kards, named, wcs, retain(type; kwds...), Standard(type, kards, get(kwds, :standard, nothing)))
 end
 
 """
@@ -544,7 +545,7 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	isnothing(data) && return hdu
 	mankeys, _ = getreservedkeys(getfield(hdu, :cards); unchecked = lenientread(desc))
 	#  (the warnings of the data were given when they were first read)
-	agrees(T, DataFormat(T, missing, mankeys), desc.format) && !rescaled(T, data, desc, getfield(hdu, :cards)) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
+	agrees(T, DataFormat(T, missing, complete!(T, mankeys, desc.format)), desc.format) && !rescaled(T, data, desc, getfield(hdu, :cards)) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
 		return hdu
 	cards = outdate(T, restate(hdu))
 	standard = getfield(hdu, :standard)
@@ -601,24 +602,15 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 
 	#  Read data
 	#  (what of the keywords other readers take is read before the type of HDU is known, which it can name)
-	disclaim!(mankeys, cards)
-	tolerate!(mankeys, reskeys, Standard(something(standard, STANDARD)))
-	type_  = type === nothing ? typeofhdu(mankeys) : type
-	disuse!(mankeys, reskeys, cards, Standard(type_, cards, standard))
-	verifyparamcount(type_, io, mankeys)
-	cards  = follow(verify!, Standard(type_, cards, standard), type_, cards, mankeys, reskeys)
-	format = DataFormat(type_, missing, mankeys)
-	cards  = verify!(type_, cards, format, mankeys)
+	verify!(cards, mankeys, reskeys; standard = Standard(something(standard, STANDARD)))
+	type_  = type === nothing ? classify(Standard(something(standard, STANDARD)), mankeys) : type
 	#  The standard is that of the keyword, or that which the header of a compressed HDU records
 	followed = Standard(type_, cards, standard)
-	fields = follow(FieldFormat, followed, type_, format, reskeys, missing)
-	verifyrecord(type_, cards, followed)
-	verifyhierarch(cards, followed)
-	verifyrecords(cards, followed)
-	verifyunused(type_, cards)
-	verifyconventions(cards, followed)
+	cards, format, fields, inferred = verify!(type_, cards, mankeys, reskeys; standard = followed, path = Reading(), source = io) do format
+		follow(FieldFormat, followed, type_, format, reskeys, missing)
+	end
 	format.leng > 0 && ((format, fields) = measure(type_, io, cards, format, fields, followed))
-	verify(type_, cards, fields, followed)
+	verify!(followed, type_, cards, fields)
 	reading = options(type_, followed, kwds)
 	known = decodable(type_, fields, followed)
 	if format.leng > 0 || !known
@@ -632,7 +624,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
 			data = lazyarray(io, format, fields, remembered(reading))
 			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
-		elseif buffered(type_) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS, cards)
+		elseif inferred || buffered(type_, format) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS, cards)
 			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed, as they are too
 			#  if a card of a scale, a zero, or an undefined value is one that not every standard reads, if the stored values of the scaled
 			#  data may not be computed from their values, or if a change of the data is to be seen to make their checksums again)
@@ -641,7 +633,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 		else
 			data = read(io, type_, format, fields; reading...)
 		end
-		verifyfill(io, type_, pos, N; kept = !isnothing(lazysource(data)), standard = followed)
+		verifyfill(io, type_, pos, N; kept = !isnothing(lazysource(data)))
 		seek(io, pos + BLOCKLEN*div(N, BLOCKLEN, RoundUp))
 	else
 		#  There are no data blocks, so the data are missing, or the empty array that the axes describe
@@ -847,18 +839,10 @@ function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, stand
 	cards = follow(writewcs, getfield(hdu, :standard), typeofhdu(hdu), getfield(hdu, :cards), getfield(hdu, :wcs))
 	mankeys, reskeys = getreservedkeys(cards; unchecked = !get(kwds, :check, true) && recorded(lazysource(getfield(hdu, :data))))
 	followed = isnothing(standard) ? getfield(hdu, :standard) : Standard(standard)
-	verifyhierarch(cards, followed)
-	disclaim!(mankeys, cards)
-	tolerate!(mankeys, reskeys, followed)
-	disuse!(mankeys, reskeys, cards, followed)
-
 	type   = typeofhdu(hdu)
-	cards  = follow(verify!, followed, type, cards, mankeys, reskeys)
-	format = DataFormat(type, missing, mankeys)
-	cards  = verify!(type, cards, format, mankeys)
-	fields = follow(FieldFormat, followed, type, format, reskeys, missing)
-	verifyrecords(cards, followed)
-	verifyunused(type, cards)
+	cards, format, fields = verify!(type, cards, mankeys, reskeys; standard = followed, path = Writing(), source = getfield(hdu, :data)) do format
+		follow(FieldFormat, followed, type, format, reskeys, missing)
+	end
 	if isnothing(lazysource(getfield(hdu, :data)))
 		verifydata(type, getfield(hdu, :data), format, fields)
 		cards = correctcards!(type, cards, getfield(hdu, :data), format, fields)
@@ -1084,10 +1068,11 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 			(silenced() || unchecked) && push!(records, j)
 			continue
 		end
-		mandatorykey = isrootkey(MANDATORYKEYS, card.key)
-		first_ = mandatorykey || occursin(ZCOMPRESSIONKEYS, card.key)
-		mandatorykey && !haskey(mankeys, card.key) && (mankeys[card.key] = joinvalue(cards, j))
-		isrootkey(RESERVEDKEYS, card.key) && !(first_ && haskey(reskeys, card.key)) && (reskeys[card.key] = joinvalue(cards, j))
+		key, value = keyed(card, cards, j)
+		mandatorykey = isrootkey(MANDATORYKEYS, key)
+		first_ = mandatorykey || occursin(ZCOMPRESSIONKEYS, key)
+		mandatorykey && !haskey(mankeys, key) && (mankeys[key] = value)
+		isrootkey(RESERVEDKEYS, key) && !(first_ && haskey(reskeys, key)) && (reskeys[key] = value)
 	end
 	for j in records
 		key, text = cards[j].key, joinvalue(cards, j)
@@ -1100,6 +1085,24 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 		isrootkey(RESERVEDKEYS, key) && !haskey(reskeys, key) && (reskeys[key] = value)
 	end
 	(mankeys, reskeys)
+end
+
+#  A card that the standard that is followed does not read, as cfitsio reads it
+reread(card::Card) = card
+reread(card::Card{Invalid}) = readcard(card_image(card); standard = CFITSio())
+
+#  Whether the data cannot be determined without the keyword: a mandatory one, one of a compression, or the name of a column of a compressed image
+structural(key::AbstractString, value) = isrootkey(MANDATORYKEYS, key) || occursin(ZCOMPRESSIONKEYS, key) || compressedcolumn(key, value)
+compressedcolumn(key::AbstractString, value) = false
+compressedcolumn(key::AbstractString, value::AbstractString) =
+	indexed(key) == "TTYPEn" && uppercase(strip(value)) in (NEEDEDCOLUMNS..., SCALECOLUMNS...)
+
+#  The keyword and the value of a card for the dictionaries: such a keyword has its value though its card is not read by the standard that is followed,
+#  which is a warning of the record (see `verifyrecords`), so that the data can be read
+keyed(card::Card, cards::Cards, j::Integer) = card.key, joinvalue(cards, j)
+function keyed(card::Card{Invalid}, cards::Cards, j::Integer)
+	again = reread(card)
+	!(again isa Card{Invalid}) && structural(uppercase(card.key), again.value) ? (again.key, again.value) : (card.key, joinvalue(cards, j))
 end
 
 #  Whether the header of the data may have the numbers of such records: that of data that are not read yet says whether it was read with
@@ -1180,9 +1183,15 @@ end
 
 #  The value of a mandatory keyword of the cards, which `standard = :lenient` reads from a record that has no value indicator too
 function keyvalue(cards::Cards, key::AbstractString, default)
-	value = get(cards, key, default)
-	value isa AbstractString ? something(recordvalue(value), value) : value
+	j = Base.findfirst(key, cards)
+	ismissing(j) ? counted(default) : counted(reread(cards[j]).value)
 end
+
+#  A number that is in a string, or in a record that has no value indicator, and a whole number as an integer
+counted(value) = something(wholenumber(value), value)
+counted(value::AbstractString) = counted(recordvalue(value), value)
+counted(::Nothing, text) = text
+counted(value, text) = counted(value)
 
 datatype(cards::Cards) = BITS2TYPE[keyvalue(cards, "BITPIX", 32)]
 datadims(cards::Cards) = keyvalue(cards, "NAXIS", 0)

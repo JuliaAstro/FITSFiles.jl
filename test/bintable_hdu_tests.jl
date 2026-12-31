@@ -1613,7 +1613,7 @@
             vcat(collect(codeunits(rpad(join(card.(header)), 2880 * cld(80 * length(header), 2880)))),
                 data, zeros(UInt8, mod(-length(data), 2880)))
         end
-        reading(bytes) = read(IOBuffer(bytes), HDU)
+        reading(bytes; kwds...) = read(IOBuffer(bytes), HDU; kwds...)
         stored = collect(reinterpret(UInt8, hton.(Int16[1, 2])))
         tform = kw("TFORM1", "I")
 
@@ -1625,10 +1625,12 @@
             "(Eq. 8, Sect. 7.3.1).") reading(tablebytes([tform], stored; naxis1 = 1))
         #  the bytes after the fields are not read, and are written as zeros
         padded = vcat(stored[1:2], UInt8[7, 7, 7, 7], stored[3:4], UInt8[8, 8, 8, 8])
+        #  which CFITSIO does not open
+        @test_throws ArgumentError reading(tablebytes([tform], padded; naxis1 = 6))
         hdu = @test_logs (:warn, r"NAXIS1 is 6, but the fields of TFORMn have 2 bytes in a row") reading(
-            tablebytes([tform], padded; naxis1 = 6))
+            tablebytes([tform], padded; naxis1 = 6); standard = :fitsv4)
         @test hdu.data.column1 == Int16[1, 2] && hdu.cards["NAXIS1"] == 6
-        again = reading(written(hdu))
+        again = reading(written(hdu); standard = :fitsv4)
         @test again.data.column1 == Int16[1, 2] && again.cards["NAXIS1"] == 6
         #  the rows that are not changed are written as they were read, and those that are have zeros after the fields
         @test written(hdu)[2881:2880 + 12] == padded
@@ -1658,14 +1660,16 @@
         swapped = [kw("XTENSION", "BINTABLE"), kw("BITPIX", 8), kw("NAXIS", 2), kw("NAXIS2", 2), kw("NAXIS1", 2), kw("PCOUNT", 0),
             kw("GCOUNT", 1), kw("TFIELDS", 1)]
         @test_logs (:warn, r"Keyword 4 of the header is NAXIS2, but the Standard requires NAXIS1") reading(
-            tablebytes([tform], stored; mandatory = swapped))
+            tablebytes([tform], stored; mandatory = swapped); standard = :fitsv4)
+        @test_throws ArgumentError reading(tablebytes([tform], stored; mandatory = swapped))
         free = [kw("XTENSION", "BINTABLE"), kw("BITPIX", 8), kw("NAXIS", 2), "NAXIS1  = 2", kw("NAXIS2", 2), kw("PCOUNT", 0),
             kw("GCOUNT", 1), kw("TFIELDS", 1)]
         @test_logs (:warn, r"The value of NAXIS1 is not in fixed format") reading(tablebytes([tform], stored; mandatory = free))
         #  PCOUNT and GCOUNT have the values 0 and 1, and BITPIX and NAXIS are needed
         nocounts = [kw("XTENSION", "BINTABLE"), kw("BITPIX", 8), kw("NAXIS", 2), kw("NAXIS1", 2), kw("NAXIS2", 2), kw("TFIELDS", 1)]
         @test_logs (:warn, r"PCOUNT is missing, but it is a mandatory keyword") (:warn, r"GCOUNT is missing") reading(
-            tablebytes([tform], stored; mandatory = nocounts))
+            tablebytes([tform], stored; mandatory = nocounts); standard = :fitsv4)
+        @test_throws ArgumentError reading(tablebytes([tform], stored; mandatory = nocounts))
         @test_throws ArgumentError("BITPIX is missing, but it is a mandatory keyword of a BINTABLE extension (Sect. 7.3.1).") reading(
             tablebytes([tform], stored; mandatory = [kw("XTENSION", "BINTABLE"), kw("NAXIS", 0)]))
         #  the keywords of the primary header, and of the physical blocks, are not in an extension
@@ -2727,7 +2731,8 @@
         longer[first(i) + 29] = UInt8('4')
         longer = vcat(longer[1:5760], UInt8[0x00, 0x01, 0xaa, 0xbb, 0x00, 0x02, 0xcc, 0xdd], zeros(UInt8, 2880 - 8))
         message = "NAXIS1 is 4, but the fields of TFORMn have 2 bytes in a row, which is the value that NAXIS1 must have (Eq. 8, Sect. 7.3.1)."
-        eager = @test_logs (:warn, r"NAXIS1 is 4") (:warn, r"NAXIS1 is 4") match_mode = :any fits(IOBuffer(longer); access = :memory)
+        @test_throws ArgumentError fits(IOBuffer(longer))
+        eager = @test_logs (:warn, r"NAXIS1 is 4") (:warn, r"NAXIS1 is 4") match_mode = :any fits(IOBuffer(longer); access = :memory, standard = :fitsv4)
         #  (data that are not changed are copied, and those that are changed are written from memory)
         @test_throws ArgumentError(message * " Use check = false to write it as it is.") bytesof(eager)
         eager[2].data.a[2] = 3
@@ -2737,7 +2742,7 @@
         @test out[5761:5768] == UInt8[0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00]
         path = joinpath(mktempdir(), "longer.fits")
         write(path, longer)
-        lazy = @test_logs (:warn, r"NAXIS1 is 4") (:warn, r"NAXIS1 is 4") match_mode = :any fits(path)
+        lazy = @test_logs (:warn, r"NAXIS1 is 4") (:warn, r"NAXIS1 is 4") match_mode = :any fits(path; standard = :fitsv4)
         @test_throws ArgumentError(message * " Use check = false to write it as it is.") bytesof(lazy)
         @test @test_logs((:warn, r"NAXIS1 is 4"), (:warn, r"NAXIS1 is 4"), match_mode = :any, bytesof(lazy; check = false)) == longer
         small = bytesof([HDU(Primary), HDU(Bintable, (v = [Int16[1, 2, 3], Int16[4]],))])

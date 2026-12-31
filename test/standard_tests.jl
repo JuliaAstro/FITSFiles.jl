@@ -84,7 +84,8 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 
 		#  nor does a card that is renamed, e.g., as TFORMn is to ZFORMn when a table is compressed
 		bytes = file(extension("BINTABLE", (1, 2), val("TFIELDS", 1), "tform1  = '1B      '"), [3, 4])
-		hdus, log = logged(bytes)
+		@test_throws ArgumentError logged(bytes)
+		hdus, log = logged(bytes; standard = :lenient)
 		@test isempty(log) && written(hdus) == bytes
 		compressed = String(written([HDU(Primary), HDU(ZTable, hdus[2])]))
 		@test occursin("ZFORM1  = '1B", compressed) && !occursin("tform1", compressed)
@@ -134,7 +135,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 	@testset "a last block that is short" begin
 		bytes = file(extension("IMAGE", (2,)), [1, 2])[1:(end - 100)]
 		@test occursin("The file ends 100 bytes before", logged(bytes; standard = :fitsv4)[2])
-		@test isempty(logged(bytes)[2])
+		@test occursin("The file ends 100 bytes before", logged(bytes)[2])
 		@test isempty(logged(bytes; standard = :lenient)[2])
 	end
 
@@ -1034,19 +1035,21 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		bytes = written([HDU(Primary), HDU(FITSFiles.ZImage, Float32[1 2; 3 4] ./ 7)])
 		#  TFORM1 = '1PB' as a column of logicals
 		bytes[first(findfirst(codeunits("TFORM1  = '1PB"), bytes)) + 11] = UInt8('L')
-		@test_throws "must be an array (Sect. 10.1.3)" logged(bytes)
+		@test_throws "must be an array (Sect. 10.1.3)" logged(bytes; standard = :fitsv4)
+		@test_throws "does not open" logged(bytes)
 		#  TFORM2 = '1D' of ZSCALE as a column of no numbers
 		ramp = Float32[mod(7i + 3j * j, 50) / 7 for i in 1:40, j in 1:6]
 		bytes = written([HDU(Primary), HDU(FITSFiles.ZImage, ramp)])
 		bytes[first(findfirst(codeunits("TFORM2  = '1D"), bytes)) + 11] = UInt8('0')
-		@test_throws "ZSCALE of the compressed image has no value" logged(bytes)
+		@test_throws "ZSCALE of the compressed image has no value" logged(bytes; standard = :fitsv4)
 	end
 
 	@testset "a binary table without TFIELDS" begin
 		header = block(str("XTENSION", "BINTABLE"), val("BITPIX", 8), val("NAXIS", 2), val("NAXIS1", 0), val("NAXIS2", 0), val("PCOUNT", 0),
 			val("GCOUNT", 1))
 		bytes = vcat(primary(), header)
-		hdus, log = logged(bytes)
+		@test_throws ArgumentError logged(bytes)
+		hdus, log = logged(bytes; standard = :fitsv4)
 		@test occursin("TFIELDS is missing, but it is a mandatory keyword of a BINTABLE extension", log)
 		@test_throws ArgumentError written(hdus)
 		@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
@@ -1068,9 +1071,9 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, _ = logged(pixel(val("BZERO", 100) * " / \xb5m", "OBJECT  = 'caf\xe9'"); standard)
 			@test hdus[1].data == [101] && hdus[1, "OBJECT"] == "caf?"
 		end
-		#  the standard does not have them
+		#  the standard does not have them, and reads a mandatory keyword of such a record with a warning
 		@test logged(pixel(val("BZERO", 100) * " / \xb5m"); standard = :fitsv4)[1][1].data == [1]
-		@test_throws ArgumentError logged(pixel(; head = required); standard = :fitsv4)
+		@test logged(pixel(; head = required); standard = :fitsv4)[1][1].data == [1]
 		#  bytes that are not of a character are nowhere an error of their own
 		for record in ("CTYPE1  = 'RA\xb5--TAN'", "STANDARD= 'cfits\xff'", "OB\xffECT  = 1", "NAXIS\xff1 = 1", "COMMENT caf\xe9",
 			"HIERARCH a\xff = 1", val("BZERO", "1\xff"), "DATE    = '\xff'"), standard in (:cfitsio, :fitsv4, :lenient)

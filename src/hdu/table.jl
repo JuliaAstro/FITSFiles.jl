@@ -49,6 +49,10 @@ extensionof(::Type{Table}, cards::Cards) = "TABLE"
 
 #  The numbers of a table that is written from memory may have other characters than those that they were read from
 buffered(::Type{Table}) = true
+places(::Type{Table}) = TABLEPLACES
+tabless(::Type{Table}) = (TABLETABS..., "TBCOLn")
+capitalized(::Type{Table}) = ("TFORM", "TBCOL")
+crashing(::Type{Table}) = CRASHTABS
 
 #  The fill after the data is ASCII spaces (see `verifyfill`)
 fillrule(::Type{Table}) = (0x20, "ASCII spaces", "Sect. 7.2.3")
@@ -235,10 +239,10 @@ verifytime(::Type{Table}, cards) = verifytime(cards; table = true)
 
 verifyunused(::Type{Table}, cards::Cards) = verifyarraykeys(cards, "TABLE")
 
-function verify!(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
+function verify!(standard::Standard, ::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
     #  A header that is being created does not have the keywords yet, and is arranged when it is created.
     created = !haskey(mankeys, "XTENSION")
-    cards = invoke(verify!, Tuple{Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, Table, cards,
+    cards = invoke(verify!, Tuple{Standard, Type{<:AbstractHDU}, Cards, AbstractDict, AbstractDict}, standard, Table, cards,
         mankeys, reskeys)
     verifyrows(Table, mankeys)
     verifysize(Table, mankeys)

@@ -129,7 +129,7 @@
 
     #  the fill of the last data block is zeros, so a file that does not have it has the same sums
     short = bytes[1:2880+sizeof(Int16)*6]
-    @test @test_logs(reading(short; checksum = true)).data == Int16[1 2 3; 4 5 6]
+    @test @test_logs((:warn, r"before the end of the last data block"), reading(short; checksum = true)).data == Int16[1 2 3; 4 5 6]
 
     #  the keywords are strings
     cards = Card{<:Any}[Card("CHECKSUM", 12), Card("DATASUM", true)]

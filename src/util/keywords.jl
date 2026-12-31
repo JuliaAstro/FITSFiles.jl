@@ -52,7 +52,29 @@ describe(::Type{Units}) = "a units string (Sect. 4.3)"
 
 complaint(key::AbstractString, type::Type, value) = "$key must be $(describe(type)), but its value is $(repr(value))"
 
-mismatch!(::Required, header::AbstractDict, key, type) = throw(ArgumentError(complaint(key, type, header[key]) * "."))
+mismatch!(::Required, header::AbstractDict, key, type) = unusable(header, key, type)
+#  A whole number in a float or a string is read as the integer, except by cfitsio, which does not open such a file
+mismatch!(::Required, header::AbstractDict, key, type::Type{<:Integer}) =
+	accept!(governing(), bounded(header[key]), header, key, type)
+
+unusable(header::AbstractDict, key, type) = throw(ArgumentError(complaint(key, type, header[key]) * "."))
+
+#  The integer that an Int holds of a value, or nothing
+function bounded(value)
+	number = wholenumber(value)
+	isint(number) ? Int(number) : nothing
+end
+
+#  Whether a header with such a value is read: not by cfitsio, but it is written if the check is turned off
+converting(::Standard) = true
+converting(::CFITSio) = silenced() || haskey(task_local_storage(), STRICTWRITE)
+
+accept!(standard::Standard, ::Nothing, header::AbstractDict, key, type) = unusable(header, key, type)
+function accept!(standard::Standard, number::Int, header::AbstractDict, key, type)
+	converting(standard) || unusable(header, key, type)
+	@problem complaint(key, type, header[key]) * ". It is read as $number."
+	header[key] = number
+end
 mismatch!(::Used, header::AbstractDict, key, type) = @problem complaint(key, type, header[key]) * ". It is read as it is."
 function mismatch!(::Ignored, header::AbstractDict, key, type)
 	@problem complaint(key, type, header[key]) * ", so it is not used."
@@ -72,7 +94,7 @@ heaprule(pcount) = isequal(pcount, 0) ? AsInteger() : Required()
 
 #  The entry of a keyword in a table, which is that of the keyword, or of its root with the index n, or none
 specified(types::AbstractDict, key::AbstractString) = get(types, key) do
-	get(types, replace(key, r"^([A-Z]+)[0-9]+$" => s"\1n"), ())
+	get(types, indexed(key), ())
 end
 
 #  Verify the type of the value of the keyword `key` of a header, `header`, against the table `types`. The rules of a keyword are applied in
@@ -87,6 +109,8 @@ end
 #  The counts of the indexed keywords that have one
 const COUNTKEYS = Dict("NAXIS" => "NAXIS", "TBCOL" => "TFIELDS", "ZCTYP" => "TFIELDS", "ZNAXIS" => "ZNAXIS", "ZTILE" => "ZNAXIS")
 const INDEXEDKEY = r"^([A-Z]+?)([0-9]+)$"
+#  The keyword with n for its index, e.g., NAXISn
+indexed(key::AbstractString) = replace(key, INDEXEDKEY => s"\1n")
 
 #  Whether the index of a keyword is beyond its count, so that the keyword is not used
 function surplus(key::AbstractString, headers::AbstractDict...)
