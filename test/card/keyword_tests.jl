@@ -11,11 +11,11 @@
     for (text, expected) in (
         "KEY     = 1"        => ((One, "KEY", :fitsv4), (One, "KEY", :fitsv4), (One, "KEY", :fitsv4)),
         "key     = 1"        => ((One, "KEY", :cfitsio), (One, "KEY", :cfitsio), (One, "KEY", :cfitsio)),
-        "KEY     =1"         => ((Comment, "KEY", :fitsv4), (One, "KEY", :cfitsio), (One, "KEY", :cfitsio)),
+        "KEY     =1"         => ((One, "KEY", :cfitsio), (One, "KEY", :cfitsio), (One, "KEY", :cfitsio)),
         "KEY=1"              => ((One, "KEY", :lenient), (Comment, "KEY", :cfitsio), (One, "KEY", :lenient)),
         "KE.Y    = 1"        => ((One, "KE.Y", :cfitsio), (One, "KE.Y", :cfitsio), (One, "KE.Y", :cfitsio)),
         "KÉY     = 1"        => ((One, "KÉY", :cfitsio), (One, "KÉY", :cfitsio), (One, "KÉY", :cfitsio)),
-        "LONGKEYWORD = 1"    => ((Comment, "LONGKEYW", :fitsv4), (One, "LONGKEYWORD", :cfitsio), (One, "LONGKEYWORD", :cfitsio)),
+        "LONGKEYWORD = 1"    => ((One, "LONGKEYWORD", :cfitsio), (One, "LONGKEYWORD", :cfitsio), (One, "LONGKEYWORD", :cfitsio)),
         " KEY    = 1"        => ((One, "KEY", :lenient), (Invalid, " KEY", :lenient), (One, "KEY", :lenient)),
         "KE Y    = 1"        => ((Comment, "KE", :lenient), (Invalid, "KE Y", :lenient), (Comment, "KE", :lenient)),
         " END    = 1"        => ((Invalid, " END", :invalid), (Invalid, " END", :invalid), (Invalid, " END", :invalid)),
@@ -28,14 +28,14 @@
         "continue = 1"       => ((Comment, "CONTINUE", :cfitsio), (Comment, "CONTINUE", :cfitsio), (Comment, "CONTINUE", :cfitsio)),
         "CONTINUE= 1"        => ((Comment, "CONTINUE", :cfitsio), (Comment, "CONTINUE", :cfitsio), (Comment, "CONTINUE", :cfitsio)),
         "NOTE    see x=1"    => ((Comment, "NOTE", :fitsv4), (Comment, "NOTE", :fitsv4), (Comment, "NOTE", :fitsv4)),
-        "HIERARCHD = 1"      => ((Comment, "HIERARCH", :fitsv4), (One, "HIERARCHD", :cfitsio), (One, "HIERARCHD", :cfitsio)),
+        "HIERARCHD = 1"      => ((One, "HIERARCHD", :cfitsio), (One, "HIERARCHD", :cfitsio), (One, "HIERARCHD", :cfitsio)),
         #  a tab in the keyword field is read as a space
         "KEY\t    = 1"       => ((One, "KEY", :cfitsio), (One, "KEY", :cfitsio), (One, "KEY", :cfitsio)),
         "\tKEY    = 1"       => ((One, "KEY", :lenient), (Invalid, "\tKEY", :lenient), (One, "KEY", :lenient)),
         "KE\tY    = 1"       => ((Comment, "KE", :lenient), (Invalid, "KE\tY", :lenient), (Comment, "KE", :lenient)),
         "KEY\t= 1"           => ((One, "KEY", :lenient), (Comment, "KEY", :cfitsio), (One, "KEY", :lenient)),
-        "HIERARCH ESO\tDET = 1" => ((Comment, "HIERARCH", :cfitsio), (Hierarch{Int}, "ESO DET", :cfitsio), (Hierarch{Int}, "ESO DET", :cfitsio)),
-        "HIERARCH\tESO DET = 1" => ((Comment, "HIERARCH", :cfitsio), (Hierarch{Int}, "ESO DET", :cfitsio), (Hierarch{Int}, "ESO DET", :cfitsio)),
+        "HIERARCH ESO\tDET = 1" => ((Hierarch{Int}, "ESO DET", :cfitsio), (Hierarch{Int}, "ESO DET", :cfitsio), (Hierarch{Int}, "ESO DET", :cfitsio)),
+        "HIERARCH\tESO DET = 1" => ((Hierarch{Int}, "ESO DET", :cfitsio), (Hierarch{Int}, "ESO DET", :cfitsio), (Hierarch{Int}, "ESO DET", :cfitsio)),
         "COMMENT\ttext"      => ((Comment, "COMMENT", :cfitsio), (Comment, "COMMENT", :cfitsio), (Comment, "COMMENT", :cfitsio)),
         #  another byte that is not printable ASCII is part of the name to CFITSIO, and a space to :lenient
         "DATE\x01   = 1"      => ((One, "DATE", :cfitsio), (One, "DATE\x01", :cfitsio), (One, "DATE", :cfitsio)),
@@ -44,13 +44,13 @@
         "DATE\x7f   = 1"      => ((One, "DATE", :cfitsio), (One, "DATE\x7f", :cfitsio), (One, "DATE", :cfitsio)),
         "DéTE    = 1"        => ((One, "DéTE", :cfitsio), (One, "DéTE", :cfitsio), (One, "DéTE", :cfitsio)),
         "COMMENT\x01 text"   => ((Comment, "COMMENT", :cfitsio), (Comment, "COMMENT\x01", :cfitsio), (Comment, "COMMENT", :cfitsio)),
-        "HIERARCH ESO\x01 A = 1" => ((Comment, "HIERARCH", :cfitsio), (Hierarch{Int}, "ESO\x01 A", :cfitsio), (Hierarch{Int}, "ESO  A", :cfitsio)),
+        "HIERARCH ESO\x01 A = 1" => ((Hierarch{Int}, "ESO  A", :cfitsio), (Hierarch{Int}, "ESO\x01 A", :cfitsio), (Hierarch{Int}, "ESO  A", :cfitsio)),
         #  CFITSIO ends a card at a NUL, and refuses a name with such a byte after its eighth
         "DATE\0   = 1"       => ((One, "DATE", :lenient), (Invalid, "DATE\0", :lenient), (One, "DATE", :lenient)),
         "ABCDEFG\x01= 1"     => ((One, "ABCDEFG", :cfitsio), (One, "ABCDEFG\x01", :cfitsio), (One, "ABCDEFG", :cfitsio)),
-        "ABCDEFGH\x01 = 1"   => ((Comment, "ABCDEFGH", :lenient), (Comment, "ABCDEFGH", :lenient), (One, "ABCDEFGH", :lenient)),
+        "ABCDEFGH\x01 = 1"   => ((One, "ABCDEFGH", :lenient), (Comment, "ABCDEFGH", :lenient), (One, "ABCDEFGH", :lenient)),
         "LONGKEYWé = 1"      => ((One, "LONGKEYWé", :lenient), (Invalid, "LONGKEYW", :lenient), (One, "LONGKEYWé", :lenient)),
-        "HIERARCH ESO DET A\x01 = 1" => ((Comment, "HIERARCH", :lenient), (Comment, "HIERARCH", :lenient), (Hierarch{Int}, "ESO DET A", :lenient)))
+        "HIERARCH ESO DET A\x01 = 1" => ((Hierarch{Int}, "ESO DET A", :lenient), (Comment, "HIERARCH", :lenient), (Hierarch{Int}, "ESO DET A", :lenient)))
 
         for (standard, (type, key, syntax)) in zip(keys(FITSFiles.SYNTAXES), expected)
             card = reading(text, standard)
@@ -119,7 +119,7 @@
     @test_logs parse(Card, padded("key     = 1"))
     @test_logs parse(Card, padded(" KEY    = 1"); standard = :lenient)
     @test_logs parse(Card, padded("KEY     = 1"); standard = :fitsv4)
-    @test_logs parse(Card, padded("KEY     =1"); standard = :fitsv4)
+    @test_logs (:warn, r"does not have the syntax of standard = :fitsv4") parse(Card, padded("KEY     =1"); standard = :fitsv4)
     #  so is a tab in the keyword field, and commentary that CFITSIO reads a value from
     @test_logs (:warn, r"has a tab in the keyword field") parse(Card, padded("KEY\t    = 1"))
     @test_logs (:warn, r"CFITSIO reads a value") parse(Card, padded("NOTE    see x=1"))
@@ -129,10 +129,10 @@
     @test_logs parse(Card, padded("COMMENT a\tb = c"))
     @test_logs parse(Card, padded("HISTORY \t= 1"))
 
-    #  :fitsv4 reads a record that is not of the FITS Standard as :lenient does, but one that is commentary to the FITS Standard stays so, unless it
-    #  is that of a mandatory keyword
+    #  :fitsv4 reads a record that is not of the FITS Standard as :lenient does, also one that is commentary to the FITS Standard
     @test quiet(() -> parse(Card, padded("key     = 1"); standard = :fitsv4)).value == 1
-    @test typename(parse(Card, padded("KEY     =1"); standard = :fitsv4)) == Comment
+    @test quiet(() -> parse(Card, padded("KEY     =1"); standard = :fitsv4)).value == 1
+    @test typename(parse(Card, padded("NOTE    see x=1"); standard = :fitsv4)) == Comment
     for (text, value) in (("NAXIS1  =4", 4), ("BITPIX  =8", 8), ("SIMPLE  =T", true))
         card = quiet(() -> parse(Card, padded(text); standard = :fitsv4))
         @test card.value === value && card.standard == :cfitsio && FITSFiles.card_image(card) == padded(text)
@@ -224,10 +224,10 @@ end
 #  CFITSIO does not open the header of an array with a name of more than 8 characters that is not printable
 bytes = header("LONGKEYWORD\x01 = 1")
 @test_throws ArgumentError fits(IOBuffer(bytes))
-#  (the :lenient standard reads it, and the :fitsv4 standard keeps it as a comment)
-for (standard, found) in ((:fitsv4, false), (:lenient, true))
+#  (the :fitsv4 and :lenient standards read it)
+for standard in (:fitsv4, :lenient)
     hdus = quiet(() -> fits(IOBuffer(bytes); standard))
-    @test haskey(hdus[1].cards, "LONGKEYWORD") == found
+    @test haskey(hdus[1].cards, "LONGKEYWORD")
     @test quiet(() -> written(hdus)) == bytes
 end
 #  what CFITSIO reads of such a name is not used

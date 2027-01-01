@@ -24,7 +24,7 @@ table that are not changed are written as the bytes that they were read from.
 | | `:cfitsio` | `:fitsv4` |
 |:--|:--|:--|
 | Keyword in lower case, number with a lower case exponent, tab, string without a closing quote | is read | is a warning, and is read as `:lenient` reads it |
-| `KEY     =1`, with no space after `=` | is 1 | is commentary text; a mandatory keyword, `TTYPEn`, `ZDITHER0` or `ZVALn`, e.g., `NAXIS1  =4` or `NAXIS1     4`, is read with a warning, as that of a record with `= ` is |
+| `KEY     =1`, with no space after `=` | is 1 | is a warning, and is read as `:lenient` reads it |
 | Tab in the keyword field, e.g., after `KEY` | is a space, with a warning | is a warning, and is read as `:lenient` reads it |
 | Control character or byte that is not ASCII in a keyword field, e.g., `DÉTE` | is part of the name, with a warning, and is written only with `check = false` | is a warning, and is read as `:lenient` reads it |
 | NUL in a keyword field, or such a byte after the eighth of a name | is a warning, and is not used | is a warning, and is read as `:lenient` reads it |
@@ -60,7 +60,7 @@ table that are not changed are written as the bytes that they were read from.
 | The same three of a compressed image | is used | as above |
 | `BSCALE`, `BZERO`, `BLANK`, `TSCALn`, `TZEROn`, or `TNULLn` with a lower case d, e.g., `2d0`, or followed by a tab | is a warning, and is not used | is that number, with a warning |
 | The same that is not a number, e.g., `T` or `'two'` | is a warning, and is not used | is a warning, and is not used |
-| Record without `= `, e.g., `BLANK      2` | is commentary text, with a warning | is commentary text, with a warning |
+| Record without `= `, e.g., `BLANK      2` or `EXTNAME    'SCI'` | is commentary text, with a warning if it is of a scale or an undefined value | is the value of its keyword, if that is mandatory or reserved, with a warning |
 | `BSCALE` or `BZERO` of a quantized floating-point compressed image | is a warning, and is not used | is used |
 | Other numbers that are in a string, e.g., `ZBITPIX = '16'`, and `ZBITPIX`, `ZNAXIS`, `ZNAXISn`, `ZTILEn`, or `ZDITHER0` that is a whole floating-point number, e.g., `16.0` | is that number | is that number, with a warning |
 | Names of the compression in lower case, e.g., `ZCMPTYPE = 'rice_1'` | is read, with a warning | is read, with a warning |

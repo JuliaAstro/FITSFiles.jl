@@ -66,7 +66,10 @@ end
 
 #  A keyword that has a value has a value indicator (Sect. 4.1.2.3), so a record that has none and is read for its value is a violation
 function verifyindicated(cards::Cards, mankeys::AbstractDict)
-	keys = unique(card.key for card in cards if typename(card) == Comment && !haskey(COMMENTKEY, card.key) && (haskey(mankeys, card.key) || unmarkable(card.key, card.value)))
+	#  (the keywords that are read from records are those that no card gives a value)
+	valued = Set(card.key for card in cards if !commentary(card))
+	reskeys = follow(getreservedkeys, FITSv4(), cards)[2]
+	keys = unique(card.key for card in cards if commentary(card) && !(card.key in valued) && (haskey(mankeys, card.key) || haskey(reskeys, card.key)))
 	isempty(keys) || @problem "A keyword that has a value has a value indicator, but the record$(length(keys) == 1 ? "" : "s") of $(listed(keys)) " *
 		"$(length(keys) == 1 ? "has" : "have") none (Sect. 4.1.2.3). The value is read from it."
 	nothing

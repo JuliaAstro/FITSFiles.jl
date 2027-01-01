@@ -671,15 +671,26 @@ function disuse!(mankeys::AbstractDict, reskeys::AbstractDict, cards::Cards, sta
 	extension = extensionof(mankeys)
 	compressed = compressedimage(mankeys, reskeys)
 	writing = haskey(task_local_storage(), STRICTWRITE)
-	last_ = Dict(card.key => card for card in cards if occursin(DATAKEYS, card.key) && (silenced() || !commentary(card)))
+	#  (a record that has no value indicator is passed over if a card gives its keyword a value)
+	valued_ = Set(card.key for card in cards if !commentary(card))
+	last_ = Dict(card.key => card for card in cards if occursin(DATAKEYS, card.key) && !(commentary(card) && card.key in valued_))
 	for card in cards
 		key = card.key
 		occursin(DATAKEYS, key) && isrootkey(RESERVEDKEYS, key) || continue
-		if commentary(card) && !silenced()
-			writing || @warn "$key has no value indicator, so its record is commentary text (Sect. 4.1.2.3), and is not used."
+		if commentary(card)
+			unmarked(standard) || writing || @warn "$key has no value indicator, so its record is commentary text (Sect. 4.1.2.3), and is not used."
+			#  (the value of a record is among the keywords only if it was read, and is used if it is a number)
+			get(last_, key, nothing) === card && haskey(reskeys, key) && !textkey(key, extension) || continue
+			number = datanumber(key, reskeys[key])
+			if !isnothing(number)
+				reskeys[key] = number
+			elseif occursin(CFITSIOKEYS, key)
+				delete!(reskeys, key)
+				!unmarked(standard) || silenced() || report(Val(:value), card, writing)
+			end
 			continue
 		end
-		last_[key] === card && haskey(reskeys, key) || continue
+		get(last_, key, nothing) === card && haskey(reskeys, key) || continue
 		what = oddity(card, extension)
 		isnothing(what) && continue
 		#  (cfitsio does not use a scale or a zero that is a string, whatever it is, so it is written as it is)
@@ -782,7 +793,7 @@ needs(data, key::AbstractString) = occursin(UNDEFINEDKEYS, key) ? undefinedin(da
 function applied(cards::Cards, data)
 	kards = Card{<:Any}[]
 	for card in cards
-		parsed = commentary(card) && occursin(DATAKEYS, card.key) ? parsevaluecomment(Value, card.value; standard = Lenient(), units = false) : nothing
+		parsed = commentary(card) && occursin(DATAKEYS, card.key) ? parsevaluecomment(Value, unblanked(card.value); standard = Lenient(), units = false) : nothing
 		number = isnothing(parsed) ? nothing : datanumber(card.key, first(parsed))
 		if isnothing(number)
 			push!(kards, card)

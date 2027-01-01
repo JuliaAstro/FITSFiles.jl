@@ -883,13 +883,20 @@
                 write(path, bytes)
             end
             #  :fitsv4 reads the number of BYTEPIX, as :lenient does, and :cfitsio reads the record as commentary
-            for card in ("ZVAL2                        2", "ZVAL2  2 / bytes")
+            for (card, message) in (("ZVAL2                        2", "the record of \"ZVAL2\" has none"),
+                    ("ZVAL2  2 / bytes", "the record of \"ZVAL2\" has none"), ("ZVAL2   =2", "The record of the keyword \"ZVAL2\" is not of the form"),
+                    ("ZVAL2    = 2", "The record of the keyword \"ZVAL2\" is not of the form"))
                 patched(card)
                 logs, hdu = Test.collect_test_logs(() -> fits(path; standard = :fitsv4)[2])
-                @test any(log -> occursin("the record of \"ZVAL2\" has none", log.message), logs)
+                @test any(log -> occursin(message, log.message), logs)
                 @test !any(log -> occursin("character strings", log.message), logs)
                 @test hdu.data == data == fits(path; standard = :lenient)[2].data
-                @test_throws Exception fits(path)[2].data
+                #  (a record with a misplaced value indicator is a value to :cfitsio)
+                if startswith(card, "ZVAL2  ") && !occursin('=', card)
+                    @test_throws Exception fits(path)[2].data
+                else
+                    @test fits(path)[2].data == data
+                end
                 @test_throws ArgumentError write(IOBuffer(), [primary, hdu]; standard = :fitsv4)
                 io = IOBuffer()
                 write(io, [primary, hdu]; standard = :fitsv4, check = false)

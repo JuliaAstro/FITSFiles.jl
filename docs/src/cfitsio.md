@@ -27,16 +27,16 @@ image (zfl), compressed table (ztab), and random groups (ran).
 
 | | CFITSIO | `:cfitsio` | `:fitsv4` | `:lenient` |
 |:--|--:|--:|--:|--:|
-| Reads the values as written | 545 | 598 | 1326 | 1327 |
-| Reads other values | 116 | 46 | 85 | 83 |
-| Does not read | 1065 | 1082 | 315 | 316 |
+| Reads the values as written | 545 | 598 | 1338 | 1338 |
+| Reads other values | 116 | 46 | 76 | 76 |
+| Does not read | 1065 | 1082 | 312 | 312 |
 
-CFITSIO and all three standards agree on 842 of the 1726 files. The three tables that follow have the others.
+CFITSIO and all three standards agree on 839 of the 1726 files. The three tables that follow have the others.
 
 `:fitsv4` reads an unaltered compressed floating-point image of CFITSIO with other values than CFITSIO, since the text of the Standard uses other random numbers
 ([Compression](compression.md)). For that type, "reads" of `:fitsv4` means the values that it reads of the unaltered file.
 
-## CFITSIO does not read, and a standard of FITSFiles does (775 files)
+## CFITSIO does not read, and a standard of FITSFiles does (778 files)
 
 | The record | Keywords (HDU types) | CFITSIO | `:cfitsio` | `:fitsv4` | `:lenient` |
 |:--|:--|:--|:--|:--|:--|
@@ -54,8 +54,7 @@ CFITSIO and all three standards agree on 842 of the 1726 files. The three tables
 | second copy, with another value, **after** it | `TBCOLn` (tab); `TFORMn` (tab bin heap zim zfl ztab) | fails | reads ⚠ | reads ⚠ | reads |
 | record moved to the end of the header | `BITPIX`, `NAXIS`, `NAXISn` (all); `GCOUNT`, `PCOUNT`, `TFIELDS` (tab bin heap zim zfl ztab); `SIMPLE` (pri ran) | fails | fails | reads ⚠ | reads |
 | keyword in lower case | `BITPIX`, `NAXIS`, `NAXISn` (all); `GCOUNT`, `PCOUNT`, `TFIELDS`, `TFORMn` (tab bin heap zim zfl ztab); `SIMPLE` (pri ran); `TBCOLn` (tab); `TTYPEn` (zim zfl) | fails | fails | reads ⚠ | reads |
-| byte 0x01 in the keyword | `XTENSION` (tab bin heap zim zfl ztab) | fails | fails | **other** ⚠ | **other** |
-| byte 0x01 in the keyword | `BITPIX`, `NAXIS`, `NAXISn` (all); `GCOUNT`, `PCOUNT`, `TFIELDS`, `TFORMn` (tab bin heap zim zfl ztab); `SIMPLE` (pri ran); `TBCOLn` (tab); `TTYPEn`, `ZBITPIX`, `ZNAXIS`, `ZVALn` (zim zfl); `XTENSION` (img); `ZCTYPn`, `ZFORMn`, `ZPCOUNT` (ztab); `ZNAXISn` (zim zfl ztab) | fails | fails | reads ⚠ | reads |
+| byte 0x01 in the keyword | `BITPIX`, `NAXIS`, `NAXISn` (all); `GCOUNT`, `PCOUNT`, `TFIELDS`, `TFORMn` (tab bin heap zim zfl ztab); `SIMPLE` (pri ran); `TBCOLn` (tab); `TTYPEn`, `ZBITPIX`, `ZCMPTYPE`, `ZNAXIS`, `ZVALn` (zim zfl); `XTENSION` (img tab bin heap zim zfl ztab); `ZCTYPn`, `ZFORMn`, `ZPCOUNT`, `ZTILELEN` (ztab); `ZNAXISn` (zim zfl ztab) | fails | fails | reads ⚠ | reads |
 | byte 0xE9 in the keyword | `TFIELDS` (tab bin heap ztab); `XTENSION` (tab bin heap zim zfl ztab) | fails | fails | **other** ⚠ | **other** |
 | byte 0xE9 in the keyword | `GCOUNT`, `PCOUNT` (tab bin heap zim zfl ztab); `XTENSION` (img); `ZPCOUNT` (ztab); `ZVALn` (zim zfl) | fails | fails | reads ⚠ | reads |
 | tab before the value | `BITPIX`, `NAXIS`, `NAXISn` (all); `GCOUNT`, `PCOUNT` (img tab bin heap zim zfl ztab ran); `SIMPLE` (pri ran); `TBCOLn` (tab); `TFIELDS` (tab bin heap zim zfl ztab); `ZBITPIX`, `ZNAXIS`, `ZVALn` (zim zfl); `ZNAXISn` (zim zfl ztab); `ZPCOUNT`, `ZTILELEN` (ztab) | fails | fails | reads ⚠ | reads |
@@ -92,8 +91,7 @@ CFITSIO and all three standards agree on 842 of the 1726 files. The three tables
 | no `= ` | `NAXIS` (pri img); `NAXISn` (pri img tab bin heap ran); `TTYPEn` (zfl) | **other** | fails | reads ⚠ | reads |
 | no `= ` | `TFIELDS` (tab) | **other** | **other** ⚠ | reads ⚠ | reads |
 | no `= ` | `GCOUNT`, `PCOUNT` (ran) | **other** | reads ⚠ | reads ⚠ | reads |
-| no `= ` | `ZIMAGE` (zim zfl); `ZTABLE` (ztab) | **other** | as CFITSIO | reads ⚠ | reads |
-| no `= ` | `ZQUANTIZ` (zfl) | **other** | as CFITSIO | as CFITSIO ⚠ | reads |
+| no `= ` | `ZIMAGE` (zim zfl); `ZQUANTIZ` (zfl); `ZTABLE` (ztab) | **other** | as CFITSIO | reads ⚠ | reads |
 | no `= ` | `GROUPS` (ran); `ZDITHER0` (zfl) | **other** | as CFITSIO ⚠ | reads ⚠ | reads |
 | record removed | `TTYPEn` (zfl) | **other** | fails | fails | fails |
 | record removed | `GCOUNT`, `PCOUNT` (ran) | **other** | reads ⚠ | reads ⚠ | reads |
@@ -104,9 +102,7 @@ CFITSIO and all three standards agree on 842 of the 1726 files. The three tables
 | keyword in lower case | `GCOUNT`, `PCOUNT` (ran); `TTYPEn` (zfl); `ZIMAGE` (zim zfl) | **other** | reads ⚠ | reads ⚠ | reads |
 | byte 0x01 in the keyword | `TTYPEn` (zfl) | **other** | fails | reads ⚠ | reads |
 | byte 0x01 in the keyword | `GCOUNT`, `PCOUNT` (ran) | **other** | reads ⚠ | reads ⚠ | reads |
-| byte 0x01 in the keyword | `ZDITHER0` (zfl) | **other** | as CFITSIO ⚠ | **other** ⚠ | as CFITSIO |
-| byte 0x01 in the keyword | `GROUPS` (ran); `ZIMAGE` (zim zfl); `ZTABLE` (ztab) | **other** | as CFITSIO ⚠ | reads ⚠ | reads |
-| byte 0x01 in the keyword | `ZQUANTIZ` (zfl) | **other** | as CFITSIO ⚠ | as CFITSIO ⚠ | fails |
+| byte 0x01 in the keyword | `GROUPS` (ran); `ZDITHER0`, `ZQUANTIZ` (zfl); `ZIMAGE` (zim zfl); `ZTABLE` (ztab) | **other** | as CFITSIO ⚠ | reads ⚠ | reads |
 | byte 0xE9 in the keyword | `TTYPEn`, `ZDITHER0`, `ZQUANTIZ` (zfl) | **other** | fails | fails | fails |
 | byte 0xE9 in the keyword | `GCOUNT`, `PCOUNT` (ran) | **other** | reads ⚠ | reads ⚠ | reads |
 | tab before the value | `GROUPS` (ran); `ZTABLE` (ztab) | **other** | reads | reads ⚠ | reads |
@@ -150,7 +146,7 @@ same results.
 | `2.0d0` | ×1 | ×1 ⚠ | ×2 ⚠ | ×2 |
 | `'2'` | ×1 | ×1 ⚠ | ×2 ⚠ | ×2 |
 | `'2.0'` | ×1 | ×1 ⚠ | ×2 ⚠ | ×2 |
-| `=2`, no space | ×2 | ×2 | ×1 ⚠ | ×2 |
+| `=2`, no space | ×2 | ×2 | ×2 ⚠ | ×2 |
 | `2 counts` | ×2 | ×2 | ×2 ⚠ | ×2 |
 | `2 000` | ×2 | ×1 ⚠ | ×1 ⚠ | ×1 |
 | `2,5` | ×1 | ×1 ⚠ | ×1 ⚠ | ×1 |

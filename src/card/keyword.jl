@@ -169,10 +169,9 @@ tokened(card::Card{<:Hierarch}) = occursin(HIERARCH_TOKENS, card.key)
 leveled(card::Card, syntax::Symbol) = card.standard === syntax ? card :
 	Card(typename(card), card.key, card.value, card.units, card.comment, card.format, syntax)
 
-#  Whether the card that the FITS Standard reads of an image is that of a standard. (A mandatory keyword has a value, so commentary of its name may be a
-#  record of it that has no value indicator)
+#  Whether the card that the FITS Standard reads of an image is that of a standard. (Commentary that has an equals sign may be a value to a lenient read)
 settled(::FITSv4, card::Card, image::AbstractString) = true
-settled(::FITSv4, card::Card{Comment}, image::AbstractString) = !(isrootkey(MANDATORYKEYS, card.key) && occursin(EQUALS, image))
+settled(::FITSv4, card::Card{Comment}, image::AbstractString) = !occursin(EQUALS, image)
 settled(::Standard, card::Card, image::AbstractString) = !ambiguous(card, image)
 
 #  The card that a standard reads of an image otherwise than the FITS Standard, or nothing if it reads none, and the name of the syntax of the image.

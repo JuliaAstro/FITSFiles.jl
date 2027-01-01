@@ -394,34 +394,24 @@ function extname(hdu::HDU)
 	value = naming(hdu, "EXTNAME")
 	isnothing(value) ? "" : rstrip(string(value))
 end
-extver(hdu::HDU) = numbering(hdu, "EXTVER")
-extlevel(hdu::HDU) = numbering(hdu, "EXTLEVEL")
+extver(hdu::HDU) = something(wholenumber(naming(hdu, "EXTVER")), 1)
+extlevel(hdu::HDU) = something(wholenumber(naming(hdu, "EXTLEVEL")), 1)
 
 #  The keywords that name an HDU
 const NAMEKEYS = ("EXTNAME", "EXTVER", "EXTLEVEL")
 
-#  Whether a lenient read takes the name of an HDU from the card, which has no value indicator, and so keeps the bytes of the data, which say that the
-#  header was read so
-unindicated(card::Card) = silenced() && commentary(card) && card.key in NAMEKEYS
+#  Whether the standard takes the name of an HDU from the card, which has no value indicator, and so keeps the bytes of the data, which say how the
+#  header was read
+unindicated(card::Card, standard::Standard) = unmarked(standard) && commentary(card) && card.key in NAMEKEYS
 
-#  Whether the header of the HDU has the keyword only in records that have no value indicator, and was read with `standard = :lenient`
-function recorded(hdu::HDU, key::AbstractString)
-	cards = getfield(hdu, :cards)
-	lenientread(lazysource(getfield(hdu, :data))) && any(card -> card.key == key, cards) && all(card -> card.key != key || commentary(card), cards)
-end
-
-#  The value of a keyword that names an HDU, or nothing
+#  The value of a keyword that names an HDU, or nothing. A record that has no value indicator is commentary, which has no value, unless the header was
+#  read with `standard = :lenient` or :fitsv4
 function naming(hdu::HDU, key::AbstractString)
 	cards = getfield(hdu, :cards)
 	haskey(cards, key) || return nothing
-	recorded(hdu, key) ? interpret(cards[key]) : cards[key]
-end
-
-#  The version or the level of an HDU, which is 1 if it is absent
-function numbering(hdu::HDU, key::AbstractString)
-	recorded(hdu, key) || return wholenumber(getfield(hdu, :cards), key, 1)
-	number = wholenumber(naming(hdu, key))
-	isnothing(number) ? 1 : number
+	all(card -> card.key != key || commentary(card), cards) && any(card -> card.key == key, cards) || return cards[key]
+	source = lazysource(getfield(hdu, :data))
+	!isnothing(source) && recorded(source) ? interpret(cards[key]) : nothing
 end
 
 #  The first axis of the data that is shown: the NAXISn of the shape. A type of HDU that does not have the axis 1 of the data defines its own
@@ -581,7 +571,7 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	desc isa LazyArray || return hdu
 	data = desc.cache[]
 	isnothing(data) && return hdu
-	mankeys, _ = getreservedkeys(getfield(hdu, :cards); unchecked = lenientread(desc))
+	mankeys, _ = getreservedkeys(getfield(hdu, :cards); unchecked = recorded(desc), every = recorded(desc))
 	#  (a keyword without a value is as if it were not there, as when the header is verified)
 	filter!(entry -> !ismissing(last(entry)), mankeys)
 	#  (the warnings of the data were given when they were first read)
@@ -666,7 +656,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 			data = lazyarray(io, format, fields, remembered(reading, followed))
 			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
 		elseif inferred || buffered(type_, format) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS ||
-				unindicated(card), cards)
+				unindicated(card, followed), cards)
 			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed, as they are too
 			#  if a card of a scale, a zero, or an undefined value is one that not every standard reads, if the stored values of the scaled
 			#  data may not be computed from their values, or if a change of the data is to be seen to make their checksums again)
@@ -879,7 +869,9 @@ function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, stand
 	#  The cards of the WCSs that the HDU was given, or that are not the cards of the header, are made when the HDU is written
 	#  (the WCSs are compared with the cards as they were made from them, with the standard of the HDU)
 	cards = follow(writewcs, getfield(hdu, :standard), typeofhdu(hdu), getfield(hdu, :cards), getfield(hdu, :wcs))
-	mankeys, reskeys = getreservedkeys(cards; unchecked = !get(kwds, :check, true) && recorded(lazysource(getfield(hdu, :data))))
+	source = lazysource(getfield(hdu, :data))
+	unchecked = !get(kwds, :check, true) && recorded(source)
+	mankeys, reskeys = getreservedkeys(cards; unchecked, every = unchecked && !isnothing(source))
 	followed = isnothing(standard) ? getfield(hdu, :standard) : Standard(standard)
 	type   = typeofhdu(hdu)
 	cards, format, fields = verify!(type, cards, mankeys, reskeys; standard = followed, path = Writing(), source = getfield(hdu, :data)) do format
@@ -1098,9 +1090,9 @@ function isrootkey(roots::AbstractVector{<:AbstractString}, key::AbstractString)
 end
 
 #  A mandatory keyword, or one of a compression, that is repeated has the value of the first of its cards, as cfitsio reads it, and another has that
-#  of the last. A header that was read with `standard = :lenient` or :fitsv4 is written (`unchecked`) with the values of its mandatory keywords, and of the UNMARKEDKEYS, that
-#  have no value indicator, which it was read with
-function getreservedkeys(cards::Cards; unchecked::Bool = false)
+#  of the last. A header that was read with `standard = :lenient` or :fitsv4 is written with the values of `every` record that has no value indicator,
+#  which it was read with, and that of data that do not say how they were read with those of its mandatory keywords (`unchecked`)
+function getreservedkeys(cards::Cards; unchecked::Bool = false, every::Bool = false)
 	mankeys = Dict{AbstractString, ValueType}()
 	reskeys = Dict{AbstractString, ValueType}()
 	records = Int[]
@@ -1108,7 +1100,7 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 	for (j, card) in enumerate(cards)
 		#  (a record without a value indicator has no value, but `standard = :lenient` reads the number that it has)
 		if commentary(card)
-			(unmarked(governing()) || unchecked) && push!(records, j)
+			(unmarked(governing()) || unchecked || every) && push!(records, j)
 			continue
 		end
 		key, value = keyed(card, cards, j)
@@ -1121,11 +1113,12 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 	for j in records
 		key, text = cards[j].key, joinvalue(cards, j)
 		mandatorykey = isrootkey(MANDATORYKEYS, key)
+		#  (a header that was read with another standard is written with the values of its mandatory keywords only)
+		every || unmarked(governing()) || mandatorykey || continue
 		numbered_ = occursin(UNMARKEDNUMBERS, key)
 		number = mandatorykey || numbered_ ? recordvalue(text) : nothing
 		#  (these are read from such a record only if it has a number)
 		numbered_ && isnothing(number) && continue
-		mandatorykey || occursin(UNMARKEDKEYS, key) || silenced() || continue
 		value = isnothing(number) ? interpret(text) : number
 		mandatorykey && !haskey(mankeys, key) && (mankeys[key] = value)
 		isrootkey(RESERVEDKEYS, key) && !haskey(reskeys, key) && (reskeys[key] = value)
@@ -1190,32 +1183,29 @@ end
 recorded(source) = lenientread(source) || checkedread(source)
 recorded(::Nothing) = true
 
-#  The keywords that are not mandatory and are read from records that have no value indicator: the names of the columns, and the seed of the dither of a
-#  compressed image and the values of the parameters of its algorithm, which are read only if the record has a number
-const TTYPE = "TTYPE"
+#  The seed of the dither of a compressed image and the values of the parameters of its algorithm, which are read from a record that has no value
+#  indicator only if it has a number
 const ZDITHER0 = "ZDITHER0"
 const ZVAL = "ZVAL"
 const UNMARKEDNUMBERS = Regex("^($(ZDITHER0)|$(ZVAL)[0-9]+)\$")
-const UNMARKEDKEYS = Regex("^($(ZDITHER0)|($(TTYPE)|$(ZVAL))[0-9]+)\$")
 
-#  Whether the text of a record that has no value indicator is the value of such a keyword
-unmarkable(key::AbstractString, text) = occursin(UNMARKEDKEYS, key) && !(occursin(UNMARKEDNUMBERS, key) && isnothing(recordvalue(text)))
-
-#  Whether the mandatory keywords and the UNMARKEDKEYS of records that have no value indicator are read: the text of the standard reads them as a
-#  lenient read does
+#  Whether the values of records that have no value indicator are read: the text of the standard reads them as a lenient read does
 unmarked(::Standard) = silenced()
 unmarked(::FITSv4) = true
+
+#  The text of a record that has no value indicator, in which `standard = :lenient` reads a control character as a space, as it does in a card
+unblanked(text::AbstractString) = replace(text, blanked(Lenient()) => SPACE)
 
 #  The number or the logical of the text of a record that has no value indicator, before its comment, or nothing
 function recordvalue(text)
 	text isa AbstractString || return nothing
-	body = strip(first(split(text, '/'; limit = 2)))
+	body = strip(first(split(unblanked(text), '/'; limit = 2)))
 	body == "T" ? true : body == "F" ? false : quotednumber(body)
 end
 
 #  The value of the text of a record that has no value indicator, which is read as that of a record that has one
 function interpret(text::AbstractString)
-	parsed = parsevaluecomment(Value, text; standard = Lenient(), units = false)
+	parsed = parsevaluecomment(Value, unblanked(text); standard = Lenient(), units = false)
 	isnothing(parsed) ? text : first(parsed)
 end
 

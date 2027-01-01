@@ -6,14 +6,14 @@
 Parse 80 character card image from string buffer. The card is read by the first of the syntaxes of the FITS Standard 4.0 (`:fitsv4`), of CFITSIO
 (`:cfitsio`), and of what can be interpreted (`:lenient`) that reads it, which the field `standard` of the card records, or `:invalid`. A card that
 does not have the syntax of the keyword `standard` is a warning, except with `standard = :lenient`, and where the syntaxes give a card different
-meanings, the keyword decides, e.g., `X       =1` is commentary with `:fitsv4` and a value with the others.
+meanings, the keyword decides, e.g., `FLAG    = t` is commentary with `:cfitsio` and true with the others.
 
 - `:cfitsio` reads what CFITSIO reads, e.g., a lower case keyword or exponent letter, a tab, a string without a closing quote, or a keyword
   with other characters, e.g., `KE.Y`, or longer than 8 characters, but not a value that CFITSIO reads wrongly, e.g., `KE Y    = 1`.
 - `:lenient` reads what else can be understood, e.g., a lower case logical (t or f) and other control characters.
 
 A tab in the keyword field is read as a space. With `standard = :fitsv4`, a card that is not of that syntax is read as `:lenient` reads it,
-with a warning, but one that is commentary text to the FITS Standard, e.g., `KEY     =1`, stays so, unless its keyword is mandatory. The units of a number, i.e., a unit string in square brackets at the beginning of the comment, are the units of the value, unless
+with a warning, and so is one that is commentary text to the FITS Standard but a value to a lenient read, e.g., `KEY     =1`. The units of a number, i.e., a unit string in square brackets at the beginning of the comment, are the units of the value, unless
 `units` is false or the keyword is mandatory.
 
 The key of a HIERARCH card is any printable ASCII characters but the equals sign, e.g., `key.subkey` or `eso det gain`, and is kept as it is read, with its case, whatever

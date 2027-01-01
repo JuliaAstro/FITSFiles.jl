@@ -58,9 +58,9 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			@test_throws ArgumentError written(hdus)
 			@test with_logger(() -> written(hdus; check = false), NullLogger()) == primary(image)
 		end
-		#  a value indicator without a space is commentary text in the standard
+		#  a value indicator without a space is commentary text in the standard, which :fitsv4 reads with a warning
 		hdus, log = logged(primary("GAIN    =1"); standard = :fitsv4)
-		@test hdus[1].cards["GAIN"] != 1 && isempty(log)
+		@test hdus[1].cards["GAIN"] == 1 && occursin("not of the form of a keyword record", log)
 
 		#  a logical in lower case is read by :lenient, which cfitsio does not read
 		bytes = primary("FLAG    =                    t")
@@ -112,8 +112,8 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		@test_throws ArgumentError written(hdus; standard = :fitsv4)
 		@test written(hdus; standard = :fitsv4, check = false) == bytes
 		@test_throws ArgumentError logged(bytes)
-		#  a record that is commentary text to the standard is one that it has
-		@test_logs fits(IOBuffer(primary("GAIN    =1")); standard = :fitsv4)
+		#  a record that is commentary text to every standard is one that it has
+		@test_logs fits(IOBuffer(primary("GAIN    is =1")); standard = :fitsv4)
 	end
 
 	@testset "a string that has no value indicator is read as one that has" begin
@@ -151,7 +151,8 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 	function replaced(hdu, key, card)
 		bytes = written([FITSFiles.HDU(Int16[], missing), hdu])
 		first_ = first(findfirst(Vector{UInt8}(rpad(key, 8) * "= "), bytes))
-		bytes[first_:first_ + 79] .= codeunits(rpad(card, 80))
+		#  (padded by bytes, as a control character has no width)
+		bytes[first_:first_ + 79] .= codeunits(card * " "^(80 - ncodeunits(card)))
 		bytes
 	end
 
@@ -167,9 +168,43 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			@test FITSFiles.extname(hdus[2]) == "SCI" && FITSFiles.extver(hdus[2]) == 2
 			@test written(hdus; check = false) == bytes
 		end
-		#  the record is commentary to the others, and the HDU has no name
-		for standard in (:cfitsio, :fitsv4)
-			@test_throws KeyError logged(bytes; standard)[1]["SCI"]
+		#  :fitsv4 finds it too, with a warning, and the record is commentary to :cfitsio, which gives the HDU no name
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test hdus["SCI"] === hdus[2] && FITSFiles.extver(hdus[2]) == 2 && occursin("EXTNAME", log)
+		@test written(hdus; check = false) == bytes
+		@test_throws KeyError logged(bytes)[1]["SCI"]
+	end
+
+	@testset "a name and a version are taken from a record with no value indicator by :fitsv4 and :lenient" begin
+		hdu = FITSFiles.HDU(FITSFiles.Image, Int16[1, 2], Card[Card("EXTNAME", "SCI"), Card("EXTVER", 2)])
+		for (key, record, found) in (("EXTNAME", "EXTNAME    'SCI'", ("", 2)), ("EXTVER", "EXTVER     2", ("SCI", 1)))
+			bytes = replaced(hdu, key, record)
+			for (standard, expected) in ((:cfitsio, found), (:fitsv4, ("SCI", 2)), (:lenient, ("SCI", 2)))
+				hdus = logged(bytes; standard)[1]
+				@test (FITSFiles.extname(hdus[2]), FITSFiles.extver(hdus[2])) == expected
+				@test written(hdus; check = false) == bytes
+			end
+		end
+	end
+
+	@testset "a record with a misplaced value indicator, or none, is read by :fitsv4 as by :lenient" begin
+		primary = FITSFiles.HDU(Int16[], missing)
+		table = FITSFiles.HDU((flux = Float32[1, 2],), missing)
+		image = FITSFiles.HDU(FITSFiles.Image, Int16[1, 2], Card[Card("BSCALE", 2.0), Card("EXTNAME", "SCI")])
+		contents(data::NamedTuple) = (keys(data), map(collect, values(data)))
+		contents(data) = collect(data)
+		for (hdu, key, text) in ((table, "TTYPE1", "'flux'"), (image, "BSCALE", "2.0"), (image, "EXTNAME", "'SCI'"))
+			original = logged(written([primary, hdu]))[1][2]
+			#  (the last has a control character in the place of the value indicator, which is read as a space)
+			for record in (rpad(key, 8) * "=" * text, rpad(key, 8) * " = " * text, rpad(key, 11) * text, rpad(key, 8) * "\x01 " * text),
+					standard in (:fitsv4, :lenient)
+				bytes = replaced(hdu, key, record)
+				hdus, log = logged(bytes; standard)
+				@test contents(hdus[2].data) == contents(original.data)
+				@test FITSFiles.extname(hdus[2]) == FITSFiles.extname(original)
+				@test standard == :lenient ? isempty(log) : occursin(key, log)
+				@test written(hdus; check = false) == bytes
+			end
 		end
 	end
 
