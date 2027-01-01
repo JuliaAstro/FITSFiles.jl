@@ -274,9 +274,13 @@ capitalized(::Type{<:AbstractHDU}) = ()
 crashing(::Type{<:AbstractHDU}) = ()
 #  The keywords before whose values cfitsio does not read a tab, though it reads a number that the tabs reach
 untabbed(::Type{<:AbstractHDU}) = ("SIMPLE",)
-#  The keywords that cfitsio reads as if they were others, or not there, if they are in lower case, or if a tab is before or after their values
+#  The keywords that cfitsio reads as if they were others, or not there, if they are in lower case, if a tab is before or after their values, or
+#  only if it is before them
 lowered(::Type{<:AbstractHDU}) = ()
 misled(::Type{<:AbstractHDU}) = ()
+deceived(::Type{<:AbstractHDU}) = ()
+#  The keywords that cfitsio does not read unless their values are integers
+integral(::Type{<:AbstractHDU}) = ()
 #  Whether cfitsio reads the header as that of an array, whose names of more than 8 characters are of printable ASCII characters
 arrayed(::Type{<:AbstractHDU}) = true
 
@@ -286,6 +290,7 @@ function reject(::CFITSio, type::Type, cards::Cards, mankeys::AbstractDict, resk
 	verifylong(type, cards)
 	verifyplaces(type, cards, mankeys)
 	verifytabs(type, cards)
+	verifyintegers(type, cards)
 	verifycase(type, cards, mankeys)
 	verifynames(type, cards)
 	verifyneeded(type, mankeys, reskeys)
@@ -359,9 +364,16 @@ function verifytabs(type::Type, cards::Cards)
 			refuse("whose value of $(card.key) follows a tab")
 		key in misled(type) && (led(card) || trailed(card)) && @warn "The value of $(card.key) has a tab before or after it, so CFITSIO " *
 			"reads other values. It is read as it is."
+		key in deceived(type) && led(card) && @warn "The value of $(card.key) follows a tab, so CFITSIO reads other values. It is read as it is."
 		trailed(card) || continue
 		key in tabless(type) && refuse("whose number of $(card.key) is followed by a tab")
 		key in crashing(type) && @warn "The number of $(card.key) is followed by a tab, which CFITSIO runs out of memory on. It is read as it is."
+	end
+end
+
+function verifyintegers(type::Type, cards::Cards)
+	for key in integral(type)
+		get(cards, key, 0) isa Integer || refuse("whose $key is not an integer")
 	end
 end
 

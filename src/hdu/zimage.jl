@@ -902,7 +902,8 @@ crashing(::Type{ZImage}) = CRASHTABS
 capitalized(::Type{ZImage}) = ("TFORM",)
 untabbed(::Type{ZImage}) = ("TFORMn", "ZCMPTYPE", "ZQUANTIZ")
 lowered(::Type{ZImage}) = ("ZIMAGE",)
-misled(::Type{ZImage}) = ("ZIMAGE", "ZDITHERn")
+misled(::Type{ZImage}) = ("ZDITHERn",)
+deceived(::Type{ZImage}) = ("ZIMAGE",)
 arrayed(::Type{ZImage}) = false
 
 function needed(::Type{ZImage}, mankeys::AbstractDict, reskeys::AbstractDict)

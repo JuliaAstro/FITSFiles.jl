@@ -225,6 +225,8 @@
                 (ztable, "ZNAXIS1", "8.0"), (ztable, "ZNAXIS2", "100.0"))
             file = changed(setting(key, value), bytes)
             for standard in (:cfitsio, :lenient)
+                #  (cfitsio does not restore a compressed table whose size is not an integer)
+                bytes === ztable && standard == :cfitsio && (@testthrows ArgumentError "is not an integer" reading(file; standard); continue)
                 hdus = @test_logs reading(file; standard)
                 @test hdus[2].data == reading(bytes)[2].data
                 @test rewritten(hdus) == file

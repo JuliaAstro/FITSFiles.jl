@@ -62,7 +62,7 @@ table that are not changed are written as the bytes that they were read from.
 | The same that is not a number, e.g., `T` or `'two'` | is a warning, and is not used | is a warning, and is not used |
 | Record without `= `, e.g., `BLANK      2` or `EXTNAME    'SCI'` | is commentary text, with a warning if it is of a scale or an undefined value | is the value of its keyword, if that is mandatory or reserved, with a warning |
 | `BSCALE` or `BZERO` of a quantized floating-point compressed image | is a warning, and is not used | is used |
-| Other numbers that are in a string, e.g., `ZBITPIX = '16'`, and `ZBITPIX`, `ZNAXIS`, `ZNAXISn`, `ZTILEn`, or `ZDITHER0` that is a whole floating-point number, e.g., `16.0` | is that number | is that number, with a warning |
+| Other numbers that are in a string, e.g., `ZBITPIX = '16'`, and `ZBITPIX`, `ZNAXIS`, `ZNAXISn`, `ZTILEn`, or `ZDITHER0` that is a whole floating-point number, e.g., `16.0` | is that number, but `ZNAXIS1` or `ZNAXIS2` of a compressed table is an error | is that number, with a warning |
 | Names of the compression in lower case, e.g., `ZCMPTYPE = 'rice_1'` | is read, with a warning | is read, with a warning |
 | NUL in a string of an ASCII table | ends the string, with a warning | is kept, with a warning |
 | Spaces in a numeric field of an ASCII table | are not counted | are not counted, with a warning |
@@ -87,6 +87,9 @@ table that are not changed are written as the bytes that they were read from.
 | `ZPCOUNT` without a variable-length field, `ZTHEAP` without a heap | is read | is a warning |
 | Real number of an ASCII table without a decimal point, empty array with an offset that is not 0 | is read | is a warning when the data are read |
 | Wrong `CHECKSUM` or `DATASUM` | is a warning with `checksum = true` | is a warning |
+| `CHECKSUM` or `DATASUM` in only some of the HDUs of a file | is read | is a warning |
+| Field of a table with no `TTYPEn`, or a name of other characters than letters, digits, and underscores | is read; an ASCII table has a warning of the characters | is a warning |
+| `BSCALE` or `BZERO` of floating-point data | is read | is a warning |
 
 The mandatory keywords of each HDU must all be present, in order, and in fixed format (Sects. 4.4 and 7). A header without one that the data cannot be
 read without is an error. Other departures are warnings, and errors when written, unless `check = false`. The values of the columns of a table that are
@@ -98,6 +101,7 @@ With `:cfitsio`, a file that CFITSIO does not open is an error when it is read, 
 - a tab after the number of one of these, of `PCOUNT` or `GCOUNT`, of `TBCOLn`, or of `ZBITPIX`, `ZNAXIS`, `ZNAXISn`, `ZVALn`, `ZTILELEN`, or `ZPCOUNT` of a compressed HDU. A tab after `NAXISn` of a table, which CFITSIO runs out of memory on, is a warning;
 - `TFORMn` of a table, compressed or not, or `TBCOLn` in lower case, and, of a compressed image, the `TTYPEn` of the columns `COMPRESSED_DATA`, `GZIP_COMPRESSED_DATA`, or `ZZERO` in lower case. That of `ZSCALE` in lower case, with which CFITSIO reads other values, is a warning;
 - a `NAXIS1` that is wider than the fields of a binary table;
+- `ZNAXIS1` or `ZNAXIS2` of a compressed table that is not written as an integer;
 - `ZPCOUNT` missing in a compressed table, or `ZVAL1` missing in a compressed image of `RICE_1` or `HCOMPRESS_1`, though the Standard gives the parameters that are absent their defaults.
 
 Some keywords that are missing are read from what the file has, with a warning (`:lenient` gives none). Writing is then an error unless `check = false`.

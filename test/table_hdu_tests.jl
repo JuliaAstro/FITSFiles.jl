@@ -633,7 +633,7 @@
         end
         #  a format in lower case, or with spaces before it, is read with a warning
         for form in ["i4", " I4"]
-            data = @test_logs (:warn, r"the format codes are upper case.*It is read as \"I4\"") reread(tablebytes(header(form), ["   1"]); standard = :fitsv4).data
+            data = @test_logs (:warn, r"the format codes are upper case.*It is read as \"I4\"") (:warn, r"\"TTYPE1\" is missing or blank") reread(tablebytes(header(form), ["   1"]); standard = :fitsv4).data
             @test data.column1 == [1]
         end
         @test_throws ArgumentError("TFORM1 must be a character string, but its value is 5.") reread(tablebytes(
@@ -776,11 +776,11 @@
         #  the mandatory keywords are in order, which a header that has others between them is not
         @test_logs reread(tablebytes(fields, ["   1"]))
         swapped = [normal[1:3]; normal[5]; normal[4]; normal[6:7]]
-        @test_logs (:warn, r"Keyword 4 of the header is NAXIS2, but the Standard requires NAXIS1 \(Sects. 4.4.1.2 and 7.2.1\)") reread(
+        @test_logs (:warn, r"Keyword 4 of the header is NAXIS2, but the Standard requires NAXIS1 \(Sects. 4.4.1.2 and 7.2.1\)") (:warn, r"\"TTYPE1\" is missing or blank") reread(
             tablebytes(fields, ["   1"]; mandatory = swapped); standard = :fitsv4)
         @test_logs (:warn, r"Keyword 8 of the header is TTYPE1, but the Standard requires TFIELDS") reread(
             tablebytes([sk("TTYPE1", "a"); fields], ["   1"]); standard = :fitsv4)
-        @test_logs (:warn, r"Keyword 6 of the header is TFIELDS, but the Standard requires PCOUNT") reread(
+        @test_logs (:warn, r"Keyword 6 of the header is TFIELDS, but the Standard requires PCOUNT") (:warn, r"\"TTYPE1\" is missing or blank") reread(
             tablebytes(fields[2:end], ["   1"]; mandatory = [normal[1:5]; fields[1]; normal[6:7]]); standard = :fitsv4)
 #  CFITSIO does not open such a table
 @test_throws ArgumentError reread(tablebytes(fields, ["   1"]; mandatory = swapped))
@@ -789,9 +789,9 @@
         @test_logs (:warn, r"The value of NAXIS1 is not in fixed format \(Sect. 4.4.1\)") reread(
             tablebytes(fields, ["   1"]; mandatory = [normal[1:3]; "NAXIS1  = 4"; normal[5:7]]))
         #  PCOUNT and GCOUNT are read as 0 and 1 if they are missing
-        @test_logs (:warn, r"PCOUNT is missing, but it is a mandatory keyword of a TABLE extension \(Sect. 7.2.1\), and has the value 0") reread(
+        @test_logs (:warn, r"PCOUNT is missing, but it is a mandatory keyword of a TABLE extension \(Sect. 7.2.1\), and has the value 0") (:warn, r"\"TTYPE1\" is missing or blank") reread(
             tablebytes(fields, ["   1"]; mandatory = normal[[1:5; 7]]); standard = :fitsv4).data.column1 == [1]
-        @test_logs (:warn, r"GCOUNT is missing, but it is a mandatory keyword of a TABLE extension \(Sect. 7.2.1\), and has the value 1") reread(
+        @test_logs (:warn, r"GCOUNT is missing, but it is a mandatory keyword of a TABLE extension \(Sect. 7.2.1\), and has the value 1") (:warn, r"\"TTYPE1\" is missing or blank") reread(
             tablebytes(fields, ["   1"]; mandatory = normal[1:6]); standard = :fitsv4)
         @test_throws ArgumentError("BITPIX is missing, but it is a mandatory keyword of a TABLE extension (Sect. 7.2.1).") reread(
             tablebytes(fields, ["   1"]; mandatory = normal[[1, 3, 4, 5, 6, 7]]))

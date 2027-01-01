@@ -1357,10 +1357,12 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		#  (a scale or a zero that is a string is not used by cfitsio, and is read as the number otherwise)
 		for (key, value, cfitsio, others) in (("TSCAL1", "'2'", [1, 2], [2, 4]), ("TZERO1", "'5'", [1, 2], [6, 7]), ("TSCAL1", "2", [2, 4], [2, 4]),
 				("TSCAL1", "'abc'", [1, 2], [1, 2]), ("TSCAL1", "", [1, 2], [1, 2]), ("TDMIN1", "'1'", [1, 2], [1, 2]),
-				("ZNAXIS1", "'8'", [1, 2], [1, 2]), ("ZNAXIS2", "2.0", [1, 2], [1, 2])), standard in (:cfitsio, :fitsv4, :lenient)
+				("ZNAXIS1", "'8'", nothing, [1, 2]), ("ZNAXIS2", "2.0", nothing, [1, 2])), standard in (:cfitsio, :fitsv4, :lenient)
 			bytes = recarded(table, key, value)
 			a = standard == :cfitsio ? cfitsio : others
 			load(source) = quietly(() -> fits(IOBuffer(source); standard)[2])
+			#  (cfitsio does not restore a table whose size is not an integer)
+			isnothing(a) && (@test_throws "is not an integer" load(bytes); continue)
 			@test quietly(() -> load(bytes).data.a) == a
 			restored = quietly(() -> HDU(Bintable, load(bytes)))
 			@test quietly(() -> restored.data.a) == a && restored.cards["NAXIS1"] === 8 && restored.cards["NAXIS2"] === 2
@@ -1476,5 +1478,91 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		#  as many as the file holds are read
 		hdus, log = logged(groups(1500, 1, 2880))
 		@test length(hdus[1].data) == 1501 && isempty(log)
+	end
+
+	#  the bytes with the card of `key`, which is in the header once, replaced
+	function changed(bytes, key, card)
+		start = first(findfirst(Vector{UInt8}(rpad(key, 8) * "= "), bytes))
+		out = copy(bytes)
+		out[start:start + 79] .= codeunits(card * " "^(80 - ncodeunits(card)))
+		out
+	end
+
+	@testset "a tab that CFITSIO reads other values after is warned about by :cfitsio" begin
+		table = written([HDU(Int16[], missing), HDU(ZTable, (a = Int32[1, 2],))])
+		images = written([HDU(Int16[], missing), HDU(ZImage, Int16[1 2; 3 4])])
+		groups = vcat(block(val("SIMPLE", "T"), val("BITPIX", 16), val("NAXIS", 2), val("NAXIS1", 0), val("NAXIS2", 2),
+			val("GROUPS", "T"), val("PCOUNT", 0), val("GCOUNT", 1)), fill_(UInt8[0, 1, 0, 2]))
+		for (bytes, key) in ((table, "ZTABLE"), (images, "ZIMAGE"), (groups, "GROUPS"))
+			before = changed(bytes, key, rpad(key, 8) * "= \t" * lpad("T", 19))
+			hdus, log = logged(before)
+			@test occursin("The value of $key follows a tab", log) && written(hdus) == before
+			#  CFITSIO reads the value that a tab follows
+			hdus, log = logged(changed(bytes, key, val(key, "T") * "\t"))
+			@test !occursin("tab", log)
+		end
+	end
+
+	@testset "the size of a compressed table that is not an integer is refused by :cfitsio" begin
+		bytes = written([HDU(Int16[], missing), HDU(ZTable, (a = Int32[1, 2],))])
+		for (key, value) in (("ZNAXIS1", "4"), ("ZNAXIS2", "2")), card in (val(key, value * ".0"), str(key, value))
+			altered = changed(bytes, key, card)
+			@test_throws "whose $key is not an integer" logged(altered)
+			for standard in (:fitsv4, :lenient)
+				hdus, log = logged(altered; standard)
+				@test hdus[2].data.a == [1, 2]
+			end
+		end
+		#  CFITSIO reads those of a compressed image
+		images = written([HDU(Int16[], missing), HDU(ZImage, Int16[1 2; 3 4])])
+		@test logged(changed(images, "ZNAXIS1", val("ZNAXIS1", "2.0")))[1][2].data == Int16[1 2; 3 4]
+	end
+
+	@testset "fields with no name, or an odd one, are warned about by :fitsv4" begin
+		#  (an odd name of an ASCII table is warned about when it is read)
+		for (type, odd) in ((Bintable, "The name of \"TTYPE2\" should be of letters"), (ZTable, "The name of \"TTYPE2\" should be of letters"),
+				(Table, "has characters other than letters"))
+			bytes = written([HDU(Int16[], missing), HDU(type, (a = Int32[1, 2], b = Int32[3, 4]))]; standard = :fitsv4)
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test isempty(log)
+			for (card, message) in ((str("TTYPE2", ""), "\"TTYPE2\" is missing or blank"), (str("TTYPE2", "x-y"), odd),
+					("COMMENT", "\"TTYPE2\" is missing or blank"))
+				#  (a card that is commentary leaves the field with no name)
+				altered = changed(bytes, "TTYPE2", card)
+				hdus, log = logged(altered; standard = :fitsv4)
+				@test occursin(message, log) && written(hdus) == altered
+				@test !occursin(r"should have a name|underscores only", logged(altered; standard = :cfitsio)[2])
+			end
+		end
+	end
+
+	@testset "a scale of floating-point data is warned about by :fitsv4" begin
+		message = "should not be used with floating-point data"
+		for (type, key) in ((Primary, "BITPIX"), (Image, "BITPIX"), (ZImage, "ZBITPIX")), name in ("BSCALE", "BZERO")
+			hdu = HDU(type, Float32[1 2; 3 4], Card[Card(name, name == "BSCALE" ? 1.0 : 0.0)])
+			bytes = written(type == Primary ? [hdu] : [HDU(Int16[], missing), hdu]; standard = :fitsv4)
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test occursin("\"$name\" $message, whose $key is -32", log)
+			@test !occursin(message, logged(bytes; standard = :cfitsio)[2])
+		end
+		#  a scale of integers is what it is for
+		bytes = written([HDU(Primary, Int16[1, 2], Card[Card("BSCALE", 2.0)])]; standard = :fitsv4)
+		@test !occursin(message, logged(bytes; standard = :fitsv4)[2])
+	end
+
+	@testset "the sums of only some of the HDUs are warned about by :fitsv4" begin
+		message = "CHECKSUM or DATASUM, unlike the HDUs before it"
+		plain = [HDU(Primary, Int16[1]), HDU(Bintable, (a = Int32[1],))]
+		summed = logged(written(plain; checksum = true); standard = :fitsv4)[1]
+		for (hdus, word) in (([summed[1], plain[2]], "lacks"), ([plain[1], summed[2]], "has"))
+			bytes = vcat(written(hdus[1:1]), written([HDU(Int16[], missing), hdus[2]])[2881:end])
+			log = logged(bytes; standard = :fitsv4)[2]
+			@test occursin("HDU 2 of a FITS file $word $message", log)
+			@test !occursin(message, logged(bytes)[2])
+			@test_logs (:warn, Regex(message)) match_mode=:any written(hdus; standard = :fitsv4)
+			#  the sums are written to every HDU
+			@test_logs min_level=Logging.Warn written(hdus; standard = :fitsv4, checksum = true)
+		end
+		@test !occursin(message, logged(written(plain; checksum = true); standard = :fitsv4)[2])
 	end
 end

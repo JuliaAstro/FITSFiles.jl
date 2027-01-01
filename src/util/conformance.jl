@@ -17,6 +17,11 @@ const FIELDKEY = Regex("^(" * join(FIELDROOTS, "|") * ")" * INDEXDIGITS * "\$")
 const UNORDEREDFORMS = ("A", "L", "X")
 const VARIABLEFORM = r"^ *[0-9]*[PQ]"
 const BYTEFORMS = ("B", "I", "J")
+#  The characters that the names of the fields should be made of (Sects. 7.2.2 and 7.3.2)
+const NAMECHARACTERS = "A-Za-z0-9_"
+const NAMEFORM = Regex("^[" * NAMECHARACTERS * "]+\$")
+#  The keywords of the scale and the zero, which are not recommended for floating-point data (Sect. 5.3)
+const SCALINGKEYS = ("BSCALE", "BZERO")
 
 #  The parameters of the algorithms that should be in the header (Tables 37 and 39)
 const RECORDEDPARAMETERS = Dict("RICE_1" => ("BLOCKSIZE", "BYTEPIX"), "HCOMPRESS_1" => ("SCALE",))
@@ -149,11 +154,44 @@ function verifylimits(type::Type, cards::Cards, mankeys::AbstractDict)
 	end
 end
 
-verifyfields(type::Type{<:Union{Table, Bintable}}, cards::Cards, mankeys::AbstractDict) = verifylimits(type, cards, mankeys)
+#  Every field is strongly recommended to have a name, of letters, digits, and underscores
+function verifynamed(type::Type, cards::Cards, mankeys::AbstractDict)
+	keys = ["TTYPE$j" for j in 1:get(mankeys, "TFIELDS", 0)]
+	unnamed = filter(key -> !haskey(cards, key) || stringcard(cards, key) == "", keys)
+	isempty(unnamed) || @warn "$(listed(unnamed)) $(length(unnamed) == 1 ? "is" : "are") missing or blank, but every field should have a name " *
+		"(Sects. 7.2.2 and 7.3.2). It is read as it is."
+	verifyletters(type, cards, setdiff(keys, unnamed))
+end
+
+#  (the names of an ASCII table that have other characters are warned about when it is read)
+verifyletters(::Type{Table}, cards::Cards, keys::AbstractVector) = nothing
+function verifyletters(::Type, cards::Cards, keys::AbstractVector)
+	odd = filter(key -> !occursin(NAMEFORM, something(stringcard(cards, key), "_")), keys)
+	isempty(odd) || @warn "The name$(length(odd) == 1 ? "" : "s") of $(listed(odd)) should be of letters, digits, and underscores only " *
+		"(Sect. 7.3.2). It is read as it is."
+	nothing
+end
+
+#  The data are floating-point if the BITPIX of the keyword is negative
+function verifyfloating(cards::Cards, key::AbstractString)
+	bitpix = get(cards, key, 0)
+	keys = filter(name -> haskey(cards, name), collect(SCALINGKEYS))
+	bitpix isa Integer && bitpix < 0 && !isempty(keys) &&
+		@warn "$(listed(keys)) should not be used with floating-point data, whose $key is $bitpix (Sect. 5.3). It is read as it is."
+	nothing
+end
+
+verifyfields(::Type{<:Union{Primary, Image, Random}}, cards::Cards, mankeys::AbstractDict) = verifyfloating(cards, "BITPIX")
+
+function verifyfields(type::Type{<:Union{Table, Bintable}}, cards::Cards, mankeys::AbstractDict)
+	verifylimits(type, cards, mankeys)
+	verifynamed(type, cards, mankeys)
+end
 
 #  The heap of the table that was compressed is that of its variable-length arrays, and its offset is kept only if it has one (Sect. 10.3)
 function verifyfields(type::Type{ZTable}, cards::Cards, mankeys::AbstractDict)
 	verifylimits(type, cards, mankeys)
+	verifynamed(type, cards, mankeys)
 	count = get(cards, "ZPCOUNT", 0)
 	count isa Integer && count != 0 || return haskey(cards, "ZTHEAP") &&
 		@warn "ZTHEAP should not be in the header of a table that had no heap (Sect. 10.3.4). It is read as it is."
@@ -164,6 +202,7 @@ end
 #  The parameters of the algorithm, and the type of the bytes of the tiles (Sects. 10.1.3 and 10.4)
 function verifyfields(::Type{ZImage}, cards::Cards, mankeys::AbstractDict)
 	verifyrecorded(cards)
+	verifyfloating(cards, "ZBITPIX")
 	for j in 1:get(mankeys, "TFIELDS", 0)
 		stringcard(cards, "TTYPE$j") == "COMPRESSED_DATA" || continue
 		form = something(stringcard(cards, "TFORM$j"), "")

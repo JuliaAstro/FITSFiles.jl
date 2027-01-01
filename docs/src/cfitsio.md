@@ -27,9 +27,9 @@ image (zfl), compressed table (ztab), and random groups (ran).
 
 | | CFITSIO | `:cfitsio` | `:fitsv4` | `:lenient` |
 |:--|--:|--:|--:|--:|
-| Reads the values as written | 545 | 598 | 1338 | 1338 |
+| Reads the values as written | 545 | 594 | 1338 | 1338 |
 | Reads other values | 116 | 46 | 76 | 76 |
-| Does not read | 1065 | 1082 | 312 | 312 |
+| Does not read | 1065 | 1086 | 312 | 312 |
 
 CFITSIO and all three standards agree on 839 of the 1726 files. The three tables that follow have the others.
 
@@ -62,10 +62,8 @@ CFITSIO and all three standards agree on 839 of the 1726 files. The three tables
 | tab before a string | `TFORMn` (tab bin heap zim zfl ztab); `TTYPEn`, `ZCMPTYPE` (zim zfl); `ZCTYPn`, `ZFORMn` (ztab); `ZQUANTIZ` (zfl) | fails | fails | reads ⚠ | reads |
 | tab before a string | `XTENSION` (ztab) | fails | reads ⚠ | reads ⚠ | reads |
 | number written as a string | `NAXISn` (ran) | fails | fails | **other** ⚠ | **other** |
-| number written as a string | `BITPIX`, `NAXIS`, `NAXISn` (all); `GCOUNT`, `PCOUNT` (img tab bin heap zim zfl ztab ran); `TBCOLn` (tab); `TFIELDS` (tab bin heap zim zfl ztab); `ZPCOUNT` (ztab) | fails | fails | reads ⚠ | reads |
-| number written as a string | `ZNAXISn` (ztab) | fails | reads | reads ⚠ | reads |
-| integer written with `.0` | `BITPIX`, `NAXIS`, `NAXISn` (all); `GCOUNT`, `PCOUNT` (img tab bin heap zim zfl ztab ran); `TBCOLn` (tab); `TFIELDS` (tab bin heap zim zfl ztab); `ZPCOUNT` (ztab) | fails | fails | reads ⚠ | reads |
-| integer written with `.0` | `ZNAXISn` (ztab) | fails | reads | reads ⚠ | reads |
+| number written as a string | `BITPIX`, `NAXIS`, `NAXISn` (all); `GCOUNT`, `PCOUNT` (img tab bin heap zim zfl ztab ran); `TBCOLn` (tab); `TFIELDS` (tab bin heap zim zfl ztab); `ZNAXISn`, `ZPCOUNT` (ztab) | fails | fails | reads ⚠ | reads |
+| integer written with `.0` | `BITPIX`, `NAXIS`, `NAXISn` (all); `GCOUNT`, `PCOUNT` (img tab bin heap zim zfl ztab ran); `TBCOLn` (tab); `TFIELDS` (tab bin heap zim zfl ztab); `ZNAXISn`, `ZPCOUNT` (ztab) | fails | fails | reads ⚠ | reads |
 | byte 0x01 in a long HIERARCH name | `HIERARCH` (pri img) | fails | fails | reads ⚠ | reads |
 | byte 0xE9 in a long HIERARCH name | `HIERARCH` (pri img) | fails | fails | reads ⚠ | reads |
 | the value 0 | `ZDITHER0` (zfl); `ZNAXISn` (zim) | fails | fails | **other** ⚠ | **other** |
@@ -105,8 +103,7 @@ CFITSIO and all three standards agree on 839 of the 1726 files. The three tables
 | byte 0x01 in the keyword | `GROUPS` (ran); `ZDITHER0`, `ZQUANTIZ` (zfl); `ZIMAGE` (zim zfl); `ZTABLE` (ztab) | **other** | as CFITSIO ⚠ | reads ⚠ | reads |
 | byte 0xE9 in the keyword | `TTYPEn`, `ZDITHER0`, `ZQUANTIZ` (zfl) | **other** | fails | fails | fails |
 | byte 0xE9 in the keyword | `GCOUNT`, `PCOUNT` (ran) | **other** | reads ⚠ | reads ⚠ | reads |
-| tab before the value | `GROUPS` (ran); `ZTABLE` (ztab) | **other** | reads | reads ⚠ | reads |
-| tab before the value | `ZDITHER0` (zfl); `ZIMAGE` (zim zfl) | **other** | reads ⚠ | reads ⚠ | reads |
+| tab before the value | `GROUPS` (ran); `ZDITHER0` (zfl); `ZIMAGE` (zim zfl); `ZTABLE` (ztab) | **other** | reads ⚠ | reads ⚠ | reads |
 | tab after the value | `ZDITHER0` (zfl) | **other** | reads ⚠ | reads ⚠ | reads |
 | tab before a string | `TTYPEn` (zfl); `XTENSION` (tab bin heap zim zfl) | **other** | reads ⚠ | reads ⚠ | reads |
 | number written as a string | `GROUPS` (ran) | **other** | reads ⚠ | reads ⚠ | reads |

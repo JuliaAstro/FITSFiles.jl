@@ -1498,3 +1498,4 @@ end
 
 #  cfitsio takes the counts of the groups in upper case only
 lowered(::Type{Random}) = ("GCOUNT", "PCOUNT")
+deceived(::Type{Random}) = ("GROUPS",)

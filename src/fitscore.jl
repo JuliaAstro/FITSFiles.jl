@@ -68,6 +68,19 @@ function verifyinherit(hdus::AbstractVector)
 	hdus
 end
 
+#  If one HDU has CHECKSUM or DATASUM, every HDU is strongly recommended to have them (Sect. 4.4.2.7), which `standard = :fitsv4` checks
+verifysums(::Nothing, hdus::AbstractVector) = verifysums(getfield(last(hdus), :standard), hdus)
+verifysums(name::Symbol, hdus::AbstractVector) = verifysums(Standard(name), hdus)
+verifysums(::Standard, hdus::AbstractVector) = hdus
+function verifysums(::FITSv4, hdus::AbstractVector)
+	summed = map(hdu -> any(key -> haskey(getfield(hdu, :cards), key), CHECKSUMKEYS), hdus)
+	#  (the first HDU that differs from those before it)
+	last(summed) != first(summed) && allequal(view(summed, 1:length(summed)-1)) &&
+		@warn "HDU $(length(hdus)) of a FITS file $(last(summed) ? "has" : "lacks") CHECKSUM or DATASUM, unlike the HDUs before it, but every HDU " *
+			"of a file that has them should have them (Sect. 4.4.2.7). It is read as it is."
+	hdus
+end
+
 """
     specialrecords(io, n)
 
@@ -173,6 +186,7 @@ function fits(io::IO; kwds...)
 			push!(hdus, verifyposition(read(io, HDU; kwds...), length(hdus) + 1))
 			verifyname(hdus)
 			verifyinherit(hdus)
+			verifysums(nothing, hdus)
 		end
 		inheritwcs!(hdus)
 		maketables!(hdus)
@@ -206,6 +220,8 @@ function Base.write(io::IO, hdus::AbstractVector{<:HDU}; kwds...)
         for (j, hdu) in enumerate(hdus)
             verifyname(view(hdus, 1:j))
             verifyinherit(view(hdus, 1:j))
+            #  (the write of the sums gives them to every HDU)
+            get(kwds, :checksum, false) || verifysums(get(kwds, :standard, nothing), view(hdus, 1:j))
             verifyposition(hdu, j)
         end
     end
