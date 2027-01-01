@@ -758,15 +758,42 @@ function adapted(cards::Cards, standard::Standard, extension::AbstractString, co
 end
 
 #  Whether the data have undefined values, those of the BLANK of an array, or of the TNULLn of the column n
-undefinedin(data, key::AbstractString) = false
-undefinedin(::Missing, key::AbstractString) = true
-undefinedin(data::AbstractArray, key::AbstractString) = Missing <: eltype(data)
-undefinedin(data::AbstractArray{<:NamedTuple}, key::AbstractString) = any(record -> undefinedin(record, key), data)
-function undefinedin(data::Union{Tuple, NamedTuple}, key::AbstractString)
+undefinedin(data, key::AbstractString) = holds(T -> Missing <: T, data, key)
+#  Whether the data of the keyword are floating-point values, which those of an integer are if they were scaled
+floatingin(data, key::AbstractString) = holds(T -> nonmissingtype(T) <: AbstractFloat, data, key)
+
+#  Whether the type of the elements of the data of the keyword, those of the array or of the column n, is one that is tested for
+holds(test, data, key::AbstractString) = false
+holds(test, ::Missing, key::AbstractString) = true
+holds(test, data::AbstractArray, key::AbstractString) = test(eltype(data))
+holds(test, data::AbstractArray{<:NamedTuple}, key::AbstractString) = any(record -> holds(test, record, key), data)
+function holds(test, data::Union{Tuple, NamedTuple}, key::AbstractString)
 	m = match(r"\d+$", key)
 	#  (the array of random groups is the last of its values)
 	n = isnothing(m) ? length(data) : Base.parse(Int, m.match)
-	1 <= n <= length(data) && undefinedin(data[n], key)
+	1 <= n <= length(data) && holds(test, data[n], key)
+end
+
+#  Whether the data have values that are those of the data only with the keyword: undefined values, or scaled ones
+needs(data, key::AbstractString) = occursin(UNDEFINEDKEYS, key) ? undefinedin(data, key) : floatingin(data, key)
+
+#  The cards of a copy, whose records of scales, zeros, and undefined values that have no value indicator, which `standard = :lenient` applies to the data,
+#  are written with one if the data need them, and are otherwise left out, since they would be applied to data that do not
+function applied(cards::Cards, data)
+	kards = Card{<:Any}[]
+	for card in cards
+		parsed = commentary(card) && occursin(DATAKEYS, card.key) ? parsevaluecomment(Value, card.value; standard = Lenient(), units = false) : nothing
+		number = isnothing(parsed) ? nothing : datanumber(card.key, first(parsed))
+		if isnothing(number)
+			push!(kards, card)
+		elseif needs(data, card.key)
+			@warn "The record of $(card.key) is not of the form of a keyword record (Sects. 4.1 and 4.2), so it is written in that form."
+			push!(kards, Card(card.key, number, parsed[3]))
+		else
+			@warn "The record of $(card.key) is not of the form of a keyword record (Sects. 4.1 and 4.2), so it is left out."
+		end
+	end
+	kards
 end
 
 #  Whether the card of a copy is kept as it is, because its value is not used. The text of the standard uses the value of every record that is read, so
@@ -777,7 +804,8 @@ verbatim(card::Card, ::FITSv4) = typename(card) == Invalid
 #  The cards of an HDU that is made from data, which may be the cards of an HDU that the data were read from: those that the standard does not read the data with
 #  are left out, since another standard, or a compressed image, would apply them to the data, and those that it does are written as every standard reads them. The
 #  undefined values of the data keep their keyword. A card of a value that is not a number is kept, and is the error of the HDU that is made
-function madecards(cards::Cards, standard::Standard, extension::AbstractString, data)
+function madecards(given::Cards, standard::Standard, extension::AbstractString, data)
+	cards = applied(given, data)
 	mankeys, reskeys = getreservedkeys(cards)
 	compressed = compressedimage(mankeys, reskeys)
 	ignored = unscaled(standard, mankeys, reskeys) && scaling(get(reskeys, "BSCALE", 1), get(reskeys, "BZERO", 0))

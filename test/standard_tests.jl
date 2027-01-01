@@ -147,6 +147,65 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		@test keys_["BUNIT"] == "Jy"
 	end
 
+	#  the bytes of a file of an HDU after a primary HDU, with the card of `key` replaced
+	function replaced(hdu, key, card)
+		bytes = written([FITSFiles.HDU(Int16[], missing), hdu])
+		first_ = first(findfirst(Vector{UInt8}(rpad(key, 8) * "= "), bytes))
+		bytes[first_:first_ + 79] .= codeunits(rpad(card, 80))
+		bytes
+	end
+
+	@testset "a name that has no value indicator is found by :lenient" begin
+		image = FITSFiles.HDU(FITSFiles.Image, Float32[1, 2], Card[Card("EXTNAME", "SCI"), Card("EXTVER", 2)])
+		bytes = replaced(image, "EXTNAME", "EXTNAME    'SCI'")
+		bytes[first(findfirst(Vector{UInt8}("EXTVER  = "), bytes)) + 8] = UInt8(' ')
+		path = joinpath(mktempdir(), "n.fits")
+		write(path, bytes)
+		for access in (:lazy, :memory), source in (() -> path, () -> IOBuffer(bytes))
+			hdus = fits(source(); standard = :lenient, access)
+			@test hdus["sci"] === hdus[2] === hdus["SCI", 2] === get(hdus, "SCI")
+			@test FITSFiles.extname(hdus[2]) == "SCI" && FITSFiles.extver(hdus[2]) == 2
+			@test written(hdus; check = false) == bytes
+		end
+		#  the record is commentary to the others, and the HDU has no name
+		for standard in (:cfitsio, :fitsv4)
+			@test_throws KeyError logged(bytes; standard)[1]["SCI"]
+		end
+	end
+
+	@testset "a copy of an HDU whose records have no value indicator" begin
+		Image, Column = FITSFiles.Image, NamedTuple{(:flux,)}
+		values(data::NamedTuple) = collect(data.flux)
+		values(data) = collect(data)
+		for (hdu, key, card) in (
+				(FITSFiles.HDU(Image, Int16[1, 2], Card[Card("BLANK", 2)]), "BLANK", "BLANK      2 / undefined"),
+				(FITSFiles.HDU(Image, Int16[1, 2], Card[Card("BSCALE", 2.0)]), "BSCALE", "BSCALE     2.0"),
+				(FITSFiles.HDU(Column((Int16[1, 2],)), Card[Card("TSCAL1", 2.0)]), "TSCAL1", "TSCAL1     2.0"),
+				(FITSFiles.HDU(Column((Int16[1, 2],)), Card[Card("TNULL1", 2)]), "TNULL1", "TNULL1     2"))
+			bytes = replaced(hdu, key, card)
+			for standard in (:cfitsio, :lenient), access in (:lazy, :memory)
+				read_, data = with_logger(NullLogger()) do
+					read_ = fits(IOBuffer(bytes); standard, access)[2]
+					(read_, read_.data)
+				end
+				copy_ = with_logger(() -> FITSFiles.HDU(FITSFiles.typeofhdu(read_), data, read_.cards), NullLogger())
+				again = logged(written([FITSFiles.HDU(Int16[], missing), copy_]); standard)[1][2]
+				@test isequal(values(again.data), values(data))
+			end
+		end
+	end
+
+	@testset "the fill of an extension of an unknown type is written as it is read" begin
+		table = FITSFiles.HDU(FITSFiles.Table, (flux = Float32[1, 2],), missing)
+		bytes = written([FITSFiles.HDU(Int16[], missing), table])
+		bytes[first(findfirst(Vector{UInt8}("XTENSION= 'TABLE"), bytes)) + 10] = UInt8('\t')
+		for standard in (:cfitsio, :fitsv4, :lenient)
+			hdus = logged(bytes; standard)[1]
+			@test FITSFiles.typeofhdu(hdus[2]) == FITSFiles.Conform
+			@test written(hdus; check = false) == bytes
+		end
+	end
+
 	@testset "HIERARCH" begin
 		bytes = primary("HIERARCH eso det.gain = 2.5")
 		hdus, log = logged(bytes)

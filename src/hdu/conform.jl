@@ -11,6 +11,9 @@ registerhdu!(Conform)
 
 #  The mandatory and reserved keywords of the HDU (see `getreservedkeys`)
 union!(MANDATORYKEYS, ["SIMPLE", "XTENSION", "PCOUNT", "GCOUNT"])
+#  The bytes of the data of an extension of an unknown type are kept, since their fill need not be the zeros that are written
+buffered(::Type{Conform}) = true
+
 union!(RESERVEDKEYS, ["INHERIT", "EXTEND", "BLOCKED", "BSCALE", "BZERO", "BUNIT", "BLANK", "DATAMAX", "DATAMIN"])
 
 """

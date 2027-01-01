@@ -36,7 +36,7 @@ and written as they are. Return the HDUs.
 function verifyname(hdus::AbstractVector)
 	isempty(hdus) && return hdus
 	hdu = last(hdus)
-	named(hdu) = any(haskey(getfield(hdu, :cards), key) for key in ("EXTNAME", "EXTVER", "EXTLEVEL"))
+	named(hdu) = any(haskey(getfield(hdu, :cards), key) for key in NAMEKEYS)
 	named(hdu) || return hdus
 	function signature(hdu)
 		cards = getfield(hdu, :cards)
@@ -310,14 +310,9 @@ end
 function Base.getindex(hdus::AbstractVector{<:HDU}, name::U)::HDU where
 	U<:Union{AbstractString, Symbol}
 
-	for hdu in hdus
-		if haskey(hdu.cards, "EXTNAME") &&
-			uppercase(rstrip(hdu.cards["EXTNAME"])) ==
-				uppercase(name isa Symbol ? string(name) : name)
-			return hdu
-		end
-	end
-	throw(KeyError(name))
+	hdu = namedhdu(hdus, name)
+	isnothing(hdu) && throw(KeyError(name))
+	hdu
 end
 
 """
@@ -343,7 +338,7 @@ end
 function namedhdu(hdus::AbstractVector{<:HDU}, name::Union{AbstractString, Symbol})
 	upname = uppercase(string(name))
 	for hdu in hdus
-		haskey(hdu.cards, "EXTNAME") && uppercase(rstrip(hdu.cards["EXTNAME"])) == upname && return hdu
+		!isnothing(naming(hdu, "EXTNAME")) && uppercase(extname(hdu)) == upname && return hdu
 	end
 	nothing
 end

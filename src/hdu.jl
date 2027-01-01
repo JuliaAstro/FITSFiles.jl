@@ -391,11 +391,38 @@ version and the level are 1, as the standard says, if the keyword is absent. The
 not significant, are removed.
 """
 function extname(hdu::HDU)
-	cards = getfield(hdu, :cards)
-	haskey(cards, "EXTNAME") ? rstrip(string(cards["EXTNAME"])) : ""
+	value = naming(hdu, "EXTNAME")
+	isnothing(value) ? "" : rstrip(string(value))
 end
-extver(hdu::HDU) = wholenumber(getfield(hdu, :cards), "EXTVER", 1)
-extlevel(hdu::HDU) = wholenumber(getfield(hdu, :cards), "EXTLEVEL", 1)
+extver(hdu::HDU) = numbering(hdu, "EXTVER")
+extlevel(hdu::HDU) = numbering(hdu, "EXTLEVEL")
+
+#  The keywords that name an HDU
+const NAMEKEYS = ("EXTNAME", "EXTVER", "EXTLEVEL")
+
+#  Whether a lenient read takes the name of an HDU from the card, which has no value indicator, and so keeps the bytes of the data, which say that the
+#  header was read so
+unindicated(card::Card) = silenced() && commentary(card) && card.key in NAMEKEYS
+
+#  Whether the header of the HDU has the keyword only in records that have no value indicator, and was read with `standard = :lenient`
+function recorded(hdu::HDU, key::AbstractString)
+	cards = getfield(hdu, :cards)
+	lenientread(lazysource(getfield(hdu, :data))) && any(card -> card.key == key, cards) && all(card -> card.key != key || commentary(card), cards)
+end
+
+#  The value of a keyword that names an HDU, or nothing
+function naming(hdu::HDU, key::AbstractString)
+	cards = getfield(hdu, :cards)
+	haskey(cards, key) || return nothing
+	recorded(hdu, key) ? interpret(cards[key]) : cards[key]
+end
+
+#  The version or the level of an HDU, which is 1 if it is absent
+function numbering(hdu::HDU, key::AbstractString)
+	recorded(hdu, key) || return wholenumber(getfield(hdu, :cards), key, 1)
+	number = wholenumber(naming(hdu, key))
+	isnothing(number) ? 1 : number
+end
 
 #  The first axis of the data that is shown: the NAXISn of the shape. A type of HDU that does not have the axis 1 of the data defines its own
 firstaxis(::Type{<:AbstractHDU}) = 1
@@ -638,7 +665,8 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
 			data = lazyarray(io, format, fields, remembered(reading, followed))
 			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
-		elseif inferred || buffered(type_, format) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS, cards)
+		elseif inferred || buffered(type_, format) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS ||
+				unindicated(card), cards)
 			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed, as they are too
 			#  if a card of a scale, a zero, or an undefined value is one that not every standard reads, if the stored values of the scaled
 			#  data may not be computed from their values, or if a change of the data is to be seen to make their checksums again)

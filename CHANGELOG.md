@@ -95,6 +95,9 @@
 
 ### Fixed
 
+- With `:lenient`, an HDU whose `EXTNAME` has no value indicator is found by its name, if it has data.
+- A copy of an HDU whose cards have a `BSCALE`, `TSCALn`, `BLANK`, or other record of a scale or an undefined value without a value indicator, which `:lenient` applies to the data, writes it with one if the data need it, and otherwise leaves it out. The values were scaled twice, or the copy was not written.
+- The fill after the data of an extension of an unknown type that is read into memory is written as it is read, and not as zeros.
 - A new value of a card whose record the standard does not read makes a normal card, with the comment of the record if it can be read. A number could not be written, and a string was written as a record of the wrong length, which corrupted the file.
 - A tab after the keyword of a `COMMENT`, or of a card read with `standard = :fitsv4`, was lost when the header was written.
 - A record that begins `CONTINUE= ` was a value of the keyword `CONTINUE`. It is commentary, with a warning with `:fitsv4`.
