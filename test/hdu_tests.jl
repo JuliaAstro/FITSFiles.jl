@@ -22,7 +22,7 @@
     #  the values of the keywords that the standard requires to be integers must be integers (Sects. 4.4.1, 4.4.2,
     #  6.1.1, 7.2.1, 7.3.1, 7.3.2, 8.2, 9.2.2, and 10), even if the value of a floating-point number is a whole number.
     #  Each type of HDU verifies the keywords that it defines, and all of them verify the common keywords.
-    common = ["BITPIX", "NAXIS", "NAXIS1", "NAXIS12", "PCOUNT", "GCOUNT", "MJDREFI", "JDREFI"]
+    common = ["BITPIX", "NAXIS", "NAXIS1", "NAXIS12", "PCOUNT", "GCOUNT"]
     #  the data are read without these, so a value that is not an integer is a warning, and is read as its integer or not
     #  used (see standard_tests.jl)
     counts = ["EXTVER", "EXTLEVEL", "WCSAXES", "WCSAXESA"]
@@ -34,7 +34,14 @@
         @test_logs (:warn, message) FITSFiles.verifytypes!(FITSFiles.COMMONTYPES, keys)
         @test get(keys, key, nothing) === (value === 2.0 ? 2 : isequal(value, "3") ? 3 : nothing)
     end
-    blankable = ["PCOUNT", "MJDREFI", "JDREFI", "THEAP", "TNULL1", "TNULL12", "ZTILE1", "ZDITHER0", "ZPCOUNT", "ZGCOUNT", "ZBLANK",
+    #  the times are not read from an MJDREFI or a JDREFI that is not an integer, so it is a warning too
+for value in (2.5, "3", "two", true, missing), key in ("MJDREFI", "JDREFI")
+    keys = Dict{AbstractString, FITSFiles.ValueType}(key => value)
+    message = "$key must be an integer, but its value is $(repr(value)), so it is not used."
+    @test_logs (:warn, message) FITSFiles.verifytypes!(FITSFiles.COMMONTYPES, keys)
+    @test !haskey(keys, key)
+end
+blankable = ["PCOUNT", "THEAP", "TNULL1", "TNULL12", "ZTILE1", "ZDITHER0", "ZPCOUNT", "ZGCOUNT", "ZBLANK",
         "ZTILELEN", "ZTHEAP"]
     integerkeys = [
         FITSFiles.Primary => ["BLANK"], FITSFiles.Conform => ["BLANK"], Image => ["BLANK"], Random => ["BLANK"],
@@ -46,8 +53,6 @@
             #  (a BLANK of an array that is not a number is a warning, since the data are read without it)
             key == "BLANK" && !(value isa AbstractFloat) && continue
             cards = Card{<:Any}[Card("SIMPLE", true), Card(key, value)]
-            #  (a whole floating-point value of MJDREFI or JDREFI is a warning, which is tested below)
-            key in ("MJDREFI", "JDREFI") && value === 3.0 && continue
             #  (a blank value of a keyword that does not size the header is a warning, and the keyword is not used)
             if value === missing && key in blankable
                 message = "$key must be an integer, but its value is missing, so it is not used."
@@ -165,7 +170,7 @@
     @test FITSFiles.verifytypes!(types, dict("BITPIX" => 8, "NAXIS1" => 0, "NAXIS" => 1.5, "OBJECT" => 1)) === nothing
     @test FITSFiles.verifytypes!(types, dict()) === nothing
     @test_throws ArgumentError("NAXIS2 must be an integer, but its value is 2.5.") FITSFiles.verifytypes!(types, dict("NAXIS2" => 2.5))
-    @test_throws ArgumentError("MJDREFI must be an integer, but its value is 2.5.") FITSFiles.verifytypes!(types, dict("MJDREFI" => 2.5))
+    @test_logs (:warn, "MJDREFI must be an integer, but its value is 2.5, so it is not used.") FITSFiles.verifytypes!(types, dict("MJDREFI" => 2.5))
     #  each rule of a keyword is applied until one does not use the value
     for (value, message) in (("two", "DATAMIN must be a number, but its value is \"two\", so it is not used."),
         (true, "DATAMIN must be a number, but its value is true, so it is not used."))

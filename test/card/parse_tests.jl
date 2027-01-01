@@ -478,10 +478,13 @@
         @test repr(card) == img
     end
 
-    #  END and records with an illegal keyword are invalid cards.
-    for img in ("END       a value", "foo      some text", "A B      some text", " FOO     some text",
-                "foo     = 1")
-        @test parse(Card, rpad(img, 80); standard = :fitsv4) isa Card{Invalid}
+    #  END with a value is an invalid card. A record with an illegal keyword is not of the FITS Standard, so :fitsv4 reads it as :lenient does.
+    @test parse(Card, rpad("END       a value", 80); standard = :fitsv4) isa Card{Invalid}
+    for img in ("foo      some text", "A B      some text", " FOO     some text", "foo     = 1")
+        img = rpad(img, 80)
+        card, other = parse(Card, img; standard = :fitsv4), parse(Card, img; standard = :lenient)
+        @test isequal((card.key, card.value), (other.key, other.value))
+        @test card.standard != :fitsv4 && repr(card) == img
     end
 
     #  a record with a value indicator is not commentary text.
@@ -490,8 +493,7 @@
     ###  Regression tests: malformed values  ###
 
     #  a record with a malformed value is an invalid card that keeps its text.
-    for img in ("KEY     = 'unterminated", "KEY     = abc", "KEY     = (1, 2", "KEY     = 1 2 3",
-                "KEY     = 1.5.5 / c", "KEY     = T F", "KEY     = 'a' 'b'", "KEY     = 'a' b",
+    for img in ("KEY     = abc", "KEY     = (1, 2", "KEY     = 1 2 3", "KEY     = 1.5.5 / c",
                 "KEY     = 5 6 / c", "KEY     = 1,5", "KEY     = é", "KEY     = 'é'",
                 "BITPIX  = sixteen")
         img = rpad(img, 80)
@@ -499,6 +501,15 @@
         @test card isa Card{Invalid}
         @test card.key == rstrip(img[1:8])
         @test repr(card) == img
+    end
+
+    #  a malformed value that :lenient can read is read so by :fitsv4 too, and the card is written as it was read.
+    for (img, value, comment) in (("KEY     = 'unterminated", "unterminated", ""), ("KEY     = T F", true, "F"),
+            ("KEY     = 'a' 'b'", "a", "'b'"), ("KEY     = 'a' b", "a", "b"))
+        img = rpad(img, 80)
+        card = parse(Card, img; standard = :fitsv4)
+        @test isequal(card.value, value) && card.comment == comment
+        @test card.standard != :fitsv4 && repr(card) == img
     end
 
     #  valid records are not changed.
@@ -518,7 +529,7 @@
 
     #  a HIERARCH record with a malformed value is an invalid card that keeps its text.
     for img in ("HIERARCH ESO A = 'unterminated", "HIERARCH ESO A = abc", "HIERARCH ESO A = 1 2 3",
-                "HIERARCH ESO A = 'a' b", "HIERARCH ESO A = (1, 2", "HIERARCH ESO A = 1.5e3 / c",
+                "HIERARCH ESO A = (1, 2",
                 "HIERARCH THIS IS A NOTE = SEE BELOW", "HIERARCH ESO A = 5 6 / c")
         img = rpad(img, 80)
         card = parse(Card, img; standard = :fitsv4)
@@ -527,7 +538,14 @@
         @test repr(card) == img
     end
 
-    #  a HIERARCH record without an assignment of a value to legal tokens is commentary text.
+    for (img, value, comment) in (("HIERARCH ESO A = 'a' b", "a", "b"), ("HIERARCH ESO A = 1.5e3 / c", 1500.0f0, "c"))
+    img = rpad(img, 80)
+    card = parse(Card, img; standard = :fitsv4)
+    @test (card.key, card.value, card.comment) == ("ESO A", value, comment)
+    @test card.standard != :fitsv4 && repr(card) == img
+end
+
+#  a HIERARCH record without an assignment of a value to legal tokens is commentary text.
     for img in ("HIERARCH some text", "HIERARCH ESO A 1", "HIERARCH = 5", "HIERARCH  = 'x'", "HIERARCH =5",
                 "HIERARCH", "HIERARCH    ")
         img = rpad(img, 80)
@@ -641,18 +659,16 @@
 
     ###  Regression tests: lower case exponent letters  ###
 
-    #  a number with a lower case exponent letter is not allowed by the standard, so it is an invalid
-    #  card with :fitsv4.
+    #  a number with a lower case exponent letter is not one of the standard, so :fitsv4 reads it as :lenient does,
+    #  and the card says that it is not of its syntax.
     for img in ("K       = 1.0e3", "K       = 1.0d3", "K       = 1e3", "K       = -.5d0 / c",
                 "K       = (1.0e3, 2)", "K       = (1, 2.0d1) / c", "HIERARCH ESO A = 1.0e3 / c")
         img = rpad(img, 80)
         for card in (parse(Card, img; standard = :fitsv4), parse(Card, img, nothing; standard = :fitsv4))
-            @test FITSFiles.typename(card) in (Invalid, Comment)
+            @test card.standard == :cfitsio && isequal(card.value, parse(Card, img; standard = :lenient).value)
             @test repr(card) == img
         end
     end
-    @test parse(Card, rpad("K       = 1.0e3", 80); standard = :fitsv4) isa Card{Invalid}
-    @test FITSFiles.typename(parse(Card, rpad("HIERARCH ESO A = 1.0e3", 80); standard = :fitsv4)) == Invalid
 
     #  the numbers that only :cfitsio reads have the types of the numbers with upper case letters.
     for (img, value) in (("K       = 1.0e3", 1000.0f0), ("K       = 1.0d3", 1000.0), ("K       = 1e3", 1000.0f0),
@@ -718,12 +734,12 @@
         @test parse(Card, rpad("HIERARCH ESO A = / a comment", 80)).comment == "a comment"
     end
 
-    #  An image with a character that is not ASCII is invalid, and does not misalign the card.
+    #  An image with a character that is not ASCII is not of the FITS Standard, so :fitsv4 reads it as :lenient does, and does not misalign the card.
     @testset "non-ASCII image" begin
         for image in (rpad("caf\u00e9    = 1 / comment", 79), rpad("KEY     = 'caf\u00e9'", 79),
             rpad("ABC\u00e9\u00e9\u00e9\u00e9\u00e9= 1", 80), "short \u00e9")
             card = parse(Card, image; standard = :fitsv4)
-            @test FITSFiles.typename(card) == FITSFiles.Invalid
+            @test isequal(card.value, parse(Card, image; standard = :lenient).value) && card.standard != :fitsv4
             @test length(repr(card)) <= 80
         end
         card = parse(Card, rpad("caf\u00e9    = 1", 80))

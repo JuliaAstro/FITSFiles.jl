@@ -169,24 +169,27 @@ tokened(card::Card{<:Hierarch}) = occursin(HIERARCH_TOKENS, card.key)
 leveled(card::Card, syntax::Symbol) = card.standard === syntax ? card :
 	Card(typename(card), card.key, card.value, card.units, card.comment, card.format, syntax)
 
-#  Whether the card that the FITS Standard reads of an image is that of a standard
+#  Whether the card that the FITS Standard reads of an image is that of a standard. (A mandatory keyword has a value, so commentary of its name may be a
+#  record of it that has no value indicator)
 settled(::FITSv4, card::Card, image::AbstractString) = true
+settled(::FITSv4, card::Card{Comment}, image::AbstractString) = !(isrootkey(MANDATORYKEYS, card.key) && occursin(EQUALS, image))
 settled(::Standard, card::Card, image::AbstractString) = !ambiguous(card, image)
 
 #  The card that a standard reads of an image otherwise than the FITS Standard, or nothing if it reads none, and the name of the syntax of the image.
-#  (The FITS Standard reads no other card, but the syntax is that which CFITSIO or a lenient read finds)
+#  (The syntax is that which CFITSIO or a lenient read finds)
 function getreading(::CFITSio, image::AbstractString, text::AbstractString; units)
 	card = interpret(CFITSio(), image, text; units)
 	isnothing(card) || return (card, CFITSIO)
 	(nothing, isnothing(interpret(Lenient(), image, text; units)) ? UNREAD : LENIENT)
 end
-getreading(::FITSv4, image::AbstractString, text::AbstractString; units) = (nothing, last(getreading(CFITSio(), image, text; units)))
 function getreading(::Lenient, image::AbstractString, text::AbstractString; units)
 	cfitsio = interpret(CFITSio(), image, text; units)
 	lenient = interpret(Lenient(), image, text; units)
 	isnothing(lenient) && return (cfitsio, isnothing(cfitsio) ? UNREAD : CFITSIO)
 	(lenient, !isnothing(cfitsio) && typename(cfitsio) == typename(lenient) ? CFITSIO : LENIENT)
 end
+#  (the text of the standard reads no other card, so it takes that of a lenient read, whose syntax is warned of)
+getreading(::FITSv4, image::AbstractString, text::AbstractString; units) = getreading(Lenient(), image, text; units)
 
 #  The card of an image: that of the FITS Standard, unless the image may be another card to the standard
 function readcard(image::AbstractString; standard::Standard, units::Union{Bool, Module} = true)

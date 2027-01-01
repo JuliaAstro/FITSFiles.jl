@@ -105,6 +105,7 @@ conclude!(::Standard, ::Path, type::Type, cards::Cards, mankeys::AbstractDict, r
 function conclude!(standard::Standard, ::Writing, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
 	verifyrecords(cards, standard)
 	verifyunused(type, cards)
+	conform(standard, type, cards, mankeys)
 end
 
 function conclude!(standard::Standard, ::Reading, type::Type, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
@@ -113,6 +114,7 @@ function conclude!(standard::Standard, ::Reading, type::Type, cards::Cards, mank
 	verifyrecords(cards, standard)
 	verifyunused(type, cards)
 	verifyconventions(cards, standard)
+	conform(standard, type, cards, mankeys)
 	reject(standard, type, cards, mankeys, reskeys)
 end
 
@@ -441,6 +443,7 @@ function verifyrecords(cards::Cards, standard::Standard)
 		"$(length(invalid) == 1 ? "is" : "are") not of the form of a keyword record (Sects. 4.1 and 4.2). It is read as it is.")
 	verifyremarks(cards, standard)
 	verifyrepeats(cards)
+	verifyconflicts(cards, standard)
 	verifylongstrings(cards, standard)
 end
 
@@ -480,6 +483,23 @@ function verifyrepeats(cards::Cards)
 	later = sort!([key for (key, j) in chosencopies(cards) if j != findfirst(card -> card.key == key, cards)])
 	problem("The mandatory keyword$(length(repeated) == 1 ? "" : "s") $(listed(unique(repeated))) " *
 		"appear$(length(repeated) == 1 ? "s" : "") more than once (Sect. 4.1.2.3). The cards are read as they are." * copynote(later))
+end
+
+#  Another keyword with a value should not be repeated, and its value is indeterminate where the copies differ (Sect. 4.1.2.3)
+verifyconflicts(cards::Cards, ::Standard) = nothing
+function verifyconflicts(cards::Cards, ::FITSv4)
+	values, repeated, differing = Dict{String, Any}(), String[], String[]
+	for card in cards
+		typename(card) <: Union{Value, Hierarch} && !isrootkey(MANDATORYKEYS, card.key) || continue
+		haskey(values, card.key) ? push!(isequal(values[card.key], card.value) ? repeated : differing, card.key) : (values[card.key] = card.value)
+	end
+	unique!(differing)
+	isempty(differing) || problem("The keyword$(length(differing) == 1 ? "" : "s") $(listed(differing)) $(length(differing) == 1 ? "appears" : "appear") " *
+		"more than once with different values, so the value is indeterminate (Sect. 4.1.2.3). The cards are read as they are.")
+	same = setdiff(repeated, differing)
+	isempty(same) || @warn "The keyword$(length(same) == 1 ? "" : "s") $(listed(same)) $(length(same) == 1 ? "appears" : "appear") more than once, " *
+		"but should not (Sect. 4.1.2.3). The cards are read as they are."
+	nothing
 end
 
 #  Which of the copies of a keyword is read, if it is not the first
@@ -619,11 +639,16 @@ disused(::FITSv4, card, what::Symbol, compressed::Bool) = what in (:commentary, 
 disused(::CFITSio, card, what::Symbol, compressed::Bool) =
 	what in (:commentary, :value) || occursin(CFITSIOKEYS, card.key) && (what in (:exponent, :tab) || !compressed)
 
+#  Whether the value of a card is that of the standard by its syntax. The text of the standard takes it whatever its syntax, which is warned of (see
+#  `verifyrecords`)
+taken(card::Card, standard::Standard) = valued(card, standard)
+taken(card::Card, ::FITSv4) = typename(card) != Invalid
+
 #  With `standard = :lenient`, every number that can be understood is used
 function disused(card, standard::Standard, extension::AbstractString, compressed::Bool)
 	occursin(DATAKEYS, card.key) || return false
 	silenced() && return occursin(CFITSIOKEYS, card.key) && !textkey(card.key, extension) && isnothing(datanumber(card.key, card.value))
-	!valued(card, standard) || disused(standard, card, oddity(card, extension), compressed)
+	!taken(card, standard) || disused(standard, card, oddity(card, extension), compressed)
 end
 
 #  cfitsio reads a quantized floating-point image by the ZSCALE and ZZERO of its tiles, without its BSCALE and BZERO
@@ -741,6 +766,11 @@ function undefinedin(data::Union{Tuple, NamedTuple}, key::AbstractString)
 	1 <= n <= length(data) && undefinedin(data[n], key)
 end
 
+#  Whether the card of a copy is kept as it is, because its value is not used. The text of the standard uses the value of every record that is read, so
+#  the others are written in its form
+verbatim(card::Card, standard::Standard) = !readable(card, standard)
+verbatim(card::Card, ::FITSv4) = typename(card) == Invalid
+
 #  The cards of an HDU that is made from data, which may be the cards of an HDU that the data were read from: those that the standard does not read the data with
 #  are left out, since another standard, or a compressed image, would apply them to the data, and those that it does are written as every standard reads them. The
 #  undefined values of the data keep their keyword. A card of a value that is not a number is kept, and is the error of the HDU that is made
@@ -757,11 +787,13 @@ function madecards(cards::Cards, standard::Standard, extension::AbstractString, 
 			continue
 		elseif what == :value && !readable(card, standard)
 			@warn "The record of $(card.key) is not of the form of a keyword record (Sects. 4.1 and 4.2), so it is left out."
-		elseif isnothing(what) || what == :value || !readable(card, standard)
+		elseif isnothing(what) || what == :value || verbatim(card, standard)
 			push!(kards, card)
 		elseif !disused(card, standard, extension, compressed) ||
 			occursin(UNDEFINEDKEYS, card.key) && !isnothing(datanumber(card.key, card.value)) && undefinedin(data, card.key)
 			what in (:string, :float) && !accepting(standard) && @warn "$(card.key) is $(repr(card.value)), which is written as a number."
+			readable(card, standard) ||
+				@warn "The record of $(card.key) is not of the form of a keyword record (Sects. 4.1 and 4.2), so it is written in that form."
 			push!(kards, numbered(card, extension))
 		else
 			report(Val(what), card, false)
@@ -882,6 +914,15 @@ value is an integer, which `verifytypes!` verifies first.
 function verifyvalue(keys::AbstractDict, key::AbstractString, allowed, requirement::AbstractString)
 	haskey(keys, key) && !(keys[key] in allowed) &&
 		throw(ArgumentError("$key must be $requirement, but its value is $(repr(keys[key]))."))
+	nothing
+end
+
+#  A mandatory keyword of a table that has one value, without which cfitsio does not open the file, is read as that value by the other standards
+function settle!(mankeys::AbstractDict, key::AbstractString, value::Integer, requirement::AbstractString)
+	refusing(governing()) && return verifyvalue(mankeys, key, value:value, requirement)
+	haskey(mankeys, key) && mankeys[key] != value || return nothing
+	@problem "$key must be $requirement, but its value is $(repr(mankeys[key])). It is read as $value."
+	mankeys[key] = value
 	nothing
 end
 

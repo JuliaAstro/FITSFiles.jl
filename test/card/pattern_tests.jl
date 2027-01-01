@@ -42,8 +42,8 @@
         first_ = findfirst(==(syntax), STANDARDS)
         for (j, card) in enumerate(cards)
             @test card.standard === syntax
-            #  (a standard reads the syntaxes that are as strict as it, or stricter)
-            j < first_ ? @test(typename(card) == FITSFiles.Invalid) : @test(card.value == value)
+            #  (a standard reads the syntaxes that are as strict as it, or stricter, and :fitsv4 reads what :lenient does)
+            1 < j < first_ ? @test(typename(card) == FITSFiles.Invalid) : @test(card.value == value)
             @test repr(card) == padded(text)
         end
     end
@@ -83,11 +83,10 @@
 
     #  a name that has a control character and a byte that is not ASCII, and a value that a tab follows
     name = "/key\x01écomment =1\t/\tc"
-    for standard in (:cfitsio, :lenient)
+    for standard in (:fitsv4, :cfitsio, :lenient)
         @test typename(reading(name, standard)) <: FITSFiles.Value
         @test reading(name, standard).value == 1
     end
-    @test typename(reading(name, :fitsv4)) == FITSFiles.Invalid
 
     #  the patterns of CFITSIO and of a lenient read are those of groups of the FITS Standard
     for pattern in (FITSFiles.VALUE_CFITSIO, FITSFiles.VALUE_LENIENT)

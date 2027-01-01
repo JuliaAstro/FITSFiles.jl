@@ -502,8 +502,10 @@ end
 
 #  The data of an HDU that are not read, read from the file. Those of an HDU that was read with `standard = :lenient` are read as quietly (see `remembered`)
 function readlazy(type::Type{<:AbstractHDU}, desc::LazyArray)
-	haskey(desc.keywds, :quiet) || return readdata(type, desc, desc.keywds)
-	silence(() -> readdata(type, desc, Base.structdiff(desc.keywds, NamedTuple{(:quiet,)})))
+	keywds = Base.structdiff(desc.keywds, NamedTuple{(:quiet, :checked)})
+	haskey(desc.keywds, :quiet) && return silence(() -> readdata(type, desc, keywds))
+	haskey(desc.keywds, :checked) && return follow(readdata, FITSv4(), type, desc, keywds)
+	readdata(type, desc, keywds)
 end
 
 function readdata(type::Type{<:AbstractHDU}, desc::LazyArray, keywds::NamedTuple)
@@ -515,8 +517,13 @@ function readdata(type::Type{<:AbstractHDU}, desc::LazyArray, keywds::NamedTuple
 	end
 end
 
-#  The keywords that the data that are not read are read with, which say whether they are read quietly
-remembered(keywds::NamedTuple) = silenced() ? (; keywds..., quiet = true) : keywds
+#  The keywords that the data that are not read are read with, which say whether they are read quietly, or with the checks of the text of the standard
+remembered(keywds::NamedTuple, ::Standard) = silenced() ? (; keywds..., quiet = true) : keywds
+remembered(keywds::NamedTuple, ::FITSv4) = silenced() ? (; keywds..., quiet = true) : (; keywds..., checked = true)
+
+#  The text of the standard has a file of another standard verify its checksums too, if its positions can be returned to
+checksummed(standard::Union{Symbol, Nothing}, io::IO) = false
+checksummed(standard::Union{Symbol, Nothing}, io::Union{IOStream, IOBuffer}) = standard === :fitsv4
 
 #  The data of an HDU that are read from a file are read when they are first accessed, and are kept, so that the array that is accessed again is the one
 #  that was read, and the changes that were made to it are not lost
@@ -586,7 +593,7 @@ only if the data are not read (`access = :lazy` or `:mapped`), or are those of a
 - `record::Bool=false`: structure the data as a list of records
 - `scale::Bool=true`: apply the scale and zero keywords to the data
 - `standard::Symbol`: the standard that the cards and the data of a compressed image or table are read with, `:cfitsio` or `:fitsv4` (see [`Base.write(io::IO, hdu::HDU)`](@ref)), or `:lenient`, which
-  reads whatever can be read, with no warnings (see [`fits`](@ref)). With `:fitsv4`, only the cards of the syntax of the FITS Standard are read. If it is not given it is
+  reads whatever can be read, with no warnings (see [`fits`](@ref)). With `:fitsv4`, a card that is not of the syntax of the FITS Standard is read as `:lenient` reads it, with a warning. If it is not given it is
   that which the keyword `STANDARD` of the header records, or `:cfitsio`, as a file that has no `STANDARD`, e.g., one of cfitsio, is read. If it is given and is not that which `STANDARD`
   records, it is followed, with a warning, since the data can be read as other values than those that were written. With `:fitsv4`, what the FITS Standard 4.0
   does not have is a warning, e.g., a BUNIT of `JY`, which AIPS writes, or a convention such as SIP or TPV
@@ -599,6 +606,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
     access in (:memory, :lazy, :mapped) || throw(ArgumentError("The access of the data is :memory, :lazy, or :mapped, but it is $(repr(access))."))
     access == :mapped && !(io isa IOStream) && throw(ArgumentError("The data of an HDU can only be mapped from a file, and not from $(typeof(io))."))
     #  Read cards
+    checksum |= checksummed(standard, io)
     firstpos = checksum ? position(io) : 0
     #  (the units that are known to the comments of the cards are those of the standard of the keyword, since that of the header is not known yet)
     cards, mankeys, reskeys = follow(Standard(something(standard, STANDARD))) do
@@ -628,16 +636,16 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 			"a file can have."))
 		if !known || io isa IOStream && access != :memory
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
-			data = lazyarray(io, format, fields, remembered(reading))
+			data = lazyarray(io, format, fields, remembered(reading, followed))
 			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
 		elseif inferred || buffered(type_, format) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS, cards)
 			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed, as they are too
 			#  if a card of a scale, a zero, or an undefined value is one that not every standard reads, if the stored values of the scaled
 			#  data may not be computed from their values, or if a change of the data is to be seen to make their checksums again)
-			data = lazyarray(read(io, BLOCKLEN*cld(N, BLOCKLEN)), format, fields, remembered(reading))
+			data = lazyarray(read(io, BLOCKLEN*cld(N, BLOCKLEN)), format, fields, remembered(reading, followed))
 			data.cache[] = readlazy(type_, data)
 		else
-			data = read(io, type_, format, fields; reading...)
+			data = follow(() -> read(io, type_, format, fields; reading...), followed)
 		end
 		verifyfill(io, type_, pos, N; kept = !isnothing(lazysource(data)))
 		seek(io, pos + BLOCKLEN*div(N, BLOCKLEN, RoundUp))
@@ -1072,7 +1080,7 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 	for (j, card) in enumerate(cards)
 		#  (a record without a value indicator has no value, but `standard = :lenient` reads the number that it has)
 		if commentary(card)
-			(silenced() || unchecked) && push!(records, j)
+			(unmarked(governing()) || unchecked) && push!(records, j)
 			continue
 		end
 		key, value = keyed(card, cards, j)
@@ -1087,7 +1095,7 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 		mandatorykey = isrootkey(MANDATORYKEYS, key)
 		number = mandatorykey ? recordvalue(text) : nothing
 		#  (a record of a header that is written has a value only if it is the number or the logical of a mandatory keyword)
-		silenced() || !isnothing(number) || continue
+		silenced() || !isnothing(number) || mandatorykey && unmarked(governing()) || continue
 		value = something(number, text)
 		mandatorykey && !haskey(mankeys, key) && (mankeys[key] = value)
 		isrootkey(RESERVEDKEYS, key) && !haskey(reskeys, key) && (reskeys[key] = value)
@@ -1151,6 +1159,10 @@ end
 #  `standard = :lenient`, and data that are in memory, e.g., random groups that are read, do not say
 recorded(source) = lenientread(source)
 recorded(::Nothing) = true
+
+#  Whether the mandatory keywords of records that have no value indicator are read: the text of the standard reads them as a lenient read does
+unmarked(::Standard) = silenced()
+unmarked(::FITSv4) = true
 
 #  The number or the logical of the text of a record that has no value indicator, before its comment, or nothing
 function recordvalue(text)

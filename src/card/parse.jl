@@ -12,8 +12,8 @@ meanings, the keyword decides, e.g., `X       =1` is commentary with `:fitsv4` a
   with other characters, e.g., `KE.Y`, or longer than 8 characters, but not a value that CFITSIO reads wrongly, e.g., `KE Y    = 1`.
 - `:lenient` reads what else can be understood, e.g., a lower case logical (t or f) and other control characters.
 
-A tab in the keyword field is read as a space. With `standard = :fitsv4`, only that syntax is read, and another card is invalid, or commentary
-text. The units of a number, i.e., a unit string in square brackets at the beginning of the comment, are the units of the value, unless
+A tab in the keyword field is read as a space. With `standard = :fitsv4`, a card that is not of that syntax is read as `:lenient` reads it,
+with a warning, but one that is commentary text to the FITS Standard, e.g., `KEY     =1`, stays so, unless its keyword is mandatory. The units of a number, i.e., a unit string in square brackets at the beginning of the comment, are the units of the value, unless
 `units` is false or the keyword is mandatory.
 
 The key of a HIERARCH card is any printable ASCII characters but the equals sign, e.g., `key.subkey` or `eso det gain`, and is kept as it is read, with its case, whatever

@@ -142,10 +142,10 @@
     images = ["SIMPLE  =                    T", "BITPIX  =                   16", "NAXIS   =                    0",
               "BZERO   = 1.0e1", "EXPTIME = 1.5d0 / seconds", "HIERARCH ESO A = 2.5e0"]
 
-    #  with the syntax of the FITS Standard, a lower case exponent letter is an invalid card, including a HIERARCH card.
+    #  a lower case exponent letter is not of the FITS Standard, so :fitsv4 reads the number as :lenient does, and the cards say their syntax.
     cards, mankeys, reskeys = read(header(images...), Card; standard = :fitsv4)
-    @test FITSFiles.typename.(cards[4:5]) == [Invalid, Invalid]
-    @test FITSFiles.typename(cards[6]) == Invalid
+    @test [card.value for card in cards[4:6]] == [10, 1.5, 2.5]
+    @test all(card -> card.standard == :cfitsio, cards[4:6])
 
     #  the numbers are read with the default standard, :cfitsio.
     cards, mankeys, reskeys = read(header(images...), Card)

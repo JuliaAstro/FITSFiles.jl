@@ -8,7 +8,9 @@ A FITS file is a vector of header-data units (HDUs), where the header of an HDU 
 ## Standards
 
 The keyword `standard` of `fits`, `read`, and `HDU` says what of a file is taken: `:cfitsio` (the default), `:fitsv4`, or, for reading only, `:lenient`. Each of the first two
-takes its own behaviour, and warns when a file has something else. Writing something that the standard does not have is an error, unless `check = false`. `:lenient` reads
+takes its own behaviour, and warns when a file has something else. `:fitsv4` says whether a file is that of the FITS Standard: it warns of what the
+Standard says shall, must, or should be, and reads a record that is not of the Standard as `:lenient` does. Many of its warnings are of the data,
+and are logged when the data are read, e.g., `hdu.data`. Writing something that the standard does not have is an error, unless `check = false`. `:lenient` reads
 whatever can be read, and warns of nothing.
 
 `:lenient` uses every number that can be understood. An HDU that is made from data and the cards of another has only the scales, zeros, and undefined values that the data were read with.
@@ -21,16 +23,17 @@ table that are not changed are written as the bytes that they were read from.
 
 | | `:cfitsio` | `:fitsv4` |
 |:--|:--|:--|
-| Keyword in lower case, number with a lower case exponent, tab, string without a closing quote | is read | is a warning, and the value is not read |
-| `KEY     =1`, with no space after `=` | is 1 | is commentary text |
-| Tab in the keyword field, e.g., after `KEY` | is a space, with a warning | is a warning, and the value is not read |
-| Control character or byte that is not ASCII in a keyword field, e.g., `DÉTE` | is part of the name, with a warning, and is written only with `check = false` | is a warning, and the value is not read |
-| NUL in a keyword field, or such a byte after the eighth of a name | is a warning, and is not used | is a warning, and is not used |
+| Keyword in lower case, number with a lower case exponent, tab, string without a closing quote | is read | is a warning, and is read as `:lenient` reads it |
+| `KEY     =1`, with no space after `=` | is 1 | is commentary text; a mandatory keyword, e.g., `NAXIS1  =4` or `NAXIS1     4`, is read with a warning |
+| Tab in the keyword field, e.g., after `KEY` | is a space, with a warning | is a warning, and is read as `:lenient` reads it |
+| Control character or byte that is not ASCII in a keyword field, e.g., `DÉTE` | is part of the name, with a warning, and is written only with `check = false` | is a warning, and is read as `:lenient` reads it |
+| NUL in a keyword field, or such a byte after the eighth of a name | is a warning, and is not used | is a warning, and is read as `:lenient` reads it |
 | `comment` or `history` in lower case, with or without `=` | is commentary text | is a warning |
-| Record whose equals sign does not follow its keyword, e.g., `KE Y    = 1`, or `hierarch` in lower case | is a warning, and is not used (`:lenient` reads what it can) | is a warning, and is not used |
-| Logical `t` or `f` | is a warning (`:lenient` reads it) | is a warning |
+| Record whose equals sign does not follow its keyword, e.g., `KE Y    = 1`, or `hierarch` in lower case | is a warning, and is not used (`:lenient` reads what it can) | is a warning, and is read as `:lenient` reads it |
+| Logical `t` or `f` | is a warning (`:lenient` reads it) | is a warning, and is read as `:lenient` reads it |
 | HIERARCH keyword with lower case or dots | is read | is a warning, and is not written without `check = false` |
 | Mandatory keyword that is repeated (the first is used), index with a leading zero (`CRVAL01`) | is a warning | is a warning |
+| Another keyword with a value that is repeated, e.g., `OBJECT` | is read | is a warning |
 | `GROUPS`, `PCOUNT`, and `GCOUNT` of random groups not in the order of Table 12 | is read | is a warning |
 | `EXTVER`, `EXTLEVEL`, or `WCSAXES` that is not an integer, e.g., `1.0` or `'1'` | is that integer, with a warning | is that integer, with a warning |
 | `BLANK`, `DATAMIN`, or `DATAMAX` that is a word | is a warning, and is not used | is a warning, and is not used |
@@ -52,10 +55,10 @@ table that are not changed are written as the bytes that they were read from.
 | Other control character in commentary text | is a warning | is a warning |
 | `TFORMn = 'rAw'` without `TDIMn` | is r÷w strings of w characters | is one string |
 | Scale, zero, or undefined value (`BSCALE`, `BZERO`, `BLANK`, `TSCALn`, `TZEROn`, `TNULLn`) of an image or a column that is a string, e.g., `'2'` | is a warning, and is not used | is that number, with a warning |
-| The same with a keyword in lower case | is a warning, and is not used | is a warning, and is not used |
+| The same with a keyword in lower case | is a warning, and is not used | is that number, with a warning |
 | `BLANK` or `TNULLn` that is not written as an integer, e.g., `2.0` | is a warning, and is not used | is that integer, with a warning |
 | The same three of a compressed image | is used | as above |
-| `BSCALE`, `BZERO`, `BLANK`, `TSCALn`, `TZEROn`, or `TNULLn` with a lower case d, e.g., `2d0`, or followed by a tab | is a warning, and is not used | is a warning, and is not used |
+| `BSCALE`, `BZERO`, `BLANK`, `TSCALn`, `TZEROn`, or `TNULLn` with a lower case d, e.g., `2d0`, or followed by a tab | is a warning, and is not used | is that number, with a warning |
 | The same that is not a number, e.g., `T` or `'two'` | is a warning, and is not used | is a warning, and is not used |
 | Record without `= `, e.g., `BLANK      2` | is commentary text, with a warning | is commentary text, with a warning |
 | `BSCALE` or `BZERO` of a quantized floating-point compressed image | is a warning, and is not used | is used |
@@ -64,11 +67,26 @@ table that are not changed are written as the bytes that they were read from.
 | NUL in a string of an ASCII table | ends the string, with a warning | is kept, with a warning |
 | Spaces in a numeric field of an ASCII table | are not counted | are not counted, with a warning |
 | Format of real numbers of an ASCII table without decimals, e.g., `F8` | is `F8.0` | is `F8.0`, with a warning |
-| Exponent letter in lower case in an ASCII table, e.g., `1.5e02` (`:lenient` reads it) | is an error | is an error |
+| Exponent letter in lower case in an ASCII table, e.g., `1.5e02` (`:lenient` reads it) | is an error | is read, with a warning |
 | `ZFORMn` or `ZCTYPn` of a compressed table in lower case (`:lenient` reads it) | is an error | is an error |
 | Array longer than the emax of `TFORMn`, bits after the end of a bit array | is a warning | is a warning |
 | `RA---NCP`, and `FELO`, `VELO`, `FREQ` with `-LSR`, `-HEL`, or `-OBS` (AIPS) | are read as `SIN`, and as the types of the Standard | are not translated |
 | SIP, TPV, TNX, ZPX, and the plate solutions of the DSS | are read | are read, with a warning |
+| Table with a `BITPIX`, `PCOUNT`, or `GCOUNT` that is not that of the Standard | is an error | is a warning, and is read as that of the Standard |
+| `PTYPEn`, `PSCALn`, `PZEROn`, or `ZBLANK` of the wrong type | is an error | is a warning, and is not used |
+| Numeric field of an ASCII table with other text | is an error | is a warning, and is missing |
+| `ZTILEn` that is not positive | is an error | is a warning, and the image cannot be decompressed |
+| `MJDREFI` or `JDREFI` that is not an integer | is a warning, and is not used | is a warning, and is not used |
+| `XTENSION` that is not a registered name | is read | is a warning |
+| `BLOCKED` in a primary header, commentary that begins with `= `, no space before the slash of a comment | is read | is a warning |
+| `TTYPEn` and the other keywords of a field beyond `TFIELDS` | is read | is a warning |
+| `TDMINn`, `TDMAXn`, `TLMINn`, or `TLMAXn` of a field whose values are not numbers | is read | is a warning |
+| `TIMESYS` that is not a time scale; `TREFPOS` of the barycenter without `TDB` or `TCB` | is read | is a warning |
+| `TREFPOS` other than the observatory without `TREFDIR` or `PLEPHEM` | is read | is a warning |
+| Parameters of a compression that are missing or are not those of its algorithm; `COMPRESSED_DATA` of another type than `B`, `I`, or `J` | is read | is a warning |
+| `ZPCOUNT` without a variable-length field, `ZTHEAP` without a heap | is read | is a warning |
+| Real number of an ASCII table without a decimal point, empty array with an offset that is not 0 | is read | is a warning when the data are read |
+| Wrong `CHECKSUM` or `DATASUM` | is a warning with `checksum = true` | is a warning |
 
 The mandatory keywords of each HDU must all be present, in order, and in fixed format (Sects. 4.4 and 7). A header without one that the data cannot be
 read without is an error. Other departures are warnings, and errors when written, unless `check = false`. The values of the columns of a table that are

@@ -133,7 +133,7 @@ end
 
 #  The keywords of a compressed image, which are those of the image and of its tiles (Sect. 10.1), besides those of the binary table that holds them
 const ZIMAGETYPES = merge(ARRAYTYPES, Dict{String, Tuple}("ZBITPIX" => INTEGER, "ZNAXIS" => SIZE, "ZNAXISn" => SIZE, "ZPCOUNT" => SIZE,
-    "ZGCOUNT" => SIZE, "ZTILEn" => SIZE, "ZDITHER0" => INTEGER, "ZBLANK" => INTEGER,
+    "ZGCOUNT" => SIZE, "ZTILEn" => SIZE, "ZDITHER0" => INTEGER, "ZBLANK" => (Integer => Refused(),),
     "ZSIMPLE" => LOGICAL, "ZEXTEND" => LOGICAL, "ZBLOCKED" => LOGICAL, "ZTENSION" => TEXT, "ZHECKSUM" => TEXT, "ZDATASUM" => TEXT,
     "ZQUANTIZ" => TEXT, "ZMASKCMP" => TEXT))
 keywords(::Type{ZImage}) = ZIMAGETYPES
@@ -282,6 +282,13 @@ end
 #  The keywords of the parameters whose values are numbers that are written as character strings, which cfitsio reads as the numbers
 quoted(cards::Cards) = String[card.key for card in cards if occursin(r"^ZVAL\d+$", card.key) && card.value isa AbstractString && numeric(card.value) isa Number]
 
+#  The tiles of a compressed image have pixels on each axis
+function untiled(standard::Standard, tile::Tuple)
+    message = "The tiles of a compressed image have 1 pixel or more on each axis, but ZTILEn are $(join(tile, ", ")) (Sect. 10.1.2)."
+    refusing(standard) && throw(ArgumentError(message))
+    @problem "$message It is read as it is, but its image cannot be decompressed."
+end
+
 #  ZQUANTIZ = 'NONE' is the quantization of the values that are not quantized for cfitsio
 unquantized(standard::Standard, quantization::AbstractString) = accepting(standard) && quantization == ZUNQUANTIZED
 
@@ -292,7 +299,9 @@ decodable(::Type{ZImage}, fields::ZImageField, standard::Standard) = !isempty(fi
 #  What the image needs to be decompressed and is not known, or nothing: the quantization of an image that has the scales of quantized values, and the algorithm of the masks of an image
 #  that has masks
 function unknown(fields::ZImageField, standard::Standard)
-    if fields.image.type <: AbstractFloat && hascolumn(fields, "ZSCALE") && !(fields.quantization in ZIMAGEQUANTIZATIONS || unquantized(standard, fields.quantization))
+    if any(<(1), fields.tile)
+        "ZTILEn are $(join(fields.tile, ", ")), but the tiles have 1 pixel or more on each axis (Sect. 10.1.2)."
+    elseif fields.image.type <: AbstractFloat && hascolumn(fields, "ZSCALE") && !(fields.quantization in ZIMAGEQUANTIZATIONS || unquantized(standard, fields.quantization))
         "ZQUANTIZ is $(repr(fields.quantization)), but it is one of $(join(ZIMAGEQUANTIZATIONS, ", ", " or ")) (Sect. 10.2.1)."
     elseif !isnothing(fields.maskcompression) && !(fields.maskcompression in ZMASKALGORITHMS) && hascolumn(fields, "NULL_PIXEL_MASK")
         "ZMASKCMP is $(repr(fields.maskcompression)), but it is one of $(join(ZMASKALGORITHMS, ", ", " or ")) (Sect. 10.2.2)."
@@ -322,10 +331,11 @@ function FieldFormat(::Type{ZImage}, format::DataFormat, reskeys::Dict{S, V}, da
     all(>=(0), shape) || throw(ArgumentError("ZNAXISn are the sizes of the axes of the image, which are not negative, but they are $(join(shape, ", ")) (Sect. 10.1.1)."))
     #  The tiles are the rows of the image if the header does not have their size (Sect. 10.1.2)
     tile = ntuple(d -> Int(get(reskeys, "ZTILE$d", d == 1 ? shape[1] : 1)), naxis)
-    all(d -> tile[d] >= 1 || shape[d] == 0, 1:naxis) || throw(ArgumentError("The tiles of a compressed image have 1 pixel or more on each axis, but ZTILEn are $(join(tile, ", ")) (Sect. 10.1.2)."))
+    #  (an image of such tiles cannot be decompressed, see `unknown`)
+    all(d -> tile[d] >= 1 || shape[d] == 0, 1:naxis) || untiled(governing(), tile)
     #  (an axis of no pixels has no tiles, whatever their size is said to be)
-    tile = max.(tile, 1)
-    ntiles = naxis == 0 ? 0 : prod(d -> big(cld(shape[d], tile[d])), 1:naxis)
+    tile = ntuple(d -> shape[d] == 0 ? max(tile[d], 1) : tile[d], naxis)
+    ntiles = naxis == 0 ? 0 : prod(d -> big(cld(shape[d], max(tile[d], 1))), 1:naxis)
     format.shape[2] > ntiles && @problem "NAXIS2 of the compressed image is $(format.shape[2]), but the image has $ntiles tiles, each of " *
         "which is a row (Sect. 10.1). The rows after them are not read."
     algorithm = word(reskeys, "ZCMPTYPE")

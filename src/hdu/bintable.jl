@@ -397,7 +397,7 @@ function verify!(standard::Standard, ::Type{Bintable}, cards::Cards, mankeys::Ab
     verifysize(Bintable, mankeys)
     #  PCOUNT is the number of bytes of the heap and the gap, and there is a single table (Sect. 7.3.1)
     verifyvalue(mankeys, "PCOUNT", 0:typemax(Int), "non-negative")
-    verifyvalue(mankeys, "GCOUNT", 1:1, "the integer 1")
+    settle!(mankeys, "GCOUNT", 1, "the integer 1")
     verifyfields!(Bintable, cards, mankeys)
     verifyheap!(cards, mankeys)
     created && return cards
@@ -1500,6 +1500,7 @@ function readarrays(cells::F, io::IO, field::BinaryField, ::Type{T}, ::Type{P}, 
     heap = begpos + format.heap
     heaplen = format.param - max(format.heap - L*N, 0)
     verifylongest(field, P, descriptors, width, N)
+    verifyempty(governing(), field, P, descriptors, width, N)
     #  the position of the stream, which is moved only to an array that is not right after the one before, and is not known at first
     at = Ref(-1)
     map(1:N) do j
@@ -1537,6 +1538,14 @@ function readarray(io::IO, field::BinaryField, ::Type{T}, heap::Integer, K::Int,
         map!(ntoh, values, values)
         nullcomplex(setmissing(values, field.null))
     end
+end
+
+#  The offset of an array of no elements should be 0 (Sect. 7.3.5)
+verifyempty(::Standard, field::BinaryField, ::Type, descriptors::AbstractVector{UInt8}, width::Integer, N::Integer) = nothing
+function verifyempty(::FITSv4, field::BinaryField, ::Type{P}, descriptors::AbstractVector{UInt8}, width::Integer, N::Integer) where P <: Integer
+    stray(j) = iszero(rawelement(P, descriptors, (j - 1)*width + 1, 1)) && !iszero(rawelement(P, descriptors, (j - 1)*width + sizeof(P) + 1, 1))
+    any(stray, 1:N) && @warn "An empty array of field $(field.name) has an offset that is not 0, which it should be (Sect. 7.3.5). It is read as empty."
+    nothing
 end
 
 #  The largest number of elements of the arrays of a field is not more than the emax of its TFORMn (Sect. 7.3.5)
@@ -1579,6 +1588,7 @@ function arrayranges(io::IO, field::BinaryField, format::DataFormat, begpos::Int
     width = length(field.slice)
     ranges = Vector{UnitRange{Int}}(undef, N)
     size = heapelementsize(field.type)::Int
+    verifyempty(governing(), field, P, descriptors, width, N)
     for j in 1:N
         K = Int(rawelement(P, descriptors, (j - 1)*width + 1, 1))
         beg = Int(rawelement(P, descriptors, (j - 1)*width + sizeof(P) + 1, 1))
@@ -1819,7 +1829,7 @@ end
 #  The structure of a binary table extension, which is an array of bytes with NAXIS = 2 axes, the length of a row and the number
 #  of rows (Sect. 7.3.1)
 function verifyrows(::Type{Bintable}, mankeys::AbstractDict)
-	verifyvalue(mankeys, "BITPIX", 8:8, "the integer 8")
+	settle!(mankeys, "BITPIX", 8, "the integer 8")
 	verifyvalue(mankeys, "NAXIS", 2:2, "the integer 2")
 	verifyaxes(mankeys)
 end

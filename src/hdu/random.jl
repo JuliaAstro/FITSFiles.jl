@@ -333,7 +333,8 @@ end
 
 #  The header of random groups is a primary header, and the keywords of its parameters (Sect. 6.1.2)
 keywords(::Type{Random}) = PRIMARYTYPES
-const PARAMETERTYPES = Dict{String, Tuple}("PTYPEn" => (AbstractString => Required(),), "PSCALn" => SCALING, "PZEROn" => SCALING)
+const PARAMETERTYPES = Dict{String, Tuple}("PTYPEn" => (AbstractString => Refused(),), "PSCALn" => (Real => Refused(),),
+	"PZEROn" => (Real => Refused(),))
 
 #  The keywords of the parameters, PTYPEn, PSCALn, and PZEROn (Sect. 6.1.2): the name of a parameter is a character string, and
 #  its scale and zero are numbers, since the parameters cannot be read otherwise, so it is an error if they are not. A keyword

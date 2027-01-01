@@ -92,10 +92,26 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 	end
 
 	@testset "cards that are not of the form of :fitsv4" begin
-		#  the card is not read, and the header is not written
+		#  the card is read as :lenient reads it, with a warning, and the header is not written
 		hdus = @test_logs (:warn, r"not of the form of a keyword record") fits(IOBuffer(primary("MYSCALE = 2.0e+00")); standard = :fitsv4)
-		@test FITSFiles.typename(getfield(hdus[1], :cards)[4]) == FITSFiles.Invalid
+		@test hdus[1].cards["MYSCALE"] == 2 && getfield(hdus[1], :cards)[4].standard == :cfitsio
 		@test_throws ArgumentError written(hdus)
+		@test written(hdus; check = false) == primary("MYSCALE = 2.0e+00")
+		for record in ("myscale = 2", "  MYSCALE = 2")
+			hdus, log = logged(primary(record); standard = :fitsv4)
+			@test hdus[1].cards["MYSCALE"] == 2 && !isempty(log)
+		end
+		#  a mandatory keyword with no value indicator has its value too
+		bytes = block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 1), "NAXIS1  =4")
+		hdus, log = logged(vcat(bytes, fill_(UInt8[1, 2, 3, 4])); standard = :fitsv4)
+		@test hdus[1].data == [1, 2, 3, 4] && occursin("not of the form of a keyword record", log)
+		#  and one with no equals sign
+		bytes = vcat(block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 1), "NAXIS1     4"), fill_(UInt8[1, 2, 3, 4]))
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test hdus[1].data == [1, 2, 3, 4] && occursin("the record of \"NAXIS1\" has none", log)
+		@test_throws ArgumentError written(hdus; standard = :fitsv4)
+		@test written(hdus; standard = :fitsv4, check = false) == bytes
+		@test_throws ArgumentError logged(bytes)
 		#  a record that is commentary text to the standard is one that it has
 		@test_logs fits(IOBuffer(primary("GAIN    =1")); standard = :fitsv4)
 	end
@@ -109,6 +125,28 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		@test occursin("has other characters", log)
 		#  a HIERARCH keyword of the characters of the convention is that of the standard
 		@test isempty(logged(primary("HIERARCH ESO DET GAIN = 2.5"); standard = :fitsv4)[2])
+	end
+
+	@testset "a keyword with a value that is repeated with another: $first_" for (first_, second) in (
+			("OBJECT  = 'M31'", "OBJECT  = 'M33'"), ("MYKEY   = 1", "MYKEY   = 2"), ("HIERARCH ESO DET GAIN = 1", "HIERARCH ESO DET GAIN = 2"),
+			("EXTNAME = 'a'", "EXTNAME = "))
+		bytes = primary(first_, second)
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test occursin("more than once with different values", log)
+		#  it is read as it is, and is written only with check = false
+		@test_throws ArgumentError written(hdus; standard = :fitsv4)
+		@test written(hdus; standard = :fitsv4, check = false) == bytes
+		for standard in (:cfitsio, :lenient)
+			@test !occursin("more than once", logged(bytes; standard)[2])
+		end
+		#  copies with the same value are not indeterminate, but should not be repeated
+		hdus, log = logged(primary(first_, first_); standard = :fitsv4)
+		@test occursin("more than once, but should not", log) && !occursin("indeterminate", log)
+		@test written(hdus; standard = :fitsv4) == primary(first_, first_)
+	end
+
+	@testset "commentary may be repeated" begin
+		@test isempty(logged(primary("COMMENT one", "COMMENT two", "HISTORY one", "HISTORY two"); standard = :fitsv4)[2])
 	end
 
 	@testset "records that the standard does not allow" begin
@@ -492,12 +530,12 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		@test hdus[2].data[1] == [1.5] && count("TFORM1 is \"F8\"", log) == 1
 		@test_throws ArgumentError written(hdus)
 
-		#  neither cfitsio nor the standard reads an exponent letter in lower case
+		#  cfitsio does not read an exponent letter in lower case, which the standard does not have either
 		for form in ("E8.2", "F8.2", "D8.2"), text in (" 1.50e02", " 1.50d02")
 			bytes = column(form, 8, text)
-			for standard in (:cfitsio, :fitsv4)
-				@test_throws ArgumentError logged(bytes; standard)
-			end
+			@test_throws ArgumentError logged(bytes)
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test hdus[2].data[1] == [150.0] && occursin("is not a number of the standard", log)
 			hdus, log = logged(bytes; standard = :lenient)
 			@test hdus[2].data[1] == [150.0] && isempty(log) && written(hdus) == bytes
 		end
@@ -629,10 +667,10 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			@test logged(short(image); standard = :lenient)[1][1].data == [2, 4, 6]
 		end
 		@test logged(short(str("BSCALE", "2")); standard = :fitsv4)[1][1].data == [2, 4, 6]
-		#  a number that the standard does not have is a warning, and not an error
+		#  a number that the standard does not have is a warning, and is read as :lenient reads it
 		for image in ("BSCALE  =                2.0e0", val("BSCALE", "2\t"))
 			hdus, log = logged(short(image); standard = :fitsv4)
-			@test hdus[1].data == [1, 2, 3] && occursin("not of the form of a keyword record", log)
+			@test hdus[1].data == [2, 4, 6] && occursin("not of the form of a keyword record", log)
 		end
 		#  an HDU that is made of the data and the cards does not apply what they were read without
 		for image in (str("BSCALE", "2"), val("bscale", 2), str("BLANK", "2"))
@@ -717,12 +755,13 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		end
 	end
 
-	@testset "a copy leaves out a number that the standard cannot read" begin
+	@testset "a copy writes a number that the standard does not have in its form" begin
 		for image in ("BSCALE  =                2.0d0", val("BSCALE", "2\t"))
 			source = logged(short(image); standard = :fitsv4)[1][1]
-			made = @test_logs (:warn, r"not of the form of a keyword record.*left out") HDU(Primary, source.data, source.cards;
+			made = @test_logs (:warn, r"not of the form of a keyword record.*written in that form") HDU(Primary, source.data, source.cards;
 				standard = :fitsv4)
-			@test logged(written([made]); standard = :fitsv4)[1][1].data == [1, 2, 3]
+			hdus, log = logged(written([made]); standard = :fitsv4)
+			@test hdus[1].data == [2, 4, 6] && isempty(log)
 		end
 	end
 
@@ -1078,8 +1117,8 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, _ = logged(pixel(val("BZERO", 100) * " / \xb5m", "OBJECT  = 'caf\xe9'"); standard)
 			@test hdus[1].data == [101] && hdus[1, "OBJECT"] == "caf?"
 		end
-		#  the standard does not have them, and reads a mandatory keyword of such a record with a warning
-		@test logged(pixel(val("BZERO", 100) * " / \xb5m"); standard = :fitsv4)[1][1].data == [1]
+		#  the standard does not have them, and reads the values of such records with a warning
+		@test logged(pixel(val("BZERO", 100) * " / \xb5m"); standard = :fitsv4)[1][1].data == [101]
 		@test logged(pixel(; head = required); standard = :fitsv4)[1][1].data == [1]
 		#  bytes that are not of a character are nowhere an error of their own
 		for record in ("CTYPE1  = 'RA\xb5--TAN'", "STANDARD= 'cfits\xff'", "OB\xffECT  = 1", "NAXIS\xff1 = 1", "COMMENT caf\xe9",

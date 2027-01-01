@@ -380,14 +380,14 @@
     end
 
     #  setvalue! of a commentary card needs a string, and an END card has no value.
-    @testset "setvalue! of a record that the standard does not read" begin
+    @testset "setvalue! of a record that the standard does not have" begin
         #  (rpad counts no width for a tab)
         record(text) = text * " "^(80 - ncodeunits(text))
         unread(text) = Base.CoreLogging.with_logger(() -> parse(Card, record(text); standard = :fitsv4), Base.CoreLogging.NullLogger())
         for (text, value, comment) in (("OBJECT  = 'm31", "m33", ""), ("OBJECT  = 'm31", 5, ""),
                 ("NAXIS1  =                    4\t / width", 7, "width"), ("object  = 5 / c", 2.5, "c"))
             card = unread(text)
-            @test FITSFiles.typename(card) == FITSFiles.Invalid
+            @test card.standard != :fitsv4
             new = FITSFiles.setvalue!(card, value)
             @test new.value == value && new.comment == comment && new.key == uppercase(card.key)
             @test ncodeunits(repr(new)) == 80 && parse(Card, repr(new); standard = :fitsv4).value == value

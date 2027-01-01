@@ -1,0 +1,183 @@
+####    What only the text of the standard says, which `standard = :fitsv4` checks a header for
+
+#  A violation of a "shall" or a "must" is a problem, which is an error of a write, and one of a "should" is a warning
+
+#  The extension names that are registered (Appendix F)
+const REGISTEREDNAMES = ("IMAGE", "TABLE", "BINTABLE", "IUEIMAGE", "A3DTABLE", "FOREIGN", "DUMP")
+#  The keywords of commentary, which have no value
+const UNVALUEDKEYS = ("", COMMENT, HISTORY)
+const VALUEPREFIX = "= "
+
+#  The roots of the keywords of the fields of a table, besides TFORMn and TBCOLn, and those of them that are the limits of the values
+const LIMITROOTS = ("TDMIN", "TDMAX", "TLMIN", "TLMAX")
+const FIELDROOTS = ("TTYPE", "TUNIT", "TDISP", "TSCAL", "TZERO", "TNULL", "TDIM", LIMITROOTS...)
+const INDEXDIGITS = "([1-9][0-9]*)"
+const FIELDKEY = Regex("^(" * join(FIELDROOTS, "|") * ")" * INDEXDIGITS * "\$")
+#  The formats of the fields whose values are not ordered numbers
+const UNORDEREDFORMS = ("A", "L", "X")
+const VARIABLEFORM = r"^ *[0-9]*[PQ]"
+const BYTEFORMS = ("B", "I", "J")
+
+#  The parameters of the algorithms that should be in the header (Tables 37 and 39)
+const RECORDEDPARAMETERS = Dict("RICE_1" => ("BLOCKSIZE", "BYTEPIX"), "HCOMPRESS_1" => ("SCALE",))
+const PARAMETERKEY = r"^Z(NAME|VAL)[1-9][0-9]*$"
+
+#  The reference position of the observatory, and that of the barycenter with the time scales that it is used with (Sects. 9.2.1 and 9.2.3)
+const OBSERVATORY = "TOP"
+const BARYCENTRE = "BAR"
+const BARYCENTRESCALES = ("TDB", "TCB")
+const DIRECTIONKEY = r"^(TREFDIR|TRDIR[1-9][0-9]*)$"
+
+conform(::Standard, type::Type, cards::Cards, mankeys::AbstractDict) = nothing
+function conform(::FITSv4, type::Type, cards::Cards, mankeys::AbstractDict)
+	verifynaming(cards)
+	verifycommentary(cards)
+	verifyindicated(cards, mankeys)
+	verifyslashes(cards)
+	verifyblocked(cards, mankeys)
+	verifynaming(cards)
+	verifyscale(cards)
+	verifyreference(cards)
+	verifyindexed(cards, mankeys)
+	verifyfields(type, cards, mankeys)
+end
+
+#  The text of the card of a keyword, or nothing if the header does not have it with a string
+function stringcard(cards::Cards, key::AbstractString)
+	value = get(cards, key, nothing)
+	value isa AbstractString ? String(strip(value)) : nothing
+end
+
+#  An extension name that is not registered is not to be used (Appendix F and Sect. 3.4.1.1)
+function verifynaming(cards::Cards)
+	name = stringcard(cards, "XTENSION")
+	isnothing(name) || isempty(name) || uppercase(name) in REGISTEREDNAMES || haskey(XTENSIONALIASES, uppercase(name)) && name != uppercase(name) ||
+		@problem "XTENSION is $(repr(name)), which is not a registered extension name (Sect. 3.4.1.1). It is read as it is."
+	nothing
+end
+
+#  Commentary has no value, so it should not have the value indicator (Sect. 4.4.2.4)
+function verifycommentary(cards::Cards)
+	keys = unique(card.key for card in cards if card.key in UNVALUEDKEYS && card.value isa AbstractString && startswith(card.value, VALUEPREFIX))
+	isempty(keys) || @warn "The commentary of $(listed(keys)) begins with a value indicator, which it should not have (Sect. 4.4.2.4). " *
+		"It is read as commentary."
+	nothing
+end
+
+#  A mandatory keyword has a value indicator (Sect. 4.1.2.3), so a record of it that has none is read for its value
+function verifyindicated(cards::Cards, mankeys::AbstractDict)
+	keys = unique(card.key for card in cards if typename(card) == Comment && !haskey(COMMENTKEY, card.key) && haskey(mankeys, card.key))
+	isempty(keys) || @problem "A mandatory keyword has a value indicator, but the record$(length(keys) == 1 ? "" : "s") of $(listed(keys)) " *
+		"$(length(keys) == 1 ? "has" : "have") none (Sect. 4.1.2.3). The value is read from it."
+	nothing
+end
+
+#  A space between a value and the slash of its comment is strongly recommended (Sect. 4.1.2.3)
+crowded(card::Card) = typename(card) <: Union{Value, Hierarch} && card.format.vend > 0 && card.format.slsh == card.format.vend + 1
+function verifyslashes(cards::Cards)
+	keys = unique(card.key for card in cards if crowded(card))
+	isempty(keys) || @warn "No space is before the slash of the comment of $(listed(keys)), but one should be (Sect. 4.1.2.3). It is read as it is."
+	nothing
+end
+
+#  (BLOCKED in an extension header is a problem of the extension)
+function verifyblocked(cards::Cards, mankeys::AbstractDict)
+	haskey(mankeys, "XTENSION") || !haskey(cards, "BLOCKED") ||
+		@warn "BLOCKED is deprecated, and should not be used (Sect. 4.4.2.1). It is read as it is."
+	nothing
+end
+
+#  The time scale is one of Table 30, and the barycenter is used with TDB or TCB (Sects. 9.2.1 and 9.2.3)
+function verifyscale(cards::Cards)
+	given = stringcard(cards, "TIMESYS")
+	isnothing(given) || !isnothing(timescale(given)) ||
+		@warn "TIMESYS is $(repr(given)), which is not a time scale of Table 30, as that of a header should be (Sect. 9.2.1). It is read as it is."
+	position = stringcard(cards, "TREFPOS")
+	scale = something(timescale(something(given, "UTC")), "UTC")
+	!isnothing(position) && startswith(position, BARYCENTRE) && !(scale in BARYCENTRESCALES) &&
+		@warn "TREFPOS is $(repr(position)), which should only be used with TIMESYS of $(join(BARYCENTRESCALES, " or ")) (Sect. 9.2.3), " *
+			"but it is $scale. It is read as it is."
+	nothing
+end
+
+#  The times of another position than the observatory have the direction and the ephemeris of the path length that was corrected (Sects. 9.2.4 and 9.2.5)
+function verifyreference(cards::Cards)
+	position = stringcard(cards, "TREFPOS")
+	(isnothing(position) || startswith(position, OBSERVATORY)) && return nothing
+	any(card -> occursin(DIRECTIONKEY, card.key), cards) ||
+		@warn "TREFPOS is $(repr(position)), so the header should have the reference direction, TREFDIR (Sect. 9.2.4). It is read as it is."
+	haskey(cards, "PLEPHEM") ||
+		@warn "TREFPOS is $(repr(position)), so the header should have the ephemeris, PLEPHEM (Sect. 9.2.5). It is read as DE405."
+	nothing
+end
+
+#  The keywords of the fields are those of the fields that there are
+function verifyindexed(cards::Cards, mankeys::AbstractDict)
+	N = get(mankeys, "TFIELDS", nothing)
+	N isa Integer || return nothing
+	keys = String[]
+	for card in cards
+		m = match(FIELDKEY, card.key)
+		isnothing(m) || Base.parse(BigInt, m[2]) <= N || push!(keys, card.key)
+	end
+	isempty(keys) || @problem "$(listed(unique(keys))) $(length(unique(keys)) == 1 ? "is" : "are") beyond TFIELDS $N, and $(length(unique(keys)) == 1 ? "is" : "are") not used."
+	nothing
+end
+
+#  The verification of the keywords of the fields of a type of HDU that has them
+verifyfields(::Type, cards::Cards, mankeys::AbstractDict) = nothing
+
+#  The letter of the data type of a form, or nothing
+fieldletter(::Type{Table}, form::AbstractString) = string(first(lstrip(form) * " "))
+function fieldletter(::Type, form::AbstractString)
+	m = match(TFORMFORM, strip(form))
+	isnothing(m) ? nothing : m[3]
+end
+
+#  The limits of the values are numbers of the type of the field (Sects. 7.2.2 and 7.3.2), so a field whose values are not numbers has none
+function verifylimits(type::Type, cards::Cards, mankeys::AbstractDict)
+	N = get(mankeys, "TFIELDS", 0)
+	for j in 1:N
+		form = stringcard(cards, formroot(type) * string(j))
+		!isnothing(form) && fieldletter(type, form) in UNORDEREDFORMS || continue
+		keys = [root * string(j) for root in LIMITROOTS if haskey(cards, root * string(j))]
+		isempty(keys) || @problem "$(listed(keys)) must not be used for field $j, whose values, of the format $(repr(form)), are not numbers " *
+			"(Sect. 7.3.2). It is read as it is."
+	end
+end
+
+verifyfields(type::Type{<:Union{Table, Bintable}}, cards::Cards, mankeys::AbstractDict) = verifylimits(type, cards, mankeys)
+
+#  The heap of the table that was compressed is that of its variable-length arrays, and its offset is kept only if it has one (Sect. 10.3)
+function verifyfields(type::Type{ZTable}, cards::Cards, mankeys::AbstractDict)
+	verifylimits(type, cards, mankeys)
+	count = get(cards, "ZPCOUNT", 0)
+	count isa Integer && count != 0 || return haskey(cards, "ZTHEAP") &&
+		@warn "ZTHEAP should not be in the header of a table that had no heap (Sect. 10.3.4). It is read as it is."
+	any(j -> occursin(VARIABLEFORM, something(stringcard(cards, "ZFORM$j"), "")), 1:get(mankeys, "TFIELDS", 0)) ||
+		@problem "ZPCOUNT is $count, but no field of the table is a variable-length array, so it had no heap (Sect. 10.3.1). It is read as it is."
+end
+
+#  The parameters of the algorithm, and the type of the bytes of the tiles (Sects. 10.1.3 and 10.4)
+function verifyfields(::Type{ZImage}, cards::Cards, mankeys::AbstractDict)
+	verifyrecorded(cards)
+	for j in 1:get(mankeys, "TFIELDS", 0)
+		stringcard(cards, "TTYPE$j") == "COMPRESSED_DATA" || continue
+		form = something(stringcard(cards, "TFORM$j"), "")
+		fieldletter(Bintable, form) in BYTEFORMS ||
+			@problem "COMPRESSED_DATA has the format $(repr(form)), but its arrays are of the type B, I, or J (Sect. 10.1.3). It is read as it is."
+	end
+end
+
+function verifyrecorded(cards::Cards)
+	algorithm = stringcard(cards, "ZCMPTYPE")
+	algorithm in ZIMAGEALGORITHMS || return nothing
+	recorded = get(RECORDEDPARAMETERS, algorithm, ())
+	names = [uppercase(strip(card.value)) for card in cards if startswith(card.key, "ZNAME") && card.value isa AbstractString]
+	absent = setdiff(recorded, names)
+	isempty(absent) || @warn "$(join(absent, " and ")) of $algorithm $(length(absent) == 1 ? "is" : "are") not in the header, but should be " *
+		"(Sect. 10.4). The default is read."
+	isempty(recorded) && any(card -> occursin(PARAMETERKEY, card.key), cards) &&
+		@warn "$algorithm has no parameters, so the header should not have ZNAMEn and ZVALn (Sect. 10.4). They are not used."
+	nothing
+end

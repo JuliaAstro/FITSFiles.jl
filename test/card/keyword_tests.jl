@@ -10,46 +10,46 @@
     Value, One = FITSFiles.Value, FITSFiles.Value{Int}
     for (text, expected) in (
         "KEY     = 1"        => ((One, "KEY", :fitsv4), (One, "KEY", :fitsv4), (One, "KEY", :fitsv4)),
-        "key     = 1"        => ((Invalid, "key", :cfitsio), (One, "KEY", :cfitsio), (One, "KEY", :cfitsio)),
+        "key     = 1"        => ((One, "KEY", :cfitsio), (One, "KEY", :cfitsio), (One, "KEY", :cfitsio)),
         "KEY     =1"         => ((Comment, "KEY", :fitsv4), (One, "KEY", :cfitsio), (One, "KEY", :cfitsio)),
-        "KEY=1"              => ((Invalid, "KEY=1", :cfitsio), (Comment, "KEY", :cfitsio), (One, "KEY", :lenient)),
-        "KE.Y    = 1"        => ((Invalid, "KE.Y", :cfitsio), (One, "KE.Y", :cfitsio), (One, "KE.Y", :cfitsio)),
-        "KÉY     = 1"        => ((Invalid, "KÉY", :cfitsio), (One, "KÉY", :cfitsio), (One, "KÉY", :cfitsio)),
+        "KEY=1"              => ((One, "KEY", :lenient), (Comment, "KEY", :cfitsio), (One, "KEY", :lenient)),
+        "KE.Y    = 1"        => ((One, "KE.Y", :cfitsio), (One, "KE.Y", :cfitsio), (One, "KE.Y", :cfitsio)),
+        "KÉY     = 1"        => ((One, "KÉY", :cfitsio), (One, "KÉY", :cfitsio), (One, "KÉY", :cfitsio)),
         "LONGKEYWORD = 1"    => ((Comment, "LONGKEYW", :fitsv4), (One, "LONGKEYWORD", :cfitsio), (One, "LONGKEYWORD", :cfitsio)),
-        " KEY    = 1"        => ((Invalid, " KEY", :lenient), (Invalid, " KEY", :lenient), (One, "KEY", :lenient)),
-        "KE Y    = 1"        => ((Invalid, "KE Y", :lenient), (Invalid, "KE Y", :lenient), (Comment, "KE", :lenient)),
+        " KEY    = 1"        => ((One, "KEY", :lenient), (Invalid, " KEY", :lenient), (One, "KEY", :lenient)),
+        "KE Y    = 1"        => ((Comment, "KE", :lenient), (Invalid, "KE Y", :lenient), (Comment, "KE", :lenient)),
         " END    = 1"        => ((Invalid, " END", :invalid), (Invalid, " END", :invalid), (Invalid, " END", :invalid)),
         "HIERARCH ESO DET = 1" => ((Hierarch{Int}, "ESO DET", :fitsv4), (Hierarch{Int}, "ESO DET", :fitsv4), (Hierarch{Int}, "ESO DET", :fitsv4)),
-        "hierarch eso det = 1" => ((Invalid, "hierarch", :lenient), (Invalid, "hierarch", :lenient), (Hierarch{Int}, "eso det", :lenient)),
-        "HIERARCH ÉSO = 1"   => ((Invalid, "HIERARCH", :cfitsio), (Hierarch{Int}, "ÉSO", :cfitsio), (Hierarch{Int}, "ÉSO", :cfitsio)),
-        "comment a = b"      => ((Invalid, "comment", :cfitsio), (Comment, "COMMENT", :cfitsio), (Comment, "COMMENT", :cfitsio)),
-        "comment = 1"        => ((Invalid, "comment", :cfitsio), (Comment, "COMMENT", :cfitsio), (Comment, "COMMENT", :cfitsio)),
-        "history= 1"         => ((Invalid, "history=", :cfitsio), (History, "HISTORY", :cfitsio), (History, "HISTORY", :cfitsio)),
-        "continue = 1"       => ((Invalid, "continue", :cfitsio), (Comment, "CONTINUE", :cfitsio), (Comment, "CONTINUE", :cfitsio)),
-        "CONTINUE= 1"        => ((Invalid, "CONTINUE", :cfitsio), (Comment, "CONTINUE", :cfitsio), (Comment, "CONTINUE", :cfitsio)),
+        "hierarch eso det = 1" => ((Hierarch{Int}, "eso det", :lenient), (Invalid, "hierarch", :lenient), (Hierarch{Int}, "eso det", :lenient)),
+        "HIERARCH ÉSO = 1"   => ((Hierarch{Int}, "ÉSO", :cfitsio), (Hierarch{Int}, "ÉSO", :cfitsio), (Hierarch{Int}, "ÉSO", :cfitsio)),
+        "comment a = b"      => ((Comment, "COMMENT", :cfitsio), (Comment, "COMMENT", :cfitsio), (Comment, "COMMENT", :cfitsio)),
+        "comment = 1"        => ((Comment, "COMMENT", :cfitsio), (Comment, "COMMENT", :cfitsio), (Comment, "COMMENT", :cfitsio)),
+        "history= 1"         => ((History, "HISTORY", :cfitsio), (History, "HISTORY", :cfitsio), (History, "HISTORY", :cfitsio)),
+        "continue = 1"       => ((Comment, "CONTINUE", :cfitsio), (Comment, "CONTINUE", :cfitsio), (Comment, "CONTINUE", :cfitsio)),
+        "CONTINUE= 1"        => ((Comment, "CONTINUE", :cfitsio), (Comment, "CONTINUE", :cfitsio), (Comment, "CONTINUE", :cfitsio)),
         "NOTE    see x=1"    => ((Comment, "NOTE", :fitsv4), (Comment, "NOTE", :fitsv4), (Comment, "NOTE", :fitsv4)),
         "HIERARCHD = 1"      => ((Comment, "HIERARCH", :fitsv4), (One, "HIERARCHD", :cfitsio), (One, "HIERARCHD", :cfitsio)),
         #  a tab in the keyword field is read as a space
-        "KEY\t    = 1"       => ((Invalid, "KEY\t", :cfitsio), (One, "KEY", :cfitsio), (One, "KEY", :cfitsio)),
-        "\tKEY    = 1"       => ((Invalid, "\tKEY", :lenient), (Invalid, "\tKEY", :lenient), (One, "KEY", :lenient)),
-        "KE\tY    = 1"       => ((Invalid, "KE\tY", :lenient), (Invalid, "KE\tY", :lenient), (Comment, "KE", :lenient)),
-        "KEY\t= 1"           => ((Invalid, "KEY\t= 1", :cfitsio), (Comment, "KEY", :cfitsio), (One, "KEY", :lenient)),
+        "KEY\t    = 1"       => ((One, "KEY", :cfitsio), (One, "KEY", :cfitsio), (One, "KEY", :cfitsio)),
+        "\tKEY    = 1"       => ((One, "KEY", :lenient), (Invalid, "\tKEY", :lenient), (One, "KEY", :lenient)),
+        "KE\tY    = 1"       => ((Comment, "KE", :lenient), (Invalid, "KE\tY", :lenient), (Comment, "KE", :lenient)),
+        "KEY\t= 1"           => ((One, "KEY", :lenient), (Comment, "KEY", :cfitsio), (One, "KEY", :lenient)),
         "HIERARCH ESO\tDET = 1" => ((Comment, "HIERARCH", :cfitsio), (Hierarch{Int}, "ESO DET", :cfitsio), (Hierarch{Int}, "ESO DET", :cfitsio)),
         "HIERARCH\tESO DET = 1" => ((Comment, "HIERARCH", :cfitsio), (Hierarch{Int}, "ESO DET", :cfitsio), (Hierarch{Int}, "ESO DET", :cfitsio)),
-        "COMMENT\ttext"      => ((Invalid, "COMMENT\t", :cfitsio), (Comment, "COMMENT", :cfitsio), (Comment, "COMMENT", :cfitsio)),
+        "COMMENT\ttext"      => ((Comment, "COMMENT", :cfitsio), (Comment, "COMMENT", :cfitsio), (Comment, "COMMENT", :cfitsio)),
         #  another byte that is not printable ASCII is part of the name to CFITSIO, and a space to :lenient
-        "DATE\x01   = 1"      => ((Invalid, "DATE\x01", :cfitsio), (One, "DATE\x01", :cfitsio), (One, "DATE", :cfitsio)),
-        "\x01DATE   = 1"      => ((Invalid, "\x01DATE", :cfitsio), (One, "\x01DATE", :cfitsio), (One, "DATE", :cfitsio)),
-        "DA\x01TE   = 1"      => ((Invalid, "DA\x01TE", :cfitsio), (One, "DA\x01TE", :cfitsio), (Comment, "DA", :lenient)),
-        "DATE\x7f   = 1"      => ((Invalid, "DATE\x7f", :cfitsio), (One, "DATE\x7f", :cfitsio), (One, "DATE", :cfitsio)),
-        "DéTE    = 1"        => ((Invalid, "DéTE", :cfitsio), (One, "DéTE", :cfitsio), (One, "DéTE", :cfitsio)),
-        "COMMENT\x01 text"   => ((Invalid, "COMMENT\x01", :cfitsio), (Comment, "COMMENT\x01", :cfitsio), (Comment, "COMMENT", :cfitsio)),
+        "DATE\x01   = 1"      => ((One, "DATE", :cfitsio), (One, "DATE\x01", :cfitsio), (One, "DATE", :cfitsio)),
+        "\x01DATE   = 1"      => ((One, "DATE", :cfitsio), (One, "\x01DATE", :cfitsio), (One, "DATE", :cfitsio)),
+        "DA\x01TE   = 1"      => ((Comment, "DA", :lenient), (One, "DA\x01TE", :cfitsio), (Comment, "DA", :lenient)),
+        "DATE\x7f   = 1"      => ((One, "DATE", :cfitsio), (One, "DATE\x7f", :cfitsio), (One, "DATE", :cfitsio)),
+        "DéTE    = 1"        => ((One, "DéTE", :cfitsio), (One, "DéTE", :cfitsio), (One, "DéTE", :cfitsio)),
+        "COMMENT\x01 text"   => ((Comment, "COMMENT", :cfitsio), (Comment, "COMMENT\x01", :cfitsio), (Comment, "COMMENT", :cfitsio)),
         "HIERARCH ESO\x01 A = 1" => ((Comment, "HIERARCH", :cfitsio), (Hierarch{Int}, "ESO\x01 A", :cfitsio), (Hierarch{Int}, "ESO  A", :cfitsio)),
         #  CFITSIO ends a card at a NUL, and refuses a name with such a byte after its eighth
-        "DATE\0   = 1"       => ((Invalid, "DATE\0", :lenient), (Invalid, "DATE\0", :lenient), (One, "DATE", :lenient)),
-        "ABCDEFG\x01= 1"     => ((Invalid, "ABCDEFG\x01", :cfitsio), (One, "ABCDEFG\x01", :cfitsio), (One, "ABCDEFG", :cfitsio)),
+        "DATE\0   = 1"       => ((One, "DATE", :lenient), (Invalid, "DATE\0", :lenient), (One, "DATE", :lenient)),
+        "ABCDEFG\x01= 1"     => ((One, "ABCDEFG", :cfitsio), (One, "ABCDEFG\x01", :cfitsio), (One, "ABCDEFG", :cfitsio)),
         "ABCDEFGH\x01 = 1"   => ((Comment, "ABCDEFGH", :lenient), (Comment, "ABCDEFGH", :lenient), (One, "ABCDEFGH", :lenient)),
-        "LONGKEYWé = 1"      => ((Invalid, "LONGKEYW", :lenient), (Invalid, "LONGKEYW", :lenient), (One, "LONGKEYWé", :lenient)),
+        "LONGKEYWé = 1"      => ((One, "LONGKEYWé", :lenient), (Invalid, "LONGKEYW", :lenient), (One, "LONGKEYWé", :lenient)),
         "HIERARCH ESO DET A\x01 = 1" => ((Comment, "HIERARCH", :lenient), (Comment, "HIERARCH", :lenient), (Hierarch{Int}, "ESO DET A", :lenient)))
 
         for (standard, (type, key, syntax)) in zip(keys(FITSFiles.SYNTAXES), expected)
@@ -129,9 +129,14 @@
     @test_logs parse(Card, padded("COMMENT a\tb = c"))
     @test_logs parse(Card, padded("HISTORY \t= 1"))
 
-    #  :fitsv4 reads the syntax of the FITS Standard only
-    @test typename(quiet(() -> parse(Card, padded("key     = 1"); standard = :fitsv4))) == Invalid
+    #  :fitsv4 reads a record that is not of the FITS Standard as :lenient does, but one that is commentary to the FITS Standard stays so, unless it
+    #  is that of a mandatory keyword
+    @test quiet(() -> parse(Card, padded("key     = 1"); standard = :fitsv4)).value == 1
     @test typename(parse(Card, padded("KEY     =1"); standard = :fitsv4)) == Comment
+    for (text, value) in (("NAXIS1  =4", 4), ("BITPIX  =8", 8), ("SIMPLE  =T", true))
+        card = quiet(() -> parse(Card, padded(text); standard = :fitsv4))
+        @test card.value === value && card.standard == :cfitsio && FITSFiles.card_image(card) == padded(text)
+    end
 
     #  the card that follows another
     @test typename(parse(Card, padded("CONTINUE  'a'"), nothing)) == Comment
@@ -241,6 +246,6 @@ for text in ("comment = 1", "key     = 1", "KE.Y    = 1", "LONGKEYWORD = 1")
     cards = quiet(() -> read(IOBuffer(header("key     = 1")), Card))[1]
     @test typename(cards[4]) == One
     cards = quiet(() -> read(IOBuffer(header("key     = 1")), Card; standard = :fitsv4))[1]
-    @test typename(cards[4]) == Invalid
+    @test typename(cards[4]) == One && cards[4].standard == :cfitsio
     @test_throws ArgumentError read(IOBuffer(header("KEY     = 1")), Card; standard = :astropy)
 end
