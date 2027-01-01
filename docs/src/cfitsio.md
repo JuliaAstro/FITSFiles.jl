@@ -27,9 +27,9 @@ image (zfl), compressed table (ztab), and random groups (ran).
 
 | | CFITSIO | `:cfitsio` | `:fitsv4` | `:lenient` |
 |:--|--:|--:|--:|--:|
-| Reads the values as written | 545 | 598 | 1297 | 1298 |
-| Reads other values | 116 | 46 | 92 | 88 |
-| Does not read | 1065 | 1082 | 337 | 340 |
+| Reads the values as written | 545 | 598 | 1298 | 1298 |
+| Reads other values | 116 | 46 | 91 | 89 |
+| Does not read | 1065 | 1082 | 337 | 339 |
 
 CFITSIO and all three standards agree on 861 of the 1726 files. The three tables that follow have the others.
 
@@ -97,8 +97,7 @@ CFITSIO and all three standards agree on 861 of the 1726 files. The three tables
 | no `= ` | `GCOUNT`, `PCOUNT` (ran) | **other** | reads ⚠ | reads ⚠ | reads |
 | no `= ` | `ZIMAGE` (zim zfl); `ZTABLE` (ztab) | **other** | as CFITSIO | reads ⚠ | reads |
 | no `= ` | `ZQUANTIZ` (zfl) | **other** | as CFITSIO | as CFITSIO ⚠ | fails |
-| no `= ` | `ZDITHER0` (zfl) | **other** | as CFITSIO ⚠ | **other** ⚠ | reads |
-| no `= ` | `GROUPS` (ran) | **other** | as CFITSIO ⚠ | reads ⚠ | reads |
+| no `= ` | `GROUPS` (ran); `ZDITHER0` (zfl) | **other** | as CFITSIO ⚠ | reads ⚠ | reads |
 | record removed | `TTYPEn` (zfl) | **other** | fails | fails | fails |
 | record removed | `GCOUNT`, `PCOUNT` (ran) | **other** | reads ⚠ | reads ⚠ | reads |
 | record removed | `ZDITHER0` (zfl) | **other** | as CFITSIO ⚠ | **other** ⚠ | as CFITSIO |
@@ -108,7 +107,7 @@ CFITSIO and all three standards agree on 861 of the 1726 files. The three tables
 | keyword in lower case | `GCOUNT`, `PCOUNT` (ran); `TTYPEn` (zfl); `ZIMAGE` (zim zfl) | **other** | reads ⚠ | reads ⚠ | reads |
 | byte 0x01 in the keyword | `TTYPEn` (zfl) | **other** | fails | reads ⚠ | reads |
 | byte 0x01 in the keyword | `GCOUNT`, `PCOUNT` (ran) | **other** | reads ⚠ | reads ⚠ | reads |
-| byte 0x01 in the keyword | `ZDITHER0` (zfl) | **other** | as CFITSIO ⚠ | **other** ⚠ | fails |
+| byte 0x01 in the keyword | `ZDITHER0` (zfl) | **other** | as CFITSIO ⚠ | **other** ⚠ | as CFITSIO |
 | byte 0x01 in the keyword | `GROUPS` (ran); `ZIMAGE` (zim zfl); `ZTABLE` (ztab) | **other** | as CFITSIO ⚠ | reads ⚠ | reads |
 | byte 0x01 in the keyword | `ZQUANTIZ` (zfl) | **other** | as CFITSIO ⚠ | as CFITSIO ⚠ | fails |
 | byte 0xE9 in the keyword | `TTYPEn`, `ZDITHER0`, `ZQUANTIZ` (zfl) | **other** | fails | fails | fails |

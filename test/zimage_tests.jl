@@ -847,6 +847,23 @@
                 @test_logs (:warn, message) match_mode = :any write(io, [FITSFiles.HDU(Int16[], missing), hdu]; check = false)
                 @test fits(IOBuffer(take!(io)); standard)[2].data ≈ data rtol = 1e-2
             end
+            #  :fitsv4 reads a seed that has no value indicator, as :lenient does
+            for card in ("ZDITHER0                    42", "ZDITHER0  42 / the seed")
+                patched(card)
+                hdu = (@test_logs (:warn, r"the record of \"ZDITHER0\" has none") match_mode = :any fits(path; standard = :fitsv4))[2]
+                @test hdu.data == fits(IOBuffer(original); standard = :fitsv4)[2].data
+                @test fits(path; standard = :lenient)[2].data == fits(IOBuffer(original); standard = :lenient)[2].data
+                primary = FITSFiles.HDU(Int16[], missing)
+                @test_throws ArgumentError write(IOBuffer(), [primary, hdu]; standard = :fitsv4)
+                io = IOBuffer()
+                write(io, [primary, hdu]; standard = :fitsv4, check = false)
+                @test occursin(rpad(card, 80), String(take!(io)))
+            end
+            #  a record that has no number is commentary
+            patched("ZDITHER0  the seed")
+            for standard in (:fitsv4, :lenient)
+                @test fits(path; standard)[2].data != fits(IOBuffer(original); standard)[2].data
+            end
             #  there is no seed without a dither
             hdu = roundtrip(values; dither = 0)
             @test !haskey(hdu.cards, "ZDITHER0")
