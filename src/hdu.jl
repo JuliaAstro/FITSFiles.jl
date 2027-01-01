@@ -1070,8 +1070,8 @@ function isrootkey(roots::AbstractVector{<:AbstractString}, key::AbstractString)
 end
 
 #  A mandatory keyword, or one of a compression, that is repeated has the value of the first of its cards, as cfitsio reads it, and another has that
-#  of the last. A header that was read with `standard = :lenient` is written (`unchecked`) with the numbers of its mandatory keywords, and of ZDITHER0, that have no
-#  value indicator, which it was read with
+#  of the last. A header that was read with `standard = :lenient` is written (`unchecked`) with the numbers of its mandatory keywords, and of the UNMARKEDKEYS, that
+#  have no value indicator, which it was read with
 function getreservedkeys(cards::Cards; unchecked::Bool = false)
 	mankeys = Dict{AbstractString, ValueType}()
 	reskeys = Dict{AbstractString, ValueType}()
@@ -1093,9 +1093,10 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 	for j in records
 		key, text = cards[j].key, joinvalue(cards, j)
 		mandatorykey = isrootkey(MANDATORYKEYS, key)
-		number = mandatorykey || key == ZDITHER0 ? recordvalue(text) : nothing
-		#  (the seed of the dither is read from such a record only if it has a number)
-		key == ZDITHER0 && isnothing(number) && continue
+		unmarkable = occursin(UNMARKEDKEYS, key)
+		number = mandatorykey || unmarkable ? recordvalue(text) : nothing
+		#  (these are read from such a record only if it has a number)
+		unmarkable && isnothing(number) && continue
 		#  (a record of a header that is written has a value only if it is the number or the logical of a mandatory keyword)
 		silenced() || !isnothing(number) || mandatorykey && unmarked(governing()) || continue
 		value = something(number, text)
@@ -1162,10 +1163,13 @@ end
 recorded(source) = lenientread(source)
 recorded(::Nothing) = true
 
-#  The seed of the dither of the quantized values of a compressed image
+#  The seed of the dither of a compressed image and the values of the parameters of its algorithm, whose numbers are read from records that have no value
+#  indicator
 const ZDITHER0 = "ZDITHER0"
+const ZVAL = "ZVAL"
+const UNMARKEDKEYS = Regex("^($(ZDITHER0)|$(ZVAL)[0-9]+)\$")
 
-#  Whether the mandatory keywords and the seed of the dither of records that have no value indicator are read: the text of the standard reads them as a
+#  Whether the mandatory keywords and the UNMARKEDKEYS of records that have no value indicator are read: the text of the standard reads them as a
 #  lenient read does
 unmarked(::Standard) = silenced()
 unmarked(::FITSv4) = true

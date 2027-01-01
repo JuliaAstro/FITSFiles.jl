@@ -869,6 +869,39 @@
             @test !haskey(hdu.cards, "ZDITHER0")
         end
 
+        @testset "a parameter that has no value indicator" begin
+            path = joinpath(mktempdir(), "p.fits")
+            primary = FITSFiles.HDU(Int16[], missing)
+            io = IOBuffer()
+            write(io, [primary, FITSFiles.HDU(Z, Int16.(reshape(1:1200, 40, 30)))])
+            original = take!(io)
+            data = fits(IOBuffer(original))[2].data
+            function patched(card)
+                bytes = copy(original)
+                first_ = first(findfirst(Vector{UInt8}("ZVAL2   ="), bytes))
+                bytes[first_:first_ + 79] .= codeunits(rpad(card, 80))
+                write(path, bytes)
+            end
+            #  :fitsv4 reads the number of BYTEPIX, as :lenient does, and :cfitsio reads the record as commentary
+            for card in ("ZVAL2                        2", "ZVAL2  2 / bytes")
+                patched(card)
+                logs, hdu = Test.collect_test_logs(() -> fits(path; standard = :fitsv4)[2])
+                @test any(log -> occursin("the record of \"ZVAL2\" has none", log.message), logs)
+                @test !any(log -> occursin("character strings", log.message), logs)
+                @test hdu.data == data == fits(path; standard = :lenient)[2].data
+                @test_throws Exception fits(path)[2].data
+                @test_throws ArgumentError write(IOBuffer(), [primary, hdu]; standard = :fitsv4)
+                io = IOBuffer()
+                write(io, [primary, hdu]; standard = :fitsv4, check = false)
+                @test occursin(rpad(card, 80), String(take!(io)))
+            end
+            #  a record that has no number is commentary, and BYTEPIX is 4
+            patched("ZVAL2  two")
+            for standard in (:fitsv4, :lenient)
+                @test_throws Exception fits(path; standard)[2].data
+            end
+        end
+
         @testset "a file that is read is written as it is" begin
             for name in ("rice_int16", "rice_float32_dither1", "gzip1_float32")
                 original = read(joinpath(dir, name * ".fits"))

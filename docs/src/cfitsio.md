@@ -27,9 +27,9 @@ image (zfl), compressed table (ztab), and random groups (ran).
 
 | | CFITSIO | `:cfitsio` | `:fitsv4` | `:lenient` |
 |:--|--:|--:|--:|--:|
-| Reads the values as written | 545 | 598 | 1298 | 1298 |
+| Reads the values as written | 545 | 598 | 1299 | 1298 |
 | Reads other values | 116 | 46 | 91 | 89 |
-| Does not read | 1065 | 1082 | 337 | 339 |
+| Does not read | 1065 | 1082 | 336 | 339 |
 
 CFITSIO and all three standards agree on 861 of the 1726 files. The three tables that follow have the others.
 
@@ -43,7 +43,6 @@ CFITSIO and all three standards agree on 861 of the 1726 files. The three tables
 | `= ` with no value | `XTENSION` (tab bin heap zim zfl ztab) | fails | fails | **other** ⚠ | **other** |
 | `= ` with no value | `XTENSION` (img); `ZPCOUNT` (ztab); `ZVALn` (zim zfl) | fails | fails | reads ⚠ | reads |
 | `= ` with no value | `THEAP` (ztab) | fails | reads ⚠ | reads ⚠ | reads |
-| no `= ` | `ZVALn` (zim) | fails | fails | fails | reads |
 | no `= ` | `XTENSION` (tab bin heap zim zfl ztab) | fails | fails | **other** ⚠ | **other** |
 | no `= ` | `BITPIX` (all); `GCOUNT` (tab bin heap zim zfl ztab); `NAXIS` (tab bin heap zim zfl ztab ran); `NAXISn`, `TFIELDS` (bin heap zim zfl ztab); `SIMPLE` (pri ran); `TBCOLn` (tab); `XTENSION` (img); `ZBITPIX`, `ZNAXIS`, `ZVALn` (zim zfl); `ZNAXISn` (zim zfl ztab); `ZPCOUNT`, `ZTILELEN` (ztab) | fails | fails | reads ⚠ | reads |
 | no `= ` | `GCOUNT` (img) | fails | reads ⚠ | reads ⚠ | reads |

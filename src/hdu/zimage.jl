@@ -280,7 +280,8 @@ function verify!(::FITSv4, ::Type{ZImage}, cards::Cards, fields::ZImageField)
 end
 
 #  The keywords of the parameters whose values are numbers that are written as character strings, which cfitsio reads as the numbers
-quoted(cards::Cards) = String[card.key for card in cards if occursin(r"^ZVAL\d+$", card.key) && card.value isa AbstractString && numeric(card.value) isa Number]
+quoted(cards::Cards) = String[card.key for card in cards if !commentary(card) && occursin(r"^ZVAL\d+$", card.key) && card.value isa AbstractString &&
+    numeric(card.value) isa Number]
 
 #  The tiles of a compressed image have pixels on each axis
 function untiled(standard::Standard, tile::Tuple)
