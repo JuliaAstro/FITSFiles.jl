@@ -719,6 +719,9 @@ compressedimage(mankeys::AbstractDict, reskeys::AbstractDict) = get(mankeys, "ZI
 #  Whether the data were read with `standard = :lenient`, which reads them with every number that can be understood (see `remembered`)
 lenientread(source::LazyArray) = haskey(source.keywds, :quiet)
 lenientread(::Nothing) = false
+#  Whether the data were read with the text of the standard, whose header is read as that of a lenient read
+checkedread(source::LazyArray) = haskey(source.keywds, :checked)
+checkedread(::Nothing) = false
 
 #  A card as every standard reads it, i.e., with the keyword in upper case and a number that is not in a string
 function numbered(card::Card, extension::AbstractString)

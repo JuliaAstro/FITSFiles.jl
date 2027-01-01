@@ -116,6 +116,37 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		@test_logs fits(IOBuffer(primary("GAIN    =1")); standard = :fitsv4)
 	end
 
+	@testset "a string that has no value indicator is read as one that has" begin
+		primary = FITSFiles.HDU(Int16[], missing)
+		table = FITSFiles.HDU((flux = Float32[1, 2], name = ["ab", "cd"]), Card[Card("EXTNAME", "SCI")])
+		image = FITSFiles.HDU(FITSFiles.Image, Float32[1, 2], Card[Card("BUNIT", "Jy")])
+		#  the record of `key` without its value indicator, with a comment
+		function unmarked(hdu, key)
+			bytes = written([primary, hdu])
+			first_ = first(findfirst(Vector{UInt8}(rpad(key, 8) * "= "), bytes))
+			text = strip(split(String(bytes[first_ + 10:first_ + 79]), "/")[1])
+			bytes[first_:first_ + 79] .= codeunits(rpad(rpad(key, 10) * text * " / a comment", 80))
+			bytes
+		end
+		same(a, b) = a isa NamedTuple ? keys(a) == keys(b) && all(map(==, values(a), values(b))) : a == b
+		#  (the mandatory strings are read with :fitsv4 too, with a warning, and the others only with :lenient)
+		for (hdu, key, standards) in ((table, "XTENSION", (:fitsv4, :lenient)), (table, "TFORM1", (:fitsv4, :lenient)),
+				(table, "TTYPE1", (:lenient,)), (image, "XTENSION", (:fitsv4, :lenient)))
+			bytes = unmarked(hdu, key)
+			for standard in standards
+				hdus, log = logged(bytes; standard)
+				original = logged(written([primary, hdu]); standard)[1]
+				@test typeof(hdus[2]) == typeof(original[2]) && same(hdus[2].data, original[2].data)
+				@test occursin("the record of \"$key\" has none", log) == (standard == :fitsv4)
+				@test written(hdus; check = false) == bytes
+			end
+		end
+		keys_ = FITSFiles.silence(() -> FITSFiles.getreservedkeys(logged(unmarked(table, "EXTNAME"); standard = :lenient)[1][2].cards)[2])
+		@test keys_["EXTNAME"] == "SCI"
+		keys_ = FITSFiles.silence(() -> FITSFiles.getreservedkeys(logged(unmarked(image, "BUNIT"); standard = :lenient)[1][2].cards)[2])
+		@test keys_["BUNIT"] == "Jy"
+	end
+
 	@testset "HIERARCH" begin
 		bytes = primary("HIERARCH eso det.gain = 2.5")
 		hdus, log = logged(bytes)

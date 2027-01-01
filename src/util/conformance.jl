@@ -174,7 +174,10 @@ function verifyrecorded(cards::Cards)
 	algorithm in ZIMAGEALGORITHMS || return nothing
 	recorded = get(RECORDEDPARAMETERS, algorithm, ())
 	names = [uppercase(strip(card.value)) for card in cards if startswith(card.key, "ZNAME") && card.value isa AbstractString]
-	absent = setdiff(recorded, names)
+	#  (a parameter that has no name is that of the place of its value)
+	keys = getreservedkeys(cards)[2]
+	placed = [name for (k, name) in enumerate(recorded) if ismissing(get(keys, "ZNAME$k", missing)) && haskey(keys, "ZVAL$k")]
+	absent = setdiff(recorded, names, placed)
 	isempty(absent) || @warn "$(join(absent, " and ")) of $algorithm $(length(absent) == 1 ? "is" : "are") not in the header, but should be " *
 		"(Sect. 10.4). The default is read."
 	isempty(recorded) && any(card -> occursin(PARAMETERKEY, card.key), cards) &&

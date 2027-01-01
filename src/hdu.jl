@@ -1070,7 +1070,7 @@ function isrootkey(roots::AbstractVector{<:AbstractString}, key::AbstractString)
 end
 
 #  A mandatory keyword, or one of a compression, that is repeated has the value of the first of its cards, as cfitsio reads it, and another has that
-#  of the last. A header that was read with `standard = :lenient` is written (`unchecked`) with the numbers of its mandatory keywords, and of the UNMARKEDKEYS, that
+#  of the last. A header that was read with `standard = :lenient` or :fitsv4 is written (`unchecked`) with the values of its mandatory keywords, and of the UNMARKEDKEYS, that
 #  have no value indicator, which it was read with
 function getreservedkeys(cards::Cards; unchecked::Bool = false)
 	mankeys = Dict{AbstractString, ValueType}()
@@ -1097,9 +1097,8 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 		number = mandatorykey || unmarkable ? recordvalue(text) : nothing
 		#  (these are read from such a record only if it has a number)
 		unmarkable && isnothing(number) && continue
-		#  (a record of a header that is written has a value only if it is the number or the logical of a mandatory keyword)
-		silenced() || !isnothing(number) || mandatorykey && unmarked(governing()) || continue
-		value = something(number, text)
+		mandatorykey || unmarkable || silenced() || continue
+		value = isnothing(number) ? interpret(text) : number
 		mandatorykey && !haskey(mankeys, key) && (mankeys[key] = value)
 		isrootkey(RESERVEDKEYS, key) && !haskey(reskeys, key) && (reskeys[key] = value)
 	end
@@ -1159,8 +1158,8 @@ function keyed(card::Card{Invalid}, cards::Cards, j::Integer)
 end
 
 #  Whether the header of the data may have the numbers of such records: that of data that are not read yet says whether it was read with
-#  `standard = :lenient`, and data that are in memory, e.g., random groups that are read, do not say
-recorded(source) = lenientread(source)
+#  `standard = :lenient` or :fitsv4, and data that are in memory, e.g., random groups that are read, do not say
+recorded(source) = lenientread(source) || checkedread(source)
 recorded(::Nothing) = true
 
 #  The seed of the dither of a compressed image and the values of the parameters of its algorithm, whose numbers are read from records that have no value
@@ -1179,6 +1178,12 @@ function recordvalue(text)
 	text isa AbstractString || return nothing
 	body = strip(first(split(text, '/'; limit = 2)))
 	body == "T" ? true : body == "F" ? false : quotednumber(body)
+end
+
+#  The value of the text of a record that has no value indicator, which is read as that of a record that has one
+function interpret(text::AbstractString)
+	parsed = parsevaluecomment(Value, text; standard = Lenient(), units = false)
+	isnothing(parsed) ? text : first(parsed)
 end
 
 #  The first keyword of a header says whether it is that of the primary HDU or of an extension (Sects. 4.4.1.1 and 4.4.1.2), as cfitsio takes it

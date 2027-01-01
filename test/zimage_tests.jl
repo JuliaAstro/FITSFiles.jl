@@ -900,6 +900,26 @@
             for standard in (:fitsv4, :lenient)
                 @test_throws Exception fits(path; standard)[2].data
             end
+            #  a name that has no value indicator is read as a string by :lenient, and is that of the place of its value for :fitsv4
+            function renamed(key, card)
+                bytes = copy(original)
+                first_ = first(findfirst(Vector{UInt8}(rpad(key, 8) * "= "), bytes))
+                bytes[first_:first_ + 79] .= codeunits(rpad(card, 80))
+                write(path, bytes)
+                bytes
+            end
+            for (key, card) in (("ZNAME2", "ZNAME2    'BYTEPIX'"), ("ZNAME2", "ZNAME2    'BYTEPIX' / name"),
+                    ("ZNAME2", "COMMENT"), ("ZCMPTYPE", "ZCMPTYPE  'RICE_1  '"))
+                bytes = renamed(key, card)
+                for standard in (:fitsv4, :lenient)
+                    logs, hdu = Test.collect_test_logs(() -> fits(path; standard)[2])
+                    @test hdu.data == data
+                    @test !any(log -> occursin("The default is read", log.message), logs)
+                    io = IOBuffer()
+                    write(io, [primary, hdu]; check = false)
+                    @test occursin(rpad(card, 80), String(take!(io)))
+                end
+            end
         end
 
         @testset "a file that is read is written as it is" begin
