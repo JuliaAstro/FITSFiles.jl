@@ -909,7 +909,8 @@
                 bytes
             end
             for (key, card) in (("ZNAME2", "ZNAME2    'BYTEPIX'"), ("ZNAME2", "ZNAME2    'BYTEPIX' / name"),
-                    ("ZNAME2", "COMMENT"), ("ZCMPTYPE", "ZCMPTYPE  'RICE_1  '"))
+                    ("ZNAME2", "COMMENT"), ("ZCMPTYPE", "ZCMPTYPE  'RICE_1  '"),
+("TTYPE1", "TTYPE1    'COMPRESSED_DATA'"))
                 bytes = renamed(key, card)
                 for standard in (:fitsv4, :lenient)
                     logs, hdu = Test.collect_test_logs(() -> fits(path; standard)[2])

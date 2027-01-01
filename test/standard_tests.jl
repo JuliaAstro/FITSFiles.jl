@@ -129,9 +129,9 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			bytes
 		end
 		same(a, b) = a isa NamedTuple ? keys(a) == keys(b) && all(map(==, values(a), values(b))) : a == b
-		#  (the mandatory strings are read with :fitsv4 too, with a warning, and the others only with :lenient)
+		#  (the mandatory strings and the names of the columns are read with :fitsv4 too, with a warning)
 		for (hdu, key, standards) in ((table, "XTENSION", (:fitsv4, :lenient)), (table, "TFORM1", (:fitsv4, :lenient)),
-				(table, "TTYPE1", (:lenient,)), (image, "XTENSION", (:fitsv4, :lenient)))
+				(table, "TTYPE1", (:fitsv4, :lenient)), (image, "XTENSION", (:fitsv4, :lenient)))
 			bytes = unmarked(hdu, key)
 			for standard in standards
 				hdus, log = logged(bytes; standard)

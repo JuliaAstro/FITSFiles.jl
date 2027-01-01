@@ -24,7 +24,7 @@ table that are not changed are written as the bytes that they were read from.
 | | `:cfitsio` | `:fitsv4` |
 |:--|:--|:--|
 | Keyword in lower case, number with a lower case exponent, tab, string without a closing quote | is read | is a warning, and is read as `:lenient` reads it |
-| `KEY     =1`, with no space after `=` | is 1 | is commentary text; a mandatory keyword, `ZDITHER0` or `ZVALn`, e.g., `NAXIS1  =4` or `NAXIS1     4`, is read with a warning, as that of a record with `= ` is |
+| `KEY     =1`, with no space after `=` | is 1 | is commentary text; a mandatory keyword, `TTYPEn`, `ZDITHER0` or `ZVALn`, e.g., `NAXIS1  =4` or `NAXIS1     4`, is read with a warning, as that of a record with `= ` is |
 | Tab in the keyword field, e.g., after `KEY` | is a space, with a warning | is a warning, and is read as `:lenient` reads it |
 | Control character or byte that is not ASCII in a keyword field, e.g., `DÉTE` | is part of the name, with a warning, and is written only with `check = false` | is a warning, and is read as `:lenient` reads it |
 | NUL in a keyword field, or such a byte after the eighth of a name | is a warning, and is not used | is a warning, and is read as `:lenient` reads it |

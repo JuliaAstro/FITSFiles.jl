@@ -1093,11 +1093,11 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false)
 	for j in records
 		key, text = cards[j].key, joinvalue(cards, j)
 		mandatorykey = isrootkey(MANDATORYKEYS, key)
-		unmarkable = occursin(UNMARKEDKEYS, key)
-		number = mandatorykey || unmarkable ? recordvalue(text) : nothing
+		numbered_ = occursin(UNMARKEDNUMBERS, key)
+		number = mandatorykey || numbered_ ? recordvalue(text) : nothing
 		#  (these are read from such a record only if it has a number)
-		unmarkable && isnothing(number) && continue
-		mandatorykey || unmarkable || silenced() || continue
+		numbered_ && isnothing(number) && continue
+		mandatorykey || occursin(UNMARKEDKEYS, key) || silenced() || continue
 		value = isnothing(number) ? interpret(text) : number
 		mandatorykey && !haskey(mankeys, key) && (mankeys[key] = value)
 		isrootkey(RESERVEDKEYS, key) && !haskey(reskeys, key) && (reskeys[key] = value)
@@ -1162,11 +1162,16 @@ end
 recorded(source) = lenientread(source) || checkedread(source)
 recorded(::Nothing) = true
 
-#  The seed of the dither of a compressed image and the values of the parameters of its algorithm, whose numbers are read from records that have no value
-#  indicator
+#  The keywords that are not mandatory and are read from records that have no value indicator: the names of the columns, and the seed of the dither of a
+#  compressed image and the values of the parameters of its algorithm, which are read only if the record has a number
+const TTYPE = "TTYPE"
 const ZDITHER0 = "ZDITHER0"
 const ZVAL = "ZVAL"
-const UNMARKEDKEYS = Regex("^($(ZDITHER0)|$(ZVAL)[0-9]+)\$")
+const UNMARKEDNUMBERS = Regex("^($(ZDITHER0)|$(ZVAL)[0-9]+)\$")
+const UNMARKEDKEYS = Regex("^($(ZDITHER0)|($(TTYPE)|$(ZVAL))[0-9]+)\$")
+
+#  Whether the text of a record that has no value indicator is the value of such a keyword
+unmarkable(key::AbstractString, text) = occursin(UNMARKEDKEYS, key) && !(occursin(UNMARKEDNUMBERS, key) && isnothing(recordvalue(text)))
 
 #  Whether the mandatory keywords and the UNMARKEDKEYS of records that have no value indicator are read: the text of the standard reads them as a
 #  lenient read does
