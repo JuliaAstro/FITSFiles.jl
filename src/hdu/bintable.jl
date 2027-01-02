@@ -383,7 +383,9 @@ end
 
 #  The keywords of a binary table (Sect. 7.3)
 const BINTABLETYPES = merge(COMMONTYPES, FIELDTYPES, Dict{String, Tuple}("THEAP" => (Integer => AsHeap(),), "TNULLn" => INTEGER, "INHERIT" => LOGICAL,
-    "ZIMAGE" => LOGICAL, "ZTABLE" => LOGICAL))
+    "ZIMAGE" => LOGICAL, "ZTABLE" => LOGICAL,
+    #  the directives of the compression of the table (Sect. 10.3.3)
+    "FZTILELN" => (Integer => Used(),), "FZALGOR" => TEXT, "FZALGn" => TEXT))
 keywords(::Type{Bintable}) = BINTABLETYPES
 
 verifytime(::Type{Bintable}, cards) = verifytime(cards; table = true)

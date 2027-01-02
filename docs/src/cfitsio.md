@@ -27,16 +27,16 @@ image (zfl), compressed table (ztab), and random groups (ran).
 
 | | CFITSIO | `:cfitsio` | `:fitsv4` | `:lenient` |
 |:--|--:|--:|--:|--:|
-| Reads the values as written | 545 | 594 | 1338 | 1338 |
+| Reads the values as written | 545 | 594 | 1339 | 1339 |
 | Reads other values | 116 | 46 | 76 | 76 |
-| Does not read | 1065 | 1086 | 312 | 312 |
+| Does not read | 1065 | 1086 | 311 | 311 |
 
-CFITSIO and all three standards agree on 839 of the 1726 files. The three tables that follow have the others.
+CFITSIO and all three standards agree on 838 of the 1726 files. The three tables that follow have the others.
 
 `:fitsv4` reads an unaltered compressed floating-point image of CFITSIO with other values than CFITSIO, since the text of the Standard uses other random numbers
 ([Compression](compression.md)). For that type, "reads" of `:fitsv4` means the values that it reads of the unaltered file.
 
-## CFITSIO does not read, and a standard of FITSFiles does (778 files)
+## CFITSIO does not read, and a standard of FITSFiles does (779 files)
 
 | The record | Keywords (HDU types) | CFITSIO | `:cfitsio` | `:fitsv4` | `:lenient` |
 |:--|:--|:--|:--|:--|:--|
@@ -48,7 +48,7 @@ CFITSIO and all three standards agree on 839 of the 1726 files. The three tables
 | record removed | `TFIELDS` (tab bin heap ztab) | fails | fails | **other** ⚠ | **other** |
 | record removed | `GCOUNT`, `PCOUNT` (tab bin heap zim zfl ztab); `ZPCOUNT` (ztab); `ZVALn` (zim zfl) | fails | fails | reads ⚠ | reads |
 | second copy, with another value, **before** it | `NAXISn` (pri img tab bin heap zfl ran); `SIMPLE` (ran); `XTENSION` (tab bin heap zim zfl ztab) | fails | fails | **other** ⚠ | **other** |
-| second copy, with another value, **before** it | `BITPIX`, `PCOUNT` (tab bin heap zim zfl ztab); `GCOUNT` (bin heap zim zfl ztab); `SIMPLE` (pri); `XTENSION` (img) | fails | fails | reads ⚠ | reads |
+| second copy, with another value, **before** it | `BITPIX`, `GCOUNT`, `PCOUNT` (tab bin heap zim zfl ztab); `SIMPLE` (pri); `XTENSION` (img) | fails | fails | reads ⚠ | reads |
 | second copy, with another value, **before** it | `TFORMn` (tab ztab); `ZFORMn`, `ZNAXISn` (ztab) | fails | reads ⚠ | reads ⚠ | reads |
 | second copy, with another value, **after** it | `BITPIX`, `NAXIS`, `NAXISn` (all); `GCOUNT`, `PCOUNT` (tab bin heap zim zfl ztab); `SIMPLE` (pri ran); `XTENSION` (img tab bin heap zim zfl ztab) | fails | fails | reads ⚠ | reads |
 | second copy, with another value, **after** it | `TBCOLn` (tab); `TFORMn` (tab bin heap zim zfl ztab) | fails | reads ⚠ | reads ⚠ | reads |

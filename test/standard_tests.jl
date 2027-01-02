@@ -1565,4 +1565,125 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		end
 		@test !occursin(message, logged(written(plain; checksum = true); standard = :fitsv4)[2])
 	end
+
+	#  the bytes with the cards added before the last END, whose header has room for them
+	function added(bytes, images...)
+		start = first(findlast(Vector{UInt8}(card("END")), bytes))
+		out = copy(bytes)
+		out[start:start + 80 * length(images) + 79] .= codeunits(join(card.((images..., "END"))))
+		out
+	end
+
+	#  the value of the card of `key` in the bytes, without its comment
+	function valueof_(bytes, key)
+		start = first(findfirst(Vector{UInt8}(rpad(key, 8) * "= "), bytes))
+		strip(first(split(String(bytes[start + 10:start + 79]), '/')))
+	end
+
+	@testset "the mandatory keywords of the compressed types are in fixed format" begin
+		images = written([HDU(Int16[], missing), HDU(ZImage, Int16[1 2; 3 4])])
+		table = written([HDU(Int16[], missing), HDU(ZTable, (a = Int32[1, 2],))])
+		for (bytes, keys) in ((images, ("ZIMAGE", "ZBITPIX", "ZNAXIS", "ZNAXIS1", "ZNAXIS2", "ZCMPTYPE")),
+				(table, ("ZTABLE", "ZTILELEN", "ZNAXIS1", "ZNAXIS2", "ZPCOUNT", "ZFORM1", "ZCTYP1"))), key in keys
+			value = valueof_(bytes, key)
+			altered = changed(bytes, key, rpad(key, 8) * (startswith(value, "'") ? "=    " : "= ") * value)
+			message = "The value of $key is not in fixed format"
+			@test !occursin("fixed format", logged(bytes; standard = :fitsv4)[2])
+			for standard in (:cfitsio, :fitsv4)
+				hdus, log = logged(altered; standard)
+				@test occursin(message, log)
+				@test_throws message written(hdus)
+				@test written(hdus; check = false) == altered
+			end
+			@test isempty(logged(altered; standard = :lenient)[2])
+		end
+	end
+
+	@testset "shuffled logical, bit, and character columns are warned about by :fitsv4" begin
+		message = "columns must not be shuffled"
+		fixed = (a = ["ab", "cd"], l = [true, false], x = [trues(3), falses(3)])
+		#  (the arrays of a column in the heap are read only by the standard that wrote them)
+		arrays = (v = [[true], [true, false]],)
+		for (columns, writes, others) in ((fixed, :cfitsio, (:cfitsio, :lenient)), (arrays, :fitsv4, (:lenient,)))
+			bytes = written([HDU(Int16[], missing), HDU(ZTable, columns)]; standard = writes)
+			@test !occursin(message, logged(bytes; standard = :fitsv4)[2])
+			for j in 1:length(columns)
+				altered = changed(bytes, "ZCTYP$j", str("ZCTYP$j", "GZIP_2"))
+				hdus, log = logged(altered; standard = :fitsv4)
+				@test occursin("ZCTYP$j is 'GZIP_2'", log) && occursin(message, log)
+				@test getproperty(hdus[2].data, keys(columns)[j]) == columns[j]
+				@test written(hdus; check = false) == altered
+				for standard in others
+					hdus, log = logged(altered; standard)
+					@test !occursin(message, log) && getproperty(hdus[2].data, keys(columns)[j]) == columns[j]
+				end
+			end
+		end
+		#  the bytes of the numbers are what GZIP_2 is for
+		numbers = written([HDU(Int16[], missing), HDU(ZTable, (i = Int16[1, 2], f = Float32[1, 2]); compression = "GZIP_2")])
+		@test !occursin(message, logged(numbers; standard = :fitsv4)[2])
+	end
+
+	@testset "a badly formed date of another DATE keyword is warned about by :fitsv4" begin
+		for (key, value) in (("DATEXYZ", "2020-13-45"), ("DATE-MAP", "2020/01/01"), ("DATEMOD", "2020-1-1"))
+			bytes = primary(str(key, value))
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test occursin("$key must be a date", log) && written(hdus; check = false) == bytes
+			@test isempty(logged(bytes; standard = :cfitsio)[2]) && isempty(logged(bytes; standard = :lenient)[2])
+		end
+		#  a date of a form of DATE-OBS, and a value that has no date in it
+		for value in ("2020-01-31", "2020-01-31T01:02:03", "31/12/99", "yesterday", "version 1.2")
+			@test isempty(logged(primary(str("DATEXYZ", value)); standard = :fitsv4)[2])
+		end
+		#  a compressed HDU is warned about once
+		bytes = added(written([HDU(Int16[], missing), HDU(ZImage, Int16[1 2; 3 4])]), str("DATEXYZ", "2020-13-45"))
+		@test count("DATEXYZ must be a date", logged(bytes; standard = :fitsv4)[2]) == 1
+	end
+
+	@testset "a wrong ZTENSION or ZSIMPLE is warned about by :fitsv4" begin
+		data = Int16[1 2; 3 4]
+		image = written([HDU(Int16[], missing), HDU(ZImage, data)])
+		primary_ = written([HDU(Int16[], missing), HDU(ZImage, data, Card[Card("ZSIMPLE", true)])])
+		for (bytes, message) in ((added(image, str("ZTENSION", "TABLE")), "ZTENSION is \"TABLE\""),
+				(changed(primary_, "ZSIMPLE", val("ZSIMPLE", "F")), "ZSIMPLE is F"))
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test occursin(message, log) && hdus[2].data == data && written(hdus; check = false) == bytes
+			for standard in (:cfitsio, :lenient)
+				@test !occursin(message, logged(bytes; standard)[2])
+			end
+		end
+		for name in ("IMAGE", "IUEIMAGE")
+			@test !occursin("ZTENSION", logged(added(image, str("ZTENSION", name)); standard = :fitsv4)[2])
+		end
+	end
+
+	@testset "a directive of the compression of the wrong type is warned about" begin
+		bytes = written([HDU(Int16[], missing), HDU(Bintable, (a = Int32[1, 2],))])
+		for (key, image) in (("FZTILELN", str("FZTILELN", "x")), ("FZALGOR", val("FZALGOR", 5)), ("FZALG1", val("FZALG1", 5)))
+			altered = added(bytes, image)
+			for standard in (:cfitsio, :fitsv4)
+				hdus, log = logged(altered; standard)
+				@test occursin("$key must be", log) && hdus[2].data.a == [1, 2]
+				@test written(hdus; check = false) == altered
+			end
+			@test isempty(logged(altered; standard = :lenient)[2])
+		end
+		right = added(bytes, val("FZTILELN", 2), str("FZALGOR", "RICE_1"), str("FZALG1", "GZIP_1"))
+		@test isempty(logged(right; standard = :fitsv4)[2])
+	end
+
+	@testset "a GCOUNT of an ASCII table that is not 1 is read as 1, but not by :cfitsio" begin
+		x = Int32.(1:2000)
+		bytes = written([HDU(Int16[], missing), HDU(Table, (a = x,)), HDU(Image, Int16[1, 2])])
+		for count_ in (0, 2)
+			altered = changed(bytes, "GCOUNT", val("GCOUNT", count_))
+			@test_throws "GCOUNT must be the integer 1, but its value is $count_." logged(altered)
+			hdus, log = logged(altered; standard = :fitsv4)
+			@test occursin("GCOUNT must be the integer 1, but its value is $count_. It is read as 1.", log)
+			@test length(hdus) == 3 && hdus[2].data.a == x && hdus[3].data == Int16[1, 2]
+			@test written(hdus; check = false) == altered
+			hdus, log = logged(altered; standard = :lenient)
+			@test isempty(log) && length(hdus) == 3 && hdus[2].data.a == x && hdus[3].data == Int16[1, 2]
+		end
+	end
 end

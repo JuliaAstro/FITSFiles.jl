@@ -794,14 +794,15 @@ end
         data = (a = Int32.(1:40),)
         made(key, value; kwds...) = HDU(ZTable, data, Card{<:Any}[Card(key, value)]; kwds...)
         for (key, value) in (("FZALGOR", "NONE"), ("FZALG1", "PLIO_1"), ("FZALGOR", 3), ("FZTILELN", 0), ("FZTILELN", true), ("FZTILELN", "many"))
-            hdu = @test_logs (:warn, r"disregarded") made(key, value)
+            #  (a value of the wrong type is warned about as the value of its keyword too)
+            hdu = @test_logs (:warn, r"disregarded") match_mode = :any made(key, value)
             @test hdu.cards["ZCTYP1"] == "RICE_1" && hdu.cards["ZTILELEN"] == 40
         end
         #  cfitsio has GZIP for GZIP_1, and reads a number that is a string
         @test (@test_logs min_level = FITSFiles.Logging.Warn made("FZALGOR", "GZIP")).cards["ZCTYP1"] == "GZIP_1"
-        @test (@test_logs min_level = FITSFiles.Logging.Warn made("FZTILELN", "10")).cards["ZTILELEN"] == 10
+        @test (@test_logs (:warn, r"FZTILELN must be an integer") made("FZTILELN", "10")).cards["ZTILELEN"] == 10
         @test (@test_logs (:warn, r"disregarded") made("FZALGOR", "GZIP"; standard = :fitsv4)).cards["ZCTYP1"] == "RICE_1"
-        @test (@test_logs (:warn, r"disregarded") made("FZTILELN", "10"; standard = :fitsv4)).cards["ZTILELEN"] == 40
+        @test (@test_logs (:warn, r"FZTILELN must be an integer") (:warn, r"disregarded") made("FZTILELN", "10"; standard = :fitsv4)).cards["ZTILELEN"] == 40
     end
 
     @testset "rows of a compressed table that are after its tiles (Sect. 10.3.1)" begin

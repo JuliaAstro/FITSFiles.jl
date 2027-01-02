@@ -90,6 +90,11 @@ table that are not changed are written as the bytes that they were read from.
 | `CHECKSUM` or `DATASUM` in only some of the HDUs of a file | is read | is a warning |
 | Field of a table with no `TTYPEn`, or a name of other characters than letters, digits, and underscores | is read; an ASCII table has a warning of the characters | is a warning |
 | `BSCALE` or `BZERO` of floating-point data | is read | is a warning |
+| Mandatory keyword of a compressed image or table that is not in fixed format, e.g., `ZBITPIX = 16` | is a warning | is a warning |
+| `FZTILELN` that is not an integer, `FZALGOR` or `FZALGn` that is not a string | is a warning | is a warning |
+| `ZCTYPn = 'GZIP_2'`, which shuffles bytes, of a logical, bit, or character column | is read | is a warning |
+| Keyword such as `DATE-MAP` whose value has a date of another form than that of `DATE-OBS` | is read | is a warning |
+| `ZTENSION` other than `IMAGE` or `IUEIMAGE`, `ZSIMPLE = F` | is read | is a warning |
 
 The mandatory keywords of each HDU must all be present, in order, and in fixed format (Sects. 4.4 and 7). A header without one that the data cannot be
 read without is an error. Other departures are warnings, and errors when written, unless `check = false`. The values of the columns of a table that are

@@ -281,7 +281,7 @@ function verify!(standard::Standard, ::Type{Table}, cards::Cards, mankeys::Abstr
     verifysize(Table, mankeys)
     #  An ASCII table has a single table and no heap (Sect. 7.2.1)
     settle!(mankeys, "PCOUNT", 0, "the integer 0")
-    verifyvalue(mankeys, "GCOUNT", 1:1, "the integer 1")
+    settle!(mankeys, "GCOUNT", 1, "the integer 1")
     #  The number of fields and the first columns of the fields are integers (Sect. 7.2.1), and the scale, the zero, and the minimum and
     #  maximum values are numbers (Sect. 7.2.2), which the values of the fields are made of
     verifyfields!(Table, cards, mankeys; created)

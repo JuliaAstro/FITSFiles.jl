@@ -23,6 +23,16 @@ const NAMEFORM = Regex("^[" * NAMECHARACTERS * "]+\$")
 #  The keywords of the scale and the zero, which are not recommended for floating-point data (Sect. 5.3)
 const SCALINGKEYS = ("BSCALE", "BZERO")
 
+#  The algorithm that shuffles the bytes of the values, and the extension names of the images that are compressed (Appendix F)
+const SHUFFLEDALGORITHM = "GZIP_2"
+const IMAGENAMES = ("IMAGE", "IUEIMAGE")
+
+#  A keyword that begins with DATE, and a value that has a date in it (Sect. 4.4.2.2)
+const DATEPREFIX = "DATE"
+const DATENUMBER = "[0-9]+"
+const DATEMARK = "[-/]"
+const DATELIKE = Regex(join((DATENUMBER, DATENUMBER, DATENUMBER), DATEMARK))
+
 #  The parameters of the algorithms that should be in the header (Tables 37 and 39)
 const RECORDEDPARAMETERS = Dict("RICE_1" => ("BLOCKSIZE", "BYTEPIX"), "HCOMPRESS_1" => ("SCALE",))
 const PARAMETERKEY = r"^Z(NAME|VAL)[1-9][0-9]*$"
@@ -44,7 +54,18 @@ function conform(::FITSv4, type::Type, cards::Cards, mankeys::AbstractDict)
 	verifyscale(cards)
 	verifyreference(cards)
 	verifyindexed(cards, mankeys)
+	verifydates(cards)
 	verifyfields(type, cards, mankeys)
+end
+
+#  The dates of the keywords that the table of types does not have (see `COMMONTYPES`) have the forms of DATE-OBS too
+function verifydates(cards::Cards)
+	for card in cards
+		startswith(card.key, DATEPREFIX) && !haskey(COMMONTYPES, card.key) || continue
+		value = card.value
+		value isa AbstractString && occursin(DATELIKE, value) && !conforms(Datetime, value) &&
+			@problem "$(complaint(card.key, Datetime, value)). It is read as it is."
+	end
 end
 
 #  The text of the card of a keyword, or nothing if the header does not have it with a string
@@ -192,6 +213,7 @@ end
 function verifyfields(type::Type{ZTable}, cards::Cards, mankeys::AbstractDict)
 	verifylimits(type, cards, mankeys)
 	verifynamed(type, cards, mankeys)
+	verifyshuffled(cards, mankeys)
 	count = get(cards, "ZPCOUNT", 0)
 	count isa Integer && count != 0 || return haskey(cards, "ZTHEAP") &&
 		@warn "ZTHEAP should not be in the header of a table that had no heap (Sect. 10.3.4). It is read as it is."
@@ -199,9 +221,31 @@ function verifyfields(type::Type{ZTable}, cards::Cards, mankeys::AbstractDict)
 		@problem "ZPCOUNT is $count, but no field of the table is a variable-length array, so it had no heap (Sect. 10.3.1). It is read as it is."
 end
 
+#  The bytes of logical, bit, and character columns are not shuffled
+function verifyshuffled(cards::Cards, mankeys::AbstractDict)
+	for j in 1:get(mankeys, "TFIELDS", 0)
+		algorithm = stringcard(cards, "ZCTYP$j")
+		form = something(stringcard(cards, "ZFORM$j"), "")
+		!isnothing(algorithm) && uppercase(algorithm) == SHUFFLEDALGORITHM && fieldletter(Bintable, form) in UNORDEREDFORMS &&
+			@problem "ZCTYP$j is '$SHUFFLEDALGORITHM', but column $j has the format $(repr(form)), and the bytes of logical, bit, and character " *
+				"columns must not be shuffled (Sect. 10.4.2). It is read as it is."
+	end
+end
+
+#  The keywords of the original header are those of an image, whose SIMPLE is T (Sect. 10.1.2)
+function verifyoriginal(cards::Cards)
+	name = stringcard(cards, "ZTENSION")
+	isnothing(name) || name in IMAGENAMES ||
+		@problem "ZTENSION is $(repr(name)), but the image that was compressed was an IMAGE extension (Sect. 10.1.2). It is read as it is."
+	get(cards, "ZSIMPLE", true) === false &&
+		@problem "ZSIMPLE is F, but SIMPLE of a primary array is T (Sects. 4.4.1.1 and 10.1.2). It is read as it is."
+	nothing
+end
+
 #  The parameters of the algorithm, and the type of the bytes of the tiles (Sects. 10.1.3 and 10.4)
 function verifyfields(::Type{ZImage}, cards::Cards, mankeys::AbstractDict)
 	verifyrecorded(cards)
+	verifyoriginal(cards)
 	verifyfloating(cards, "ZBITPIX")
 	for j in 1:get(mankeys, "TFIELDS", 0)
 		stringcard(cards, "TTYPE$j") == "COMPRESSED_DATA" || continue

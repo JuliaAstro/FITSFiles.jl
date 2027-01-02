@@ -1084,7 +1084,8 @@ function verifymandatory(type::Type, cards::Cards, mankeys::AbstractDict, reskey
 	haskey(mankeys, isempty(list.ordered) ? "XTENSION" : entryname(first(list.ordered))) || return nothing
 	ordered = presentkeywords(list.ordered, list, mankeys, reskeys, cards)
 	others = presentkeywords(list.others, list, mankeys, reskeys)
-	isempty(list.ordered) && return nothing
+	#  (a compressed HDU has no keywords that are first, but those that it has are in fixed format too)
+	isempty(list.ordered) && return verifyfixed(cards, [others; [card.key for card in cards if indexed(uppercase(card.key)) in get(list, :fixed, ())]])
 	#  (a keyword that is missing is reported above, and is not in the order)
 	filter!(key -> haskey(cards, key), ordered)
 	names = [endswith(entryname(entry), "n") ? "the $(entryname(entry))" : entryname(entry) for entry in list.ordered]
