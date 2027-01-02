@@ -1750,4 +1750,32 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		@test written(hdus; check = false) == altered
 		@test isempty(logged(altered; standard = :lenient)[2])
 	end
+
+	@testset "the formats of the columns of a compressed image are checked by :fitsv4" begin
+		pixels = Float32[mod(37i + 11j^2, 101) for i in 1:64, j in 1:4]
+		bytes = written([HDU(Int16[], missing), HDU(ZImage, pixels; standard = :fitsv4)]; standard = :fitsv4)
+		@test isempty(logged(bytes; standard = :fitsv4)[2])
+		#  scales of other formats of the same width are read as the formats say, and the file is written back only with check = false
+		for (key, number, name, form) in (("TFORM2", 2, "ZSCALE", "1K"), ("TFORM2", 2, "ZSCALE", "2E"), ("TFORM3", 3, "ZZERO", "1K"), ("TFORM3", 3, "ZZERO", "2E"))
+			altered = changed(bytes, key, str(key, form))
+			hdus, log = logged(altered; standard = :fitsv4)
+			@test occursin("$name has the format \"$form\"", log) && written(hdus; check = false) == altered
+			@test_throws "$name has the format" written(hdus)
+			for standard in (:cfitsio, :lenient)
+				@test !occursin("has the format", logged(altered; standard)[2])
+			end
+		end
+		checked(name, form) = FITSFiles.verifycolumns(Card[Card("TTYPE1", name), Card("TFORM1", form)], Dict("TFIELDS" => 1))
+		for (name, right, wrong) in (("COMPRESSED_DATA", ("1PB(10)", "1QI(10)", "1PJ"), ("1D", "1PE(3)", "1PK")),
+				("ZSCALE", ("D", "1D", "1E"), ("1K", "2D", "1PD(1)", "0D")), ("ZZERO", ("1D", "E"), ("1J", "2E")),
+				("ZBLANK", ("1B", "1I", "1J", "K"), ("1D", "2J", "1PJ(1)")), ("zblank", ("1J",), ("1E",)),
+				("NULL_PIXEL_MASK", ("1PB(5)", "PI", "1QJ(5)", "8B", "100B"), ("1J", "B", "1PE(3)", "1D")), ("OTHER", ("1D", "8A"), ()))
+			for form in right
+				@test_logs checked(name, form)
+			end
+			for form in wrong
+				@test_logs (:warn, Regex("^$(uppercase(name)) has the format")) checked(name, form)
+			end
+		end
+	end
 end

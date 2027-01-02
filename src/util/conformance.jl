@@ -24,7 +24,23 @@ const ALGORITHMKEY = Regex("^FZALG(OR|" * INDEXDIGITS * ")\$")
 #  The formats of the fields whose values are not ordered numbers
 const UNORDEREDFORMS = ("A", "L", "X")
 const VARIABLEFORM = r"^ *[0-9]*[PQ]"
-const BYTEFORMS = ("B", "I", "J")
+#  The formats of the columns of a compressed image (Sect. 10.1.3): the repeat count of one value, and that of an array, which is a descriptor or more than one
+const ONCE = "^1?"
+const ARRAY = "^([01]?[PQ]|[2-9]|[1-9][0-9]+)"
+const BYTELETTERS = "[BIJ]"
+const INTEGERLETTERS = "[BIJK]"
+const FLOATLETTERS = "[ED]"
+const BYTEARRAYS = Regex("^[0-9]*[PQ]?" * BYTELETTERS)
+const ONEFLOAT = Regex(ONCE * FLOATLETTERS)
+const ONEINTEGER = Regex(ONCE * INTEGERLETTERS)
+const INTEGERARRAYS = Regex(ARRAY * INTEGERLETTERS)
+const FLOATCOLUMN = (ONEFLOAT, "its values are floating-point numbers, of the type E or D, one for a tile")
+const COLUMNFORMS = Dict{String, Tuple{Regex, String}}(
+	"COMPRESSED_DATA" => (BYTEARRAYS, "its arrays are of the type B, I, or J"),
+	"ZSCALE" => FLOATCOLUMN,
+	"ZZERO" => FLOATCOLUMN,
+	"ZBLANK" => (ONEINTEGER, "its values are integers, of the type B, I, J, or K, one for a tile"),
+	"NULL_PIXEL_MASK" => (INTEGERARRAYS, "its arrays are of the type B, I, J, or K"))
 #  The characters that the names of the fields should be made of (Sects. 7.2.2 and 7.3.2)
 const NAMECHARACTERS = "A-Za-z0-9_"
 const NAMEFORM = Regex("^[" * NAMECHARACTERS * "]+\$")
@@ -285,16 +301,22 @@ function verifyoriginal(cards::Cards)
 	nothing
 end
 
-#  The parameters of the algorithm, and the type of the bytes of the tiles (Sects. 10.1.3 and 10.4)
+#  The parameters of the algorithm, and the formats of the columns of the tiles (Sects. 10.1.3 and 10.4)
 function verifyfields(::Type{ZImage}, cards::Cards, mankeys::AbstractDict)
 	verifyrecorded(cards)
 	verifyoriginal(cards)
 	verifyfloating(cards, "ZBITPIX")
+	verifycolumns(cards, mankeys)
+end
+
+#  The names of the columns are read in either case
+function verifycolumns(cards::Cards, mankeys::AbstractDict)
 	for j in 1:get(mankeys, "TFIELDS", 0)
-		stringcard(cards, "TTYPE$j") == "COMPRESSED_DATA" || continue
+		name = uppercase(something(stringcard(cards, "TTYPE$j"), ""))
+		haskey(COLUMNFORMS, name) || continue
+		pattern, meaning = COLUMNFORMS[name]
 		form = something(stringcard(cards, "TFORM$j"), "")
-		fieldletter(Bintable, form) in BYTEFORMS ||
-			@problem "COMPRESSED_DATA has the format $(repr(form)), but its arrays are of the type B, I, or J (Sect. 10.1.3). It is read as it is."
+		occursin(pattern, form) || @problem "$name has the format $(repr(form)), but $meaning (Sect. 10.1.3). It is read as it is."
 	end
 end
 
