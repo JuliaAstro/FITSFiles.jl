@@ -1906,4 +1906,18 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			@test written(hdus; check = false) == bytes
 		end
 	end
+
+	@testset "a card that cannot be read takes a new value with its comment" begin
+		card_ = with_logger(() -> parse(Card, card("KEY     =  1 2 / twice")), NullLogger())
+		@test card_ isa Card{Invalid}
+		@test FITSFiles.setvalue!(card_, card_.value) === card_
+		changed = FITSFiles.setvalue!(card_, 3)
+		@test !(changed isa Card{Invalid}) && changed.key == "KEY" && changed.value == 3
+	end
+
+	@testset "a scale that is not a number, of a record that the standard does not have, is left out of an HDU that is made" begin
+		cards = [with_logger(() -> parse(Card, card("bzero   = 'abc'")), NullLogger())]
+		hdu = @test_logs (:warn, r"The record of BZERO .* so it is left out") match_mode = :any HDU(Int16[1, 2], cards; standard = :fitsv4)
+		@test !haskey(hdu.cards, "BZERO")
+	end
 end

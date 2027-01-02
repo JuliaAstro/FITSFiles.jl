@@ -1106,7 +1106,7 @@ function getreservedkeys(cards::Cards; unchecked::Bool = false, every::Bool = fa
 			(unmarked(governing()) || unchecked || every) && push!(records, j)
 			continue
 		end
-		key, value = keyed(card, cards, j)
+		key, value = card.key, joinvalue(cards, j)
 		mandatorykey = isrootkey(MANDATORYKEYS, key)
 		first_ = mandatorykey || occursin(ZCOMPRESSIONKEYS, key)
 		mandatorykey && haskey(mankeys, key) && push!(others, key => value)
@@ -1157,7 +1157,7 @@ function chosencopies(cards::Cards)
 	found, differing = Dict{String, Int}(), Set{String}()
 	for (j, card) in enumerate(cards)
 		!commentary(card) && occursin(FIELDCOPYKEYS, card.key) || continue
-		key, value = keyed(card, cards, j)
+		key, value = card.key, joinvalue(cards, j)
 		isequal(value, get(mankeys, key, value)) ? get!(found, key, j) : push!(differing, key)
 	end
 	filter!(entry -> first(entry) in differing, found)
@@ -1166,20 +1166,6 @@ end
 #  A card that the standard that is followed does not read, as cfitsio reads it
 reread(card::Card) = card
 reread(card::Card{Invalid}) = readcard(card_image(card); standard = CFITSio())
-
-#  Whether the data cannot be determined without the keyword: a mandatory one, one of a compression, or the name of a column of a compressed image
-structural(key::AbstractString, value) = isrootkey(MANDATORYKEYS, key) || occursin(ZCOMPRESSIONKEYS, key) || compressedcolumn(key, value)
-compressedcolumn(key::AbstractString, value) = false
-compressedcolumn(key::AbstractString, value::AbstractString) =
-	indexed(key) == "TTYPEn" && uppercase(strip(value)) in (NEEDEDCOLUMNS..., SCALECOLUMNS...)
-
-#  The keyword and the value of a card for the dictionaries: such a keyword has its value though its card is not read by the standard that is followed,
-#  which is a warning of the record (see `verifyrecords`), so that the data can be read
-keyed(card::Card, cards::Cards, j::Integer) = card.key, joinvalue(cards, j)
-function keyed(card::Card{Invalid}, cards::Cards, j::Integer)
-	again = reread(card)
-	!(again isa Card{Invalid}) && structural(uppercase(card.key), again.value) ? (again.key, again.value) : (card.key, joinvalue(cards, j))
-end
 
 #  Whether the header of the data may have the numbers of such records: that of data that are not read yet says whether it was read with
 #  `standard = :lenient` or :fitsv4, and data that are in memory, e.g., random groups that are read, do not say
