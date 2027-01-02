@@ -198,10 +198,13 @@ end
 
 HDU(cards::Cards; kwds...) = HDU(missing, cards; kwds...)
 
-#  A copy of the cards that are given, as a list that cards of any type can be put in
+#  Whether the card is a PCOUNT or a GCOUNT that has no value
+countless(card::Card) = card.key in EXTENSIONSIZES && !commentary(card) && ismissing(card.value)
+
+#  A copy of the cards that are given, as a list that cards of any type can be put in, without a count that has no value, which is that of the data
 cardlist(::Missing) = Card[]
-cardlist(card::Card) = Card[card]
-cardlist(cards::Cards) = Vector{Card}(cards)
+cardlist(card::Card) = cardlist(Card[card])
+cardlist(cards::Cards) = filter!(!countless, Vector{Card}(cards))
 
 function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing, kwds...) where
 	C <: Union{Card, Vector{<:Card{<:Any}}, Missing}
@@ -261,8 +264,10 @@ measure(::Type{<:AbstractHDU}, io::IO, cards::Cards, format::DataFormat, fields,
 #  The mandatory keywords that a header does not have, and whose values its data have, which a type of HDU defines: `infer!` finds them in the data
 #  unit of the file, which `io` is at, and says whether it did, `recount!` in the data that are written, and `complete!` in their format
 infer!(::Type{<:AbstractHDU}, mankeys::AbstractDict, reskeys::AbstractDict, io::IO) = false
-recount!(::Type{<:AbstractHDU}, mankeys::AbstractDict, reskeys::AbstractDict, data) = nothing
-complete!(::Type{<:AbstractHDU}, mankeys::AbstractDict, format::DataFormat) = mankeys
+#  `decide!` chooses among the copies of a keyword by the data unit, and says whether it took a later one
+decide!(::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, io::IO) = false
+recount!(::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, data) = nothing
+complete!(::Type{<:AbstractHDU}, cards::Cards, mankeys::AbstractDict, format::DataFormat) = mankeys
 
 #  Whether the file, which `io` is at the data of, can have the parameters that the header says, which only random groups have
 verifyparamcount(::Type{<:AbstractHDU}, io::IO, mankeys::AbstractDict) = nothing
@@ -274,6 +279,8 @@ agrees(::Type{<:AbstractHDU}, format::DataFormat, read::DataFormat) = format == 
 restate(hdu::HDU) = getfield(hdu, :cards)
 #  The cards of an HDU whose data were changed, of a type of HDU whose header has what was said of the data that were read
 outdate(::Type{<:AbstractHDU}, cards::Cards) = cards
+#  The cards of data that were changed, with the counts that the data were read with, if the header does not say them
+recounted(::Type{<:AbstractHDU}, cards::Cards, format::DataFormat) = cards
 
 #  The data format of data with the keywords of their header
 DataFormat(type::Type{<:AbstractHDU}, data, mankeys::AbstractDict, reskeys::AbstractDict) = DataFormat(type, data, mankeys)
@@ -387,11 +394,28 @@ version and the level are 1, as the standard says, if the keyword is absent. The
 not significant, are removed.
 """
 function extname(hdu::HDU)
-	cards = getfield(hdu, :cards)
-	haskey(cards, "EXTNAME") ? rstrip(string(cards["EXTNAME"])) : ""
+	value = naming(hdu, "EXTNAME")
+	isnothing(value) ? "" : rstrip(string(value))
 end
-extver(hdu::HDU) = wholenumber(getfield(hdu, :cards), "EXTVER", 1)
-extlevel(hdu::HDU) = wholenumber(getfield(hdu, :cards), "EXTLEVEL", 1)
+extver(hdu::HDU) = something(wholenumber(naming(hdu, "EXTVER")), 1)
+extlevel(hdu::HDU) = something(wholenumber(naming(hdu, "EXTLEVEL")), 1)
+
+#  The keywords that name an HDU
+const NAMEKEYS = ("EXTNAME", "EXTVER", "EXTLEVEL")
+
+#  Whether the standard takes the name of an HDU from the card, which has no value indicator, and so keeps the bytes of the data, which say how the
+#  header was read
+unindicated(card::Card, standard::Standard) = unmarked(standard) && commentary(card) && card.key in NAMEKEYS
+
+#  The value of a keyword that names an HDU, or nothing. A record that has no value indicator is commentary, which has no value, unless the header was
+#  read with `standard = :lenient` or :fitsv4
+function naming(hdu::HDU, key::AbstractString)
+	cards = getfield(hdu, :cards)
+	haskey(cards, key) || return nothing
+	all(card -> card.key != key || commentary(card), cards) && any(card -> card.key == key, cards) || return cards[key]
+	source = lazysource(getfield(hdu, :data))
+	!isnothing(source) && recorded(source) ? interpret(cards[key]) : nothing
+end
 
 #  The first axis of the data that is shown: the NAXISn of the shape. A type of HDU that does not have the axis 1 of the data defines its own
 firstaxis(::Type{<:AbstractHDU}) = 1
@@ -498,8 +522,10 @@ end
 
 #  The data of an HDU that are not read, read from the file. Those of an HDU that was read with `standard = :lenient` are read as quietly (see `remembered`)
 function readlazy(type::Type{<:AbstractHDU}, desc::LazyArray)
-	haskey(desc.keywds, :quiet) || return readdata(type, desc, desc.keywds)
-	silence(() -> readdata(type, desc, Base.structdiff(desc.keywds, NamedTuple{(:quiet,)})))
+	keywds = Base.structdiff(desc.keywds, NamedTuple{(:quiet, :checked)})
+	haskey(desc.keywds, :quiet) && return silence(() -> readdata(type, desc, keywds))
+	haskey(desc.keywds, :checked) && return follow(readdata, FITSv4(), type, desc, keywds)
+	readdata(type, desc, keywds)
 end
 
 function readdata(type::Type{<:AbstractHDU}, desc::LazyArray, keywds::NamedTuple)
@@ -511,8 +537,13 @@ function readdata(type::Type{<:AbstractHDU}, desc::LazyArray, keywds::NamedTuple
 	end
 end
 
-#  The keywords that the data that are not read are read with, which say whether they are read quietly
-remembered(keywds::NamedTuple) = silenced() ? (; keywds..., quiet = true) : keywds
+#  The keywords that the data that are not read are read with, which say whether they are read quietly, or with the checks of the text of the standard
+remembered(keywds::NamedTuple, ::Standard) = silenced() ? (; keywds..., quiet = true) : keywds
+remembered(keywds::NamedTuple, ::FITSv4) = silenced() ? (; keywds..., quiet = true) : (; keywds..., checked = true)
+
+#  The text of the standard has a file of another standard verify its checksums too, if its positions can be returned to
+checksummed(standard::Union{Symbol, Nothing}, io::IO) = false
+checksummed(standard::Union{Symbol, Nothing}, io::Union{IOStream, IOBuffer}) = standard === :fitsv4
 
 #  The data of an HDU that are read from a file are read when they are first accessed, and are kept, so that the array that is accessed again is the one
 #  that was read, and the changes that were made to it are not lost
@@ -543,11 +574,13 @@ function changeddata(hdu::HDU{T}) where T<:AbstractHDU
 	desc isa LazyArray || return hdu
 	data = desc.cache[]
 	isnothing(data) && return hdu
-	mankeys, _ = getreservedkeys(getfield(hdu, :cards); unchecked = lenientread(desc))
+	mankeys, _ = getreservedkeys(getfield(hdu, :cards); unchecked = recorded(desc), every = recorded(desc))
+	#  (a keyword without a value is as if it were not there, as when the header is verified)
+	filter!(entry -> !ismissing(last(entry)), mankeys)
 	#  (the warnings of the data were given when they were first read)
-	agrees(T, DataFormat(T, missing, complete!(T, mankeys, desc.format)), desc.format) && !rescaled(T, data, desc, getfield(hdu, :cards)) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
+	agrees(T, DataFormat(T, missing, complete!(T, getfield(hdu, :cards), mankeys, desc.format)), desc.format) && !rescaled(T, data, desc, getfield(hdu, :cards)) && isequal(data, Logging.with_logger(() -> readlazy(T, desc), Logging.NullLogger())) &&
 		return hdu
-	cards = outdate(T, restate(hdu))
+	cards = recounted(T, outdate(T, restate(hdu)), desc.format)
 	standard = getfield(hdu, :standard)
 	#  (data that were changed and were read with `standard = :lenient` are the values of cards that the standard that they are written with may not use, so
 	#  those are written as every standard reads them)
@@ -580,7 +613,7 @@ only if the data are not read (`access = :lazy` or `:mapped`), or are those of a
 - `record::Bool=false`: structure the data as a list of records
 - `scale::Bool=true`: apply the scale and zero keywords to the data
 - `standard::Symbol`: the standard that the cards and the data of a compressed image or table are read with, `:cfitsio` or `:fitsv4` (see [`Base.write(io::IO, hdu::HDU)`](@ref)), or `:lenient`, which
-  reads whatever can be read, with no warnings (see [`fits`](@ref)). With `:fitsv4`, only the cards of the syntax of the FITS Standard are read. If it is not given it is
+  reads whatever can be read, with no warnings (see [`fits`](@ref)). With `:fitsv4`, a card that is not of the syntax of the FITS Standard is read as `:lenient` reads it, with a warning. If it is not given it is
   that which the keyword `STANDARD` of the header records, or `:cfitsio`, as a file that has no `STANDARD`, e.g., one of cfitsio, is read. If it is given and is not that which `STANDARD`
   records, it is followed, with a warning, since the data can be read as other values than those that were written. With `:fitsv4`, what the FITS Standard 4.0
   does not have is a warning, e.g., a BUNIT of `JY`, which AIPS writes, or a convention such as SIP or TPV
@@ -593,6 +626,7 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
     access in (:memory, :lazy, :mapped) || throw(ArgumentError("The access of the data is :memory, :lazy, or :mapped, but it is $(repr(access))."))
     access == :mapped && !(io isa IOStream) && throw(ArgumentError("The data of an HDU can only be mapped from a file, and not from $(typeof(io))."))
     #  Read cards
+    checksum |= checksummed(standard, io)
     firstpos = checksum ? position(io) : 0
     #  (the units that are known to the comments of the cards are those of the standard of the keyword, since that of the header is not known yet)
     cards, mankeys, reskeys = follow(Standard(something(standard, STANDARD))) do
@@ -622,16 +656,17 @@ function Base.read(io::IO, ::Type{HDU}; type = nothing, standard::Union{Symbol, 
 			"a file can have."))
 		if !known || io isa IOStream && access != :memory
 			# create a lazy array for the HDU data field and move to next HDU, which is mapped if the data are
-			data = lazyarray(io, format, fields, remembered(reading))
+			data = lazyarray(io, format, fields, remembered(reading, followed))
 			access == :mapped && known && mappable(type_, reading) && (data = mapdata(type_, data))
-		elseif inferred || buffered(type_, format) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS, cards)
+		elseif inferred || buffered(type_, format) || any(card -> !isnothing(oddity(card, "")) || rounded(format.type, card) || card.key in CHECKSUMKEYS ||
+				unindicated(card, followed), cards)
 			#  (the bytes are kept with the data that are read from them, to be written as they are if the data are not changed, as they are too
 			#  if a card of a scale, a zero, or an undefined value is one that not every standard reads, if the stored values of the scaled
 			#  data may not be computed from their values, or if a change of the data is to be seen to make their checksums again)
-			data = lazyarray(read(io, BLOCKLEN*cld(N, BLOCKLEN)), format, fields, remembered(reading))
+			data = lazyarray(read(io, BLOCKLEN*cld(N, BLOCKLEN)), format, fields, remembered(reading, followed))
 			data.cache[] = readlazy(type_, data)
 		else
-			data = read(io, type_, format, fields; reading...)
+			data = follow(() -> read(io, type_, format, fields; reading...), followed)
 		end
 		verifyfill(io, type_, pos, N; kept = !isnothing(lazysource(data)))
 		seek(io, pos + BLOCKLEN*div(N, BLOCKLEN, RoundUp))
@@ -837,7 +872,9 @@ function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, stand
 	#  The cards of the WCSs that the HDU was given, or that are not the cards of the header, are made when the HDU is written
 	#  (the WCSs are compared with the cards as they were made from them, with the standard of the HDU)
 	cards = follow(writewcs, getfield(hdu, :standard), typeofhdu(hdu), getfield(hdu, :cards), getfield(hdu, :wcs))
-	mankeys, reskeys = getreservedkeys(cards; unchecked = !get(kwds, :check, true) && recorded(lazysource(getfield(hdu, :data))))
+	source = lazysource(getfield(hdu, :data))
+	unchecked = !get(kwds, :check, true) && recorded(source)
+	mankeys, reskeys = getreservedkeys(cards; unchecked, every = unchecked && !isnothing(source))
 	followed = isnothing(standard) ? getfield(hdu, :standard) : Standard(standard)
 	type   = typeofhdu(hdu)
 	cards, format, fields = verify!(type, cards, mankeys, reskeys; standard = followed, path = Writing(), source = getfield(hdu, :data)) do format
@@ -1056,65 +1093,109 @@ function isrootkey(roots::AbstractVector{<:AbstractString}, key::AbstractString)
 end
 
 #  A mandatory keyword, or one of a compression, that is repeated has the value of the first of its cards, as cfitsio reads it, and another has that
-#  of the last. A header that was read with `standard = :lenient` is written (`unchecked`) with the numbers of its mandatory keywords that have no
-#  value indicator, which it was read with
-function getreservedkeys(cards::Cards; unchecked::Bool = false)
+#  of the last. A header that was read with `standard = :lenient` or :fitsv4 is written with the values of `every` record that has no value indicator,
+#  which it was read with, and that of data that do not say how they were read with those of its mandatory keywords (`unchecked`)
+function getreservedkeys(cards::Cards; unchecked::Bool = false, every::Bool = false)
 	mankeys = Dict{AbstractString, ValueType}()
 	reskeys = Dict{AbstractString, ValueType}()
 	records = Int[]
+	others = Pair{String, ValueType}[]
 	for (j, card) in enumerate(cards)
 		#  (a record without a value indicator has no value, but `standard = :lenient` reads the number that it has)
 		if commentary(card)
-			(silenced() || unchecked) && push!(records, j)
+			(unmarked(governing()) || unchecked || every) && push!(records, j)
 			continue
 		end
-		key, value = keyed(card, cards, j)
+		key, value = card.key, joinvalue(cards, j)
 		mandatorykey = isrootkey(MANDATORYKEYS, key)
 		first_ = mandatorykey || occursin(ZCOMPRESSIONKEYS, key)
+		mandatorykey && haskey(mankeys, key) && push!(others, key => value)
 		mandatorykey && !haskey(mankeys, key) && (mankeys[key] = value)
 		isrootkey(RESERVEDKEYS, key) && !(first_ && haskey(reskeys, key)) && (reskeys[key] = value)
 	end
 	for j in records
 		key, text = cards[j].key, joinvalue(cards, j)
 		mandatorykey = isrootkey(MANDATORYKEYS, key)
-		number = mandatorykey ? recordvalue(text) : nothing
-		#  (a record of a header that is written has a value only if it is the number or the logical of a mandatory keyword)
-		silenced() || !isnothing(number) || continue
-		value = something(number, text)
+		#  (a header that was read with another standard is written with the values of its mandatory keywords only)
+		every || unmarked(governing()) || mandatorykey || continue
+		numbered_ = occursin(UNMARKEDNUMBERS, key)
+		number = mandatorykey || numbered_ ? recordvalue(text) : nothing
+		#  (these are read from such a record only if it has a number)
+		numbered_ && isnothing(number) && continue
+		value = isnothing(number) ? interpret(text) : number
 		mandatorykey && !haskey(mankeys, key) && (mankeys[key] = value)
 		isrootkey(RESERVEDKEYS, key) && !haskey(reskeys, key) && (reskeys[key] = value)
 	end
+	isempty(others) || settle!(mankeys, reskeys, others)
 	(mankeys, reskeys)
+end
+
+#  The keywords of the fields of a table, the copies of which may be told apart by the rows of the table
+const FIELDCOPYKEYS = r"^(TFORM|ZFORM|TBCOL)[0-9]+$"
+
+#  The copy of a repeated keyword of a field that fits the rows of the table is read, if only one does, and otherwise the first is
+function settle!(mankeys::AbstractDict, reskeys::AbstractDict, others::AbstractVector)
+	copies = Dict{String, Vector{ValueType}}()
+	for (key, value) in others
+		values = get!(() -> ValueType[mankeys[key]], copies, key)
+		any(isequal(value), values) || push!(values, value)
+	end
+	filter!(entry -> length(last(entry)) > 1 && occursin(FIELDCOPYKEYS, first(entry)), copies)
+	isempty(copies) && return nothing
+	for (key, value) in fitrows(Val(Symbol(xtensionvalue(mankeys))), mankeys, copies)
+		mankeys[key] = value
+		haskey(reskeys, key) && (reskeys[key] = value)
+	end
+end
+
+#  The values of the copies that fit the rows, by the XTENSION of the table
+fitrows(::Val, mankeys::AbstractDict, copies::AbstractDict) = ()
+
+#  The first card of each keyword of a field that has the value that is read, of those that have copies with other values
+function chosencopies(cards::Cards)
+	mankeys = getreservedkeys(cards)[1]
+	found, differing = Dict{String, Int}(), Set{String}()
+	for (j, card) in enumerate(cards)
+		!commentary(card) && occursin(FIELDCOPYKEYS, card.key) || continue
+		key, value = card.key, joinvalue(cards, j)
+		isequal(value, get(mankeys, key, value)) ? get!(found, key, j) : push!(differing, key)
+	end
+	filter!(entry -> first(entry) in differing, found)
 end
 
 #  A card that the standard that is followed does not read, as cfitsio reads it
 reread(card::Card) = card
 reread(card::Card{Invalid}) = readcard(card_image(card); standard = CFITSio())
 
-#  Whether the data cannot be determined without the keyword: a mandatory one, one of a compression, or the name of a column of a compressed image
-structural(key::AbstractString, value) = isrootkey(MANDATORYKEYS, key) || occursin(ZCOMPRESSIONKEYS, key) || compressedcolumn(key, value)
-compressedcolumn(key::AbstractString, value) = false
-compressedcolumn(key::AbstractString, value::AbstractString) =
-	indexed(key) == "TTYPEn" && uppercase(strip(value)) in (NEEDEDCOLUMNS..., SCALECOLUMNS...)
-
-#  The keyword and the value of a card for the dictionaries: such a keyword has its value though its card is not read by the standard that is followed,
-#  which is a warning of the record (see `verifyrecords`), so that the data can be read
-keyed(card::Card, cards::Cards, j::Integer) = card.key, joinvalue(cards, j)
-function keyed(card::Card{Invalid}, cards::Cards, j::Integer)
-	again = reread(card)
-	!(again isa Card{Invalid}) && structural(uppercase(card.key), again.value) ? (again.key, again.value) : (card.key, joinvalue(cards, j))
-end
-
 #  Whether the header of the data may have the numbers of such records: that of data that are not read yet says whether it was read with
-#  `standard = :lenient`, and data that are in memory, e.g., random groups that are read, do not say
-recorded(source) = lenientread(source)
+#  `standard = :lenient` or :fitsv4, and data that are in memory, e.g., random groups that are read, do not say
+recorded(source) = lenientread(source) || checkedread(source)
 recorded(::Nothing) = true
+
+#  The seed of the dither of a compressed image and the values of the parameters of its algorithm, which are read from a record that has no value
+#  indicator only if it has a number
+const ZDITHER0 = "ZDITHER0"
+const ZVAL = "ZVAL"
+const UNMARKEDNUMBERS = Regex("^($(ZDITHER0)|$(ZVAL)[0-9]+)\$")
+
+#  Whether the values of records that have no value indicator are read: the text of the standard reads them as a lenient read does
+unmarked(::Standard) = silenced()
+unmarked(::FITSv4) = true
+
+#  The text of a record that has no value indicator, in which `standard = :lenient` reads a control character as a space, as it does in a card
+unblanked(text::AbstractString) = replace(text, blanked(Lenient()) => SPACE)
 
 #  The number or the logical of the text of a record that has no value indicator, before its comment, or nothing
 function recordvalue(text)
 	text isa AbstractString || return nothing
-	body = strip(first(split(text, '/'; limit = 2)))
+	body = strip(first(split(unblanked(text), '/'; limit = 2)))
 	body == "T" ? true : body == "F" ? false : quotednumber(body)
+end
+
+#  The value of the text of a record that has no value indicator, which is read as that of a record that has one
+function interpret(text::AbstractString)
+	parsed = parsevaluecomment(Value, unblanked(text); standard = Lenient(), units = false)
+	isnothing(parsed) ? text : first(parsed)
 end
 
 #  The first keyword of a header says whether it is that of the primary HDU or of an extension (Sects. 4.4.1.1 and 4.4.1.2), as cfitsio takes it

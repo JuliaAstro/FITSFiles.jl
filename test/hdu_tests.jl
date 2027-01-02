@@ -22,7 +22,7 @@
     #  the values of the keywords that the standard requires to be integers must be integers (Sects. 4.4.1, 4.4.2,
     #  6.1.1, 7.2.1, 7.3.1, 7.3.2, 8.2, 9.2.2, and 10), even if the value of a floating-point number is a whole number.
     #  Each type of HDU verifies the keywords that it defines, and all of them verify the common keywords.
-    common = ["BITPIX", "NAXIS", "NAXIS1", "NAXIS12", "PCOUNT", "GCOUNT", "MJDREFI", "JDREFI"]
+    common = ["BITPIX", "NAXIS", "NAXIS1", "NAXIS12", "PCOUNT", "GCOUNT"]
     #  the data are read without these, so a value that is not an integer is a warning, and is read as its integer or not
     #  used (see standard_tests.jl)
     counts = ["EXTVER", "EXTLEVEL", "WCSAXES", "WCSAXESA"]
@@ -34,6 +34,15 @@
         @test_logs (:warn, message) FITSFiles.verifytypes!(FITSFiles.COMMONTYPES, keys)
         @test get(keys, key, nothing) === (value === 2.0 ? 2 : isequal(value, "3") ? 3 : nothing)
     end
+    #  the times are not read from an MJDREFI or a JDREFI that is not an integer, so it is a warning too
+for value in (2.5, "3", "two", true, missing), key in ("MJDREFI", "JDREFI")
+    keys = Dict{AbstractString, FITSFiles.ValueType}(key => value)
+    message = "$key must be an integer, but its value is $(repr(value)), so it is not used."
+    @test_logs (:warn, message) FITSFiles.verifytypes!(FITSFiles.COMMONTYPES, keys)
+    @test !haskey(keys, key)
+end
+blankable = ["PCOUNT", "THEAP", "TNULL1", "TNULL12", "ZTILE1", "ZDITHER0", "ZPCOUNT", "ZGCOUNT", "ZBLANK",
+        "ZTILELEN", "ZTHEAP"]
     integerkeys = [
         FITSFiles.Primary => ["BLANK"], FITSFiles.Conform => ["BLANK"], Image => ["BLANK"], Random => ["BLANK"],
         Table => ["TFIELDS", "TBCOL3"], Bintable => ["TFIELDS", "THEAP", "TNULL1", "TNULL12"],
@@ -44,10 +53,14 @@
             #  (a BLANK of an array that is not a number is a warning, since the data are read without it)
             key == "BLANK" && !(value isa AbstractFloat) && continue
             cards = Card{<:Any}[Card("SIMPLE", true), Card(key, value)]
-            #  (a whole floating-point value of MJDREFI or JDREFI is a warning, which is tested below)
-            key in ("MJDREFI", "JDREFI") && value === 3.0 && continue
-            @test_throws ArgumentError("$key must be an integer, but its value is $(repr(value)).") verified(
-                type, cards)
+            #  (a blank value of a keyword that does not size the header is a warning, and the keyword is not used)
+            if value === missing && key in blankable
+                message = "$key must be an integer, but its value is missing, so it is not used."
+                @test_logs (:warn, message) match_mode = :any try verified(type, cards) catch e; e isa ArgumentError || rethrow() end
+            else
+                @test_throws ArgumentError("$key must be an integer, but its value is $(repr(value)).") verified(
+                    type, cards)
+            end
         end
     end
 
@@ -157,7 +170,7 @@
     @test FITSFiles.verifytypes!(types, dict("BITPIX" => 8, "NAXIS1" => 0, "NAXIS" => 1.5, "OBJECT" => 1)) === nothing
     @test FITSFiles.verifytypes!(types, dict()) === nothing
     @test_throws ArgumentError("NAXIS2 must be an integer, but its value is 2.5.") FITSFiles.verifytypes!(types, dict("NAXIS2" => 2.5))
-    @test_throws ArgumentError("MJDREFI must be an integer, but its value is 2.5.") FITSFiles.verifytypes!(types, dict("MJDREFI" => 2.5))
+    @test_logs (:warn, "MJDREFI must be an integer, but its value is 2.5, so it is not used.") FITSFiles.verifytypes!(types, dict("MJDREFI" => 2.5))
     #  each rule of a keyword is applied until one does not use the value
     for (value, message) in (("two", "DATAMIN must be a number, but its value is \"two\", so it is not used."),
         (true, "DATAMIN must be a number, but its value is true, so it is not used."))
@@ -719,7 +732,11 @@
         "PZERO", "REFERENC", "TBCOL", "TDIM", "TDISP", "TDMAX", "TDMIN", "TELESCOP", "TFIELDS", "TFORM", "TLMAX",
         "TLMIN", "TNULL", "TSCAL", "TTYPE", "TUNIT", "TZERO", "WCSAXES", "ZBITPIX", "ZBLANK", "ZBLOCKED", "ZCMPTYPE",
         "ZDATASUM", "ZDITHER0", "ZEXTEND", "ZGCOUNT", "ZHECKSUM", "ZIMAGE", "ZMASKCMP", "ZNAME", "ZNAXIS", "ZPCOUNT", "ZQUANTIZ",
-        "ZSIMPLE", "ZTENSION", "ZTHEAP", "ZTILE", "ZVAL", "ZCTYP", "ZFORM", "ZTABLE", "ZTILELEN"]
+        "ZSIMPLE", "ZTENSION", "ZTHEAP", "ZTILE", "ZVAL", "ZCTYP", "ZFORM", "ZTABLE", "ZTILELEN",
+        #  those of the time, the observation, and a phase axis (Sects. 9.2 to 9.6)
+        "BEPOCH", "CPERI", "CZPHS", "JDREF", "JDREFF", "JEPOCH", "MJD-AVG", "MJD-BEG", "MJD-END", "MJD-OBS", "MJDREF", "MJDREFF", "OBSGEO-B", "OBSGEO-H",
+        "OBSGEO-L", "OBSGEO-X", "OBSGEO-Y", "OBSGEO-Z", "OBSORBIT", "PLEPHEM", "TELAPSE", "TIMEDEL", "TIMEOFFS", "TIMEPIXR", "TIMESYS", "TIMEUNIT", "TIMRDER",
+        "TIMSYER", "TRDIR", "TREFDIR", "TREFPOS", "TRPOS", "TSTART", "TSTOP", "XPOSURE"]
         #  the types of HDUs add the roots of their keywords, in their files, to those of the HDUs, which are each once
         @test allunique(FITSFiles.MANDATORYKEYS) && allunique(FITSFiles.RESERVEDKEYS)
         @test sort(FITSFiles.MANDATORYKEYS) == sort(mandatory) && sort(FITSFiles.RESERVEDKEYS) == sort(reserved)
@@ -884,6 +901,21 @@
         write(plain, hdu)
         write(summed, hdu; checksum = true)
         @test length(take!(plain)) == 2880 && length(take!(summed)) == 2880
+    end
+
+    @testset "a PCOUNT or GCOUNT without a value in the cards of an HDU that is made is that of the data" begin
+        written(hdu) = (io = IOBuffer(); write(io, [HDU(Primary), hdu]); take!(io))
+        counts = [Card("PCOUNT", missing), Card("GCOUNT", missing)]
+        for (type, data) in ((Image, Int16[1 2; 3 4]), (Bintable, (a = Int32[1, 2],)), (Bintable, (a = [Int32[1, 2], Int32[3]],)),
+                (Table, (a = Int32[1, 2],)))
+            for given in (counts[1:1], counts[2:2], counts)
+                @test written(HDU(type, data, given)) == written(HDU(type, data)) && ismissing(given[1].value)
+            end
+            @test written(HDU(data, [Card("XTENSION", String(rstrip(String(written(HDU(type, data))[2892:2899])))); counts])) ==
+                written(HDU(type, data))
+        end
+        @test HDU(Primary, Int16[1 2], counts).cards == HDU(Primary, Int16[1 2]).cards
+        @test HDU(Bintable, missing, counts).cards["GCOUNT"] == 1
     end
 
 end

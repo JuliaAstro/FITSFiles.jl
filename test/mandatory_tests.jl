@@ -92,9 +92,10 @@
     end
 
     @testset "order and fixed format" begin
+        #  the order of the keywords of random groups ends at the last NAXISn (Table 12)
         damaged = changed(swapped("PCOUNT", "GCOUNT"), groups)
         @test_logs reading(damaged)
-        @test_logs (:warn, r"GROUPS, PCOUNT, and GCOUNT are not in that order") reading(damaged; standard = :fitsv4)
+        @test_logs reading(damaged; standard = :fitsv4)
         for bytes in (table, conform)
             damaged = changed(appended("INHERIT", "T") ∘ appended("OBJECT", "'x'"), bytes)
             @test_logs (:warn, r"INHERIT must be the keyword immediately after") match_mode = :any reading(damaged)
@@ -225,6 +226,8 @@
                 (ztable, "ZNAXIS1", "8.0"), (ztable, "ZNAXIS2", "100.0"))
             file = changed(setting(key, value), bytes)
             for standard in (:cfitsio, :lenient)
+                #  (cfitsio does not restore a compressed table whose size is not an integer)
+                bytes === ztable && standard == :cfitsio && (@testthrows ArgumentError "is not an integer" reading(file; standard); continue)
                 hdus = @test_logs reading(file; standard)
                 @test hdus[2].data == reading(bytes)[2].data
                 @test rewritten(hdus) == file

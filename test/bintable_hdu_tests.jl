@@ -1627,7 +1627,7 @@
         padded = vcat(stored[1:2], UInt8[7, 7, 7, 7], stored[3:4], UInt8[8, 8, 8, 8])
         #  which CFITSIO does not open
         @test_throws ArgumentError reading(tablebytes([tform], padded; naxis1 = 6))
-        hdu = @test_logs (:warn, r"NAXIS1 is 6, but the fields of TFORMn have 2 bytes in a row") reading(
+        hdu = @test_logs (:warn, r"NAXIS1 is 6, but the fields of TFORMn have 2 bytes in a row") (:warn, r"\"TTYPE1\" is missing or blank") reading(
             tablebytes([tform], padded; naxis1 = 6); standard = :fitsv4)
         @test hdu.data.column1 == Int16[1, 2] && hdu.cards["NAXIS1"] == 6
         again = reading(written(hdu); standard = :fitsv4)
@@ -1659,7 +1659,7 @@
         #  the mandatory keywords are in order and in fixed format
         swapped = [kw("XTENSION", "BINTABLE"), kw("BITPIX", 8), kw("NAXIS", 2), kw("NAXIS2", 2), kw("NAXIS1", 2), kw("PCOUNT", 0),
             kw("GCOUNT", 1), kw("TFIELDS", 1)]
-        @test_logs (:warn, r"Keyword 4 of the header is NAXIS2, but the Standard requires NAXIS1") reading(
+        @test_logs (:warn, r"Keyword 4 of the header is NAXIS2, but the Standard requires NAXIS1") (:warn, r"\"TTYPE1\" is missing or blank") reading(
             tablebytes([tform], stored; mandatory = swapped); standard = :fitsv4)
         @test_throws ArgumentError reading(tablebytes([tform], stored; mandatory = swapped))
         free = [kw("XTENSION", "BINTABLE"), kw("BITPIX", 8), kw("NAXIS", 2), "NAXIS1  = 2", kw("NAXIS2", 2), kw("PCOUNT", 0),
@@ -1667,7 +1667,7 @@
         @test_logs (:warn, r"The value of NAXIS1 is not in fixed format") reading(tablebytes([tform], stored; mandatory = free))
         #  PCOUNT and GCOUNT have the values 0 and 1, and BITPIX and NAXIS are needed
         nocounts = [kw("XTENSION", "BINTABLE"), kw("BITPIX", 8), kw("NAXIS", 2), kw("NAXIS1", 2), kw("NAXIS2", 2), kw("TFIELDS", 1)]
-        @test_logs (:warn, r"PCOUNT is missing, but it is a mandatory keyword") (:warn, r"GCOUNT is missing") reading(
+        @test_logs (:warn, r"PCOUNT is missing, but it is a mandatory keyword") (:warn, r"GCOUNT is missing") (:warn, r"\"TTYPE1\" is missing or blank") reading(
             tablebytes([tform], stored; mandatory = nocounts); standard = :fitsv4)
         @test_throws ArgumentError reading(tablebytes([tform], stored; mandatory = nocounts))
         @test_throws ArgumentError("BITPIX is missing, but it is a mandatory keyword of a BINTABLE extension (Sect. 7.3.1).") reading(

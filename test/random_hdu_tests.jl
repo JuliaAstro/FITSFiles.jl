@@ -1,3 +1,5 @@
+using Logging: with_logger, NullLogger
+
 @testset "Random HDU" begin
 
     #  test Random (specific HDU) type
@@ -1017,6 +1019,40 @@
         @test HDU(Random, missing, Card{<:Any}[Card("GROUPS", true)]).cards["GCOUNT"] == 0
         #  random groups without a group are a header
         @test length(written(HDU(Random))) == 2880 && length(written(HDU(Random); checksum = true)) == 2880
+
+        ####    A PCOUNT or GCOUNT that has no value is found as a missing one is, though cfitsio reads it as 0
+
+        named = [rpad("PTYPE1", 8) * "= 'U'", rpad("PTYPE2", 8) * "= 'V'"]
+        blank(key) = [startswith(c, key) ? rpad(key, 8) * "= " : c for c in grouphdr(extra = named)]
+        whole = reading(filebytes(grouphdr(extra = named), bytesof(stored))).data
+        #  with neither count, the parameters are those of the PTYPEn, and the groups those of the size of the data, or else one group
+        several = Int16[i for i in 1:3000]
+        for drop in (["PCOUNT", "GCOUNT"], String[]), standard in (:cfitsio, :fitsv4, :lenient)
+            cards = grouphdr(extra = named, gcount = 600, drop = drop)
+            isempty(drop) && (cards = [startswith(c, r"[PG]COUNT") ? c[1:8] * "= " : c for c in cards])
+            found = with_logger(() -> fits(IOBuffer(filebytes(cards, bytesof(several))); standard)[1].data, NullLogger())
+            @test length(found.U) == 600 && found.U[end] == 2996 && found.V[end] == 2997
+        end
+        unnamed = @test_logs (:warn, r"PCOUNT is missing") (:warn, r"GCOUNT is missing or has no value.*It is read as 1,") match_mode = :any reading(
+            filebytes(grouphdr(drop = ["PCOUNT", "GCOUNT"]), bytesof(stored)))
+        @test size(unnamed.data.data, 1) == 1
+
+        for key in ("PCOUNT", "GCOUNT"), standard in (:cfitsio, :fitsv4, :lenient)
+            bytes = filebytes(blank(key), bytesof(stored))
+            opened() = fits(IOBuffer(copy(bytes)); standard)[1]
+            hdu = standard == :lenient ? (@test_logs opened()) :
+                @test_logs (:warn, Regex("$key (is missing or )?has no value")) match_mode = :any opened()
+            @test hdu.data == whole && size(hdu) == (2, 3)
+            @test written(hdu) == bytes && written(opened()) == bytes
+            @test_throws "$key is missing or has no value" written(opened(); check = true)
+            #  the count of data that are changed, or of an HDU that is made with the cards, is that of the data
+            changed = opened()
+            changed.data.U[1] = 7
+            for again in (reading(written(changed)), reading(written(HDU(Random, changed.data, changed.cards))))
+                @test again.data.U == [7, 3] && again.data.data == whole.data && again.cards[key] == 2
+            end
+            @test ismissing(changed.cards[key])
+        end
 
         ####    The unsigned integers and the signed bytes of Table 11 (Sects. 5.2.5 and 6.3)
 

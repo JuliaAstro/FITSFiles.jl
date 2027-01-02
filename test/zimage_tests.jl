@@ -499,7 +499,9 @@
             @test_logs zero match_mode = :any write(io, [FITSFiles.HDU(Int16[], missing), empty]; check = false)
             @test length(io.data[1:io.size]) % 2880 == 0
             bytes = take!(io)
-            back = (@test_logs zero match_mode = :any fits(IOBuffer(copy(bytes))))[2]
+            #  (CFITSIO does not open it, since it has no rows of tiles)
+            @test_throws "whose ZNAXIS1 is 0 and whose ZTILE1 is 1" fits(IOBuffer(copy(bytes)))
+            back = (@test_logs zero match_mode = :any fits(IOBuffer(copy(bytes)); standard = :fitsv4))[2]
             @test size(back) == (0, 3) && ismissing(getfield(back, :data))
             @test FITSFiles.HDU(back).data == zeros(Int16, 0, 3)
             @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), back])
@@ -638,7 +640,8 @@
                 Card("ZNAME1", "BLOCKSIZE"), Card("ZVAL1", 32), Card("ZNAME2", "BYTEPIX"), Card("ZVAL2", 2)]
             table = (COMPRESSED_DATA = [UInt8[]],)
             write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(FITSFiles.Bintable, table, cards; variable = (; COMPRESSED_DATA = "P"))])
-            @test size((@test_logs (:warn, r"ZNAXIS1 is 0") match_mode = :any fits(path))[2].data) == (0, 3)
+            @test_throws "whose ZNAXIS1 is 0 and whose ZTILE1 is 0" fits(path)
+            @test size((@test_logs (:warn, r"ZNAXIS1 is 0") match_mode = :any fits(path; standard = :fitsv4))[2].data) == (0, 3)
             cards[4] = Card("ZNAXIS1", -5)
             write(path, [FITSFiles.HDU(Int16[], missing), FITSFiles.HDU(FITSFiles.Bintable, table, cards; variable = (; COMPRESSED_DATA = "P"))])
             @test_throws ArgumentError fits(path)[2].data
@@ -819,7 +822,7 @@
             @test seed(values; seed = 42) == 42
             @test_throws ArgumentError seed(values; seed = 0)
 
-            expected = roundtrip(values; seed = 42).data
+            roundtrip(values; seed = 42)
             original = read(path)
             #  the card of ZDITHER0 is replaced by another in the file
             function patched(card)
@@ -831,19 +834,100 @@
             for (card, message) in (("COMMENT", r"ZDITHER0, the seed of the dither of the quantized values, is missing"),
                     ("ZDITHER0=                20042", r"ZDITHER0 is 20042, but the seed of the dither is from 1 to 10000"))
                 patched(card)
-                hdu = (@test_logs (:warn, message) match_mode = :any fits(path))[2]
+                #  (CFITSIO does not open a seed that is out of range)
+                standard = card == "COMMENT" ? :cfitsio : :fitsv4
+                card == "COMMENT" || @test_throws "whose ZDITHER0, 20042, is not from 1 to 10000" fits(path)
+                hdu = (@test_logs (:warn, message) match_mode = :any fits(path; standard))[2]
                 @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), hdu])
                 data = hdu.data
                 #  (a seed of 20042 is that of 42, and a missing seed is 1)
-                @test (data == expected) == (card != "COMMENT")
+                @test (data == fits(IOBuffer(original); standard)[2].data) == (card != "COMMENT")
                 @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), hdu])
                 io = IOBuffer()
                 @test_logs (:warn, message) match_mode = :any write(io, [FITSFiles.HDU(Int16[], missing), hdu]; check = false)
-                @test fits(IOBuffer(take!(io)))[2].data ≈ data rtol = 1e-2
+                @test fits(IOBuffer(take!(io)); standard)[2].data ≈ data rtol = 1e-2
+            end
+            #  :fitsv4 reads a seed that has no value indicator, as :lenient does
+            for card in ("ZDITHER0                    42", "ZDITHER0  42 / the seed")
+                patched(card)
+                hdu = (@test_logs (:warn, r"the record of \"ZDITHER0\" has none") match_mode = :any fits(path; standard = :fitsv4))[2]
+                @test hdu.data == fits(IOBuffer(original); standard = :fitsv4)[2].data
+                @test fits(path; standard = :lenient)[2].data == fits(IOBuffer(original); standard = :lenient)[2].data
+                primary = FITSFiles.HDU(Int16[], missing)
+                @test_throws ArgumentError write(IOBuffer(), [primary, hdu]; standard = :fitsv4)
+                io = IOBuffer()
+                write(io, [primary, hdu]; standard = :fitsv4, check = false)
+                @test occursin(rpad(card, 80), String(take!(io)))
+            end
+            #  a record that has no number is commentary
+            patched("ZDITHER0  the seed")
+            for standard in (:fitsv4, :lenient)
+                @test fits(path; standard)[2].data != fits(IOBuffer(original); standard)[2].data
             end
             #  there is no seed without a dither
             hdu = roundtrip(values; dither = 0)
             @test !haskey(hdu.cards, "ZDITHER0")
+        end
+
+        @testset "a parameter that has no value indicator" begin
+            path = joinpath(mktempdir(), "p.fits")
+            primary = FITSFiles.HDU(Int16[], missing)
+            io = IOBuffer()
+            write(io, [primary, FITSFiles.HDU(Z, Int16.(reshape(1:1200, 40, 30)))])
+            original = take!(io)
+            data = fits(IOBuffer(original))[2].data
+            function patched(card)
+                bytes = copy(original)
+                first_ = first(findfirst(Vector{UInt8}("ZVAL2   ="), bytes))
+                bytes[first_:first_ + 79] .= codeunits(rpad(card, 80))
+                write(path, bytes)
+            end
+            #  :fitsv4 reads the number of BYTEPIX, as :lenient does, and :cfitsio reads the record as commentary
+            for (card, message) in (("ZVAL2                        2", "the record of \"ZVAL2\" has none"),
+                    ("ZVAL2  2 / bytes", "the record of \"ZVAL2\" has none"), ("ZVAL2   =2", "The record of the keyword \"ZVAL2\" is not of the form"),
+                    ("ZVAL2    = 2", "The record of the keyword \"ZVAL2\" is not of the form"))
+                patched(card)
+                logs, hdu = Test.collect_test_logs(() -> fits(path; standard = :fitsv4)[2])
+                @test any(log -> occursin(message, log.message), logs)
+                @test !any(log -> occursin("character strings", log.message), logs)
+                @test hdu.data == data == fits(path; standard = :lenient)[2].data
+                #  (a record with a misplaced value indicator is a value to :cfitsio)
+                if startswith(card, "ZVAL2  ") && !occursin('=', card)
+                    @test_throws Exception fits(path)[2].data
+                else
+                    @test fits(path)[2].data == data
+                end
+                @test_throws ArgumentError write(IOBuffer(), [primary, hdu]; standard = :fitsv4)
+                io = IOBuffer()
+                write(io, [primary, hdu]; standard = :fitsv4, check = false)
+                @test occursin(rpad(card, 80), String(take!(io)))
+            end
+            #  a record that has no number is commentary, and BYTEPIX is 4
+            patched("ZVAL2  two")
+            for standard in (:fitsv4, :lenient)
+                @test_throws Exception fits(path; standard)[2].data
+            end
+            #  a name that has no value indicator is read as a string by :lenient, and is that of the place of its value for :fitsv4
+            function renamed(key, card)
+                bytes = copy(original)
+                first_ = first(findfirst(Vector{UInt8}(rpad(key, 8) * "= "), bytes))
+                bytes[first_:first_ + 79] .= codeunits(rpad(card, 80))
+                write(path, bytes)
+                bytes
+            end
+            for (key, card) in (("ZNAME2", "ZNAME2    'BYTEPIX'"), ("ZNAME2", "ZNAME2    'BYTEPIX' / name"),
+                    ("ZNAME2", "COMMENT"), ("ZCMPTYPE", "ZCMPTYPE  'RICE_1  '"),
+("TTYPE1", "TTYPE1    'COMPRESSED_DATA'"))
+                bytes = renamed(key, card)
+                for standard in (:fitsv4, :lenient)
+                    logs, hdu = Test.collect_test_logs(() -> fits(path; standard)[2])
+                    @test hdu.data == data
+                    @test !any(log -> occursin("The default is read", log.message), logs)
+                    io = IOBuffer()
+                    write(io, [primary, hdu]; check = false)
+                    @test occursin(rpad(card, 80), String(take!(io)))
+                end
+            end
         end
 
         @testset "a file that is read is written as it is" begin

@@ -36,7 +36,7 @@ and written as they are. Return the HDUs.
 function verifyname(hdus::AbstractVector)
 	isempty(hdus) && return hdus
 	hdu = last(hdus)
-	named(hdu) = any(haskey(getfield(hdu, :cards), key) for key in ("EXTNAME", "EXTVER", "EXTLEVEL"))
+	named(hdu) = any(haskey(getfield(hdu, :cards), key) for key in NAMEKEYS)
 	named(hdu) || return hdus
 	function signature(hdu)
 		cards = getfield(hdu, :cards)
@@ -65,6 +65,19 @@ function verifyinherit(hdus::AbstractVector)
 			"INHERIT should only be used with a null primary array, so that the keywords of an array, e.g., BSCALE and BZERO, are not inherited " *
 			"by mistake (Appendix K). It is read as it is."
 	end
+	hdus
+end
+
+#  If one HDU has CHECKSUM or DATASUM, every HDU is strongly recommended to have them (Sect. 4.4.2.7), which `standard = :fitsv4` checks
+verifysums(::Nothing, hdus::AbstractVector) = verifysums(getfield(last(hdus), :standard), hdus)
+verifysums(name::Symbol, hdus::AbstractVector) = verifysums(Standard(name), hdus)
+verifysums(::Standard, hdus::AbstractVector) = hdus
+function verifysums(::FITSv4, hdus::AbstractVector)
+	summed = map(hdu -> any(key -> haskey(getfield(hdu, :cards), key), CHECKSUMKEYS), hdus)
+	#  (the first HDU that differs from those before it)
+	last(summed) != first(summed) && allequal(view(summed, 1:length(summed)-1)) &&
+		@warn "HDU $(length(hdus)) of a FITS file $(last(summed) ? "has" : "lacks") CHECKSUM or DATASUM, unlike the HDUs before it, but every HDU " *
+			"of a file that has them should have them (Sect. 4.4.2.7). It is read as it is."
 	hdus
 end
 
@@ -173,6 +186,7 @@ function fits(io::IO; kwds...)
 			push!(hdus, verifyposition(read(io, HDU; kwds...), length(hdus) + 1))
 			verifyname(hdus)
 			verifyinherit(hdus)
+			verifysums(nothing, hdus)
 		end
 		inheritwcs!(hdus)
 		maketables!(hdus)
@@ -206,6 +220,8 @@ function Base.write(io::IO, hdus::AbstractVector{<:HDU}; kwds...)
         for (j, hdu) in enumerate(hdus)
             verifyname(view(hdus, 1:j))
             verifyinherit(view(hdus, 1:j))
+            #  (the write of the sums gives them to every HDU)
+            get(kwds, :checksum, false) || verifysums(get(kwds, :standard, nothing), view(hdus, 1:j))
             verifyposition(hdu, j)
         end
     end
@@ -310,14 +326,9 @@ end
 function Base.getindex(hdus::AbstractVector{<:HDU}, name::U)::HDU where
 	U<:Union{AbstractString, Symbol}
 
-	for hdu in hdus
-		if haskey(hdu.cards, "EXTNAME") &&
-			uppercase(rstrip(hdu.cards["EXTNAME"])) ==
-				uppercase(name isa Symbol ? string(name) : name)
-			return hdu
-		end
-	end
-	throw(KeyError(name))
+	hdu = namedhdu(hdus, name)
+	isnothing(hdu) && throw(KeyError(name))
+	hdu
 end
 
 """
@@ -343,7 +354,7 @@ end
 function namedhdu(hdus::AbstractVector{<:HDU}, name::Union{AbstractString, Symbol})
 	upname = uppercase(string(name))
 	for hdu in hdus
-		haskey(hdu.cards, "EXTNAME") && uppercase(rstrip(hdu.cards["EXTNAME"])) == upname && return hdu
+		!isnothing(naming(hdu, "EXTNAME")) && uppercase(extname(hdu)) == upname && return hdu
 	end
 	nothing
 end

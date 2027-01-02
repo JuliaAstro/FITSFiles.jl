@@ -14,11 +14,13 @@ frommandatory(::Type{Image}, mankeys) = isequal(xtensionvalue(mankeys), "IMAGE")
 
 #  An IMAGE extension has a PCOUNT of 0 and a GCOUNT of 1, if it has them (Sect. 7.1.1), and a header that has the XTENSION of one and other values is not
 #  one: it is read as a Conform HDU, so that the data, which are not the array of the NAXISn only, are read and written as they are
-imagecounts(mankeys) = isequal(get(mankeys, "PCOUNT", 0), 0) && isequal(get(mankeys, "GCOUNT", 1), 1)
+#  (a PCOUNT without a value is as if it were not there)
+parameterless(mankeys::AbstractDict) = isequal(coalesce(get(mankeys, "PCOUNT", 0), 0), 0)
+imagecounts(mankeys) = parameterless(mankeys) && isequal(get(mankeys, "GCOUNT", 1), 1)
 registerhdu!(Image)
 
 #  Whether the header is one of an IMAGE extension with more than one group, which cfitsio reads as an image
-regroupable(mankeys::AbstractDict) = isequal(xtensionvalue(mankeys), "IMAGE") && isequal(get(mankeys, "PCOUNT", 0), 0) &&
+regroupable(mankeys::AbstractDict) = isequal(xtensionvalue(mankeys), "IMAGE") && parameterless(mankeys) &&
     several(get(mankeys, "GCOUNT", 1))
 several(count) = false
 several(count::Integer) = count > 1
@@ -52,7 +54,7 @@ verifycards!(::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::Abstra
 
 #  The mandatory keywords of the header of an IMAGE extension, in the order that they must have (Sect. 7.1.1, Table 13)
 mandatory(::Type{Image}, mankeys::AbstractDict) = (header = "an IMAGE extension", section = "Sect. 7.1.1", order = "Sects. 4.4.1.2 and 7.1.1",
-    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXISn", "PCOUNT" => 0, "GCOUNT" => 1), others = (), sequence = ())
+    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXISn", "PCOUNT" => 0, "GCOUNT" => 1), others = ())
 
 #  (verifywcs verifies the time keywords)
 verifytime(::Type{Image}, cards) = nothing

@@ -37,7 +37,7 @@ function verify!(standard::Standard, ::Type{Primary}, cards::Cards, mankeys::Abs
 end
 
 mandatory(::Type{Primary}, mankeys::AbstractDict) = (header = "the primary header", section = "Sect. 4.4.1.1",
-    ordered = ("SIMPLE", "BITPIX", "NAXIS", "NAXISn"), others = (), sequence = ())
+    ordered = ("SIMPLE", "BITPIX", "NAXIS", "NAXISn"), others = ())
 
 #  The signature of random groups is GROUPS of T and NAXIS1 of 0 (Sect. 6.1.1). A header that has one of them and not the other
 #  is not random groups, and is read as a primary array, whose data are the NAXISn, and not the groups of PCOUNT parameters

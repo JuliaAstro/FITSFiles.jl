@@ -19,6 +19,7 @@ makedocs(;
         "Cards" => "cards.md",
         "World coordinates" => "wcs.md",
         "Compression" => "compression.md",
+        "CFITSIO" => "cfitsio.md",
         "Performance" => "performance.md",
     ],
 )

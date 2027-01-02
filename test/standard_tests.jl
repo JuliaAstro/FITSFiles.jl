@@ -58,9 +58,9 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			@test_throws ArgumentError written(hdus)
 			@test with_logger(() -> written(hdus; check = false), NullLogger()) == primary(image)
 		end
-		#  a value indicator without a space is commentary text in the standard
+		#  a value indicator without a space is commentary text in the standard, which :fitsv4 reads with a warning
 		hdus, log = logged(primary("GAIN    =1"); standard = :fitsv4)
-		@test hdus[1].cards["GAIN"] != 1 && isempty(log)
+		@test hdus[1].cards["GAIN"] == 1 && occursin("not of the form of a keyword record", log)
 
 		#  a logical in lower case is read by :lenient, which cfitsio does not read
 		bytes = primary("FLAG    =                    t")
@@ -92,12 +92,153 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 	end
 
 	@testset "cards that are not of the form of :fitsv4" begin
-		#  the card is not read, and the header is not written
+		#  the card is read as :lenient reads it, with a warning, and the header is not written
 		hdus = @test_logs (:warn, r"not of the form of a keyword record") fits(IOBuffer(primary("MYSCALE = 2.0e+00")); standard = :fitsv4)
-		@test FITSFiles.typename(getfield(hdus[1], :cards)[4]) == FITSFiles.Invalid
+		@test hdus[1].cards["MYSCALE"] == 2 && getfield(hdus[1], :cards)[4].standard == :cfitsio
 		@test_throws ArgumentError written(hdus)
-		#  a record that is commentary text to the standard is one that it has
-		@test_logs fits(IOBuffer(primary("GAIN    =1")); standard = :fitsv4)
+		@test written(hdus; check = false) == primary("MYSCALE = 2.0e+00")
+		for record in ("myscale = 2", "  MYSCALE = 2")
+			hdus, log = logged(primary(record); standard = :fitsv4)
+			@test hdus[1].cards["MYSCALE"] == 2 && !isempty(log)
+		end
+		#  a mandatory keyword with no value indicator has its value too
+		bytes = block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 1), "NAXIS1  =4")
+		hdus, log = logged(vcat(bytes, fill_(UInt8[1, 2, 3, 4])); standard = :fitsv4)
+		@test hdus[1].data == [1, 2, 3, 4] && occursin("not of the form of a keyword record", log)
+		#  and one with no equals sign
+		bytes = vcat(block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 1), "NAXIS1     4"), fill_(UInt8[1, 2, 3, 4]))
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test hdus[1].data == [1, 2, 3, 4] && occursin("the record of \"NAXIS1\" has none", log)
+		@test_throws ArgumentError written(hdus; standard = :fitsv4)
+		@test written(hdus; standard = :fitsv4, check = false) == bytes
+		@test_throws ArgumentError logged(bytes)
+		#  a record that is commentary text to every standard is one that it has
+		@test_logs fits(IOBuffer(primary("GAIN    is =1")); standard = :fitsv4)
+	end
+
+	@testset "a string that has no value indicator is read as one that has" begin
+		primary = FITSFiles.HDU(Int16[], missing)
+		table = FITSFiles.HDU((flux = Float32[1, 2], name = ["ab", "cd"]), Card[Card("EXTNAME", "SCI")])
+		image = FITSFiles.HDU(FITSFiles.Image, Float32[1, 2], Card[Card("BUNIT", "Jy")])
+		#  the record of `key` without its value indicator, with a comment
+		function unmarked(hdu, key)
+			bytes = written([primary, hdu])
+			first_ = first(findfirst(Vector{UInt8}(rpad(key, 8) * "= "), bytes))
+			text = strip(split(String(bytes[first_ + 10:first_ + 79]), "/")[1])
+			bytes[first_:first_ + 79] .= codeunits(rpad(rpad(key, 10) * text * " / a comment", 80))
+			bytes
+		end
+		same(a, b) = a isa NamedTuple ? keys(a) == keys(b) && all(map(==, values(a), values(b))) : a == b
+		#  (the mandatory strings and the names of the columns are read with :fitsv4 too, with a warning)
+		for (hdu, key, standards) in ((table, "XTENSION", (:fitsv4, :lenient)), (table, "TFORM1", (:fitsv4, :lenient)),
+				(table, "TTYPE1", (:fitsv4, :lenient)), (image, "XTENSION", (:fitsv4, :lenient)))
+			bytes = unmarked(hdu, key)
+			for standard in standards
+				hdus, log = logged(bytes; standard)
+				original = logged(written([primary, hdu]); standard)[1]
+				@test typeof(hdus[2]) == typeof(original[2]) && same(hdus[2].data, original[2].data)
+				@test occursin("the record of \"$key\" has none", log) == (standard == :fitsv4)
+				@test written(hdus; check = false) == bytes
+			end
+		end
+		keys_ = FITSFiles.silence(() -> FITSFiles.getreservedkeys(logged(unmarked(table, "EXTNAME"); standard = :lenient)[1][2].cards)[2])
+		@test keys_["EXTNAME"] == "SCI"
+		keys_ = FITSFiles.silence(() -> FITSFiles.getreservedkeys(logged(unmarked(image, "BUNIT"); standard = :lenient)[1][2].cards)[2])
+		@test keys_["BUNIT"] == "Jy"
+	end
+
+	#  the bytes of a file of an HDU after a primary HDU, with the card of `key` replaced
+	function replaced(hdu, key, card)
+		bytes = written([FITSFiles.HDU(Int16[], missing), hdu])
+		first_ = first(findfirst(Vector{UInt8}(rpad(key, 8) * "= "), bytes))
+		#  (padded by bytes, as a control character has no width)
+		bytes[first_:first_ + 79] .= codeunits(card * " "^(80 - ncodeunits(card)))
+		bytes
+	end
+
+	@testset "a name that has no value indicator is found by :lenient" begin
+		image = FITSFiles.HDU(FITSFiles.Image, Float32[1, 2], Card[Card("EXTNAME", "SCI"), Card("EXTVER", 2)])
+		bytes = replaced(image, "EXTNAME", "EXTNAME    'SCI'")
+		bytes[first(findfirst(Vector{UInt8}("EXTVER  = "), bytes)) + 8] = UInt8(' ')
+		path = joinpath(mktempdir(), "n.fits")
+		write(path, bytes)
+		for access in (:lazy, :memory), source in (() -> path, () -> IOBuffer(bytes))
+			hdus = fits(source(); standard = :lenient, access)
+			@test hdus["sci"] === hdus[2] === hdus["SCI", 2] === get(hdus, "SCI")
+			@test FITSFiles.extname(hdus[2]) == "SCI" && FITSFiles.extver(hdus[2]) == 2
+			@test written(hdus; check = false) == bytes
+		end
+		#  :fitsv4 finds it too, with a warning, and the record is commentary to :cfitsio, which gives the HDU no name
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test hdus["SCI"] === hdus[2] && FITSFiles.extver(hdus[2]) == 2 && occursin("EXTNAME", log)
+		@test written(hdus; check = false) == bytes
+		@test_throws KeyError logged(bytes)[1]["SCI"]
+	end
+
+	@testset "a name and a version are taken from a record with no value indicator by :fitsv4 and :lenient" begin
+		hdu = FITSFiles.HDU(FITSFiles.Image, Int16[1, 2], Card[Card("EXTNAME", "SCI"), Card("EXTVER", 2)])
+		for (key, record, found) in (("EXTNAME", "EXTNAME    'SCI'", ("", 2)), ("EXTVER", "EXTVER     2", ("SCI", 1)))
+			bytes = replaced(hdu, key, record)
+			for (standard, expected) in ((:cfitsio, found), (:fitsv4, ("SCI", 2)), (:lenient, ("SCI", 2)))
+				hdus = logged(bytes; standard)[1]
+				@test (FITSFiles.extname(hdus[2]), FITSFiles.extver(hdus[2])) == expected
+				@test written(hdus; check = false) == bytes
+			end
+		end
+	end
+
+	@testset "a record with a misplaced value indicator, or none, is read by :fitsv4 as by :lenient" begin
+		primary = FITSFiles.HDU(Int16[], missing)
+		table = FITSFiles.HDU((flux = Float32[1, 2],), missing)
+		image = FITSFiles.HDU(FITSFiles.Image, Int16[1, 2], Card[Card("BSCALE", 2.0), Card("EXTNAME", "SCI")])
+		contents(data::NamedTuple) = (keys(data), map(collect, values(data)))
+		contents(data) = collect(data)
+		for (hdu, key, text) in ((table, "TTYPE1", "'flux'"), (image, "BSCALE", "2.0"), (image, "EXTNAME", "'SCI'"))
+			original = logged(written([primary, hdu]))[1][2]
+			#  (the last has a control character in the place of the value indicator, which is read as a space)
+			for record in (rpad(key, 8) * "=" * text, rpad(key, 8) * " = " * text, rpad(key, 11) * text, rpad(key, 8) * "\x01 " * text),
+					standard in (:fitsv4, :lenient)
+				bytes = replaced(hdu, key, record)
+				hdus, log = logged(bytes; standard)
+				@test contents(hdus[2].data) == contents(original.data)
+				@test FITSFiles.extname(hdus[2]) == FITSFiles.extname(original)
+				@test standard == :lenient ? isempty(log) : occursin(key, log)
+				@test written(hdus; check = false) == bytes
+			end
+		end
+	end
+
+	@testset "a copy of an HDU whose records have no value indicator" begin
+		Image, Column = FITSFiles.Image, NamedTuple{(:flux,)}
+		values(data::NamedTuple) = collect(data.flux)
+		values(data) = collect(data)
+		for (hdu, key, card) in (
+				(FITSFiles.HDU(Image, Int16[1, 2], Card[Card("BLANK", 2)]), "BLANK", "BLANK      2 / undefined"),
+				(FITSFiles.HDU(Image, Int16[1, 2], Card[Card("BSCALE", 2.0)]), "BSCALE", "BSCALE     2.0"),
+				(FITSFiles.HDU(Column((Int16[1, 2],)), Card[Card("TSCAL1", 2.0)]), "TSCAL1", "TSCAL1     2.0"),
+				(FITSFiles.HDU(Column((Int16[1, 2],)), Card[Card("TNULL1", 2)]), "TNULL1", "TNULL1     2"))
+			bytes = replaced(hdu, key, card)
+			for standard in (:cfitsio, :lenient), access in (:lazy, :memory)
+				read_, data = with_logger(NullLogger()) do
+					read_ = fits(IOBuffer(bytes); standard, access)[2]
+					(read_, read_.data)
+				end
+				copy_ = with_logger(() -> FITSFiles.HDU(FITSFiles.typeofhdu(read_), data, read_.cards), NullLogger())
+				again = logged(written([FITSFiles.HDU(Int16[], missing), copy_]); standard)[1][2]
+				@test isequal(values(again.data), values(data))
+			end
+		end
+	end
+
+	@testset "the fill of an extension of an unknown type is written as it is read" begin
+		table = FITSFiles.HDU(FITSFiles.Table, (flux = Float32[1, 2],), missing)
+		bytes = written([FITSFiles.HDU(Int16[], missing), table])
+		bytes[first(findfirst(Vector{UInt8}("XTENSION= 'TABLE"), bytes)) + 10] = UInt8('\t')
+		for standard in (:cfitsio, :fitsv4, :lenient)
+			hdus = logged(bytes; standard)[1]
+			@test FITSFiles.typeofhdu(hdus[2]) == FITSFiles.Conform
+			@test written(hdus; check = false) == bytes
+		end
 	end
 
 	@testset "HIERARCH" begin
@@ -109,6 +250,28 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		@test occursin("has other characters", log)
 		#  a HIERARCH keyword of the characters of the convention is that of the standard
 		@test isempty(logged(primary("HIERARCH ESO DET GAIN = 2.5"); standard = :fitsv4)[2])
+	end
+
+	@testset "a keyword with a value that is repeated with another: $first_" for (first_, second) in (
+			("OBJECT  = 'M31'", "OBJECT  = 'M33'"), ("MYKEY   = 1", "MYKEY   = 2"), ("HIERARCH ESO DET GAIN = 1", "HIERARCH ESO DET GAIN = 2"),
+			("EXTNAME = 'a'", "EXTNAME = "))
+		bytes = primary(first_, second)
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test occursin("more than once with different values", log)
+		#  it is read as it is, and is written only with check = false
+		@test_throws ArgumentError written(hdus; standard = :fitsv4)
+		@test written(hdus; standard = :fitsv4, check = false) == bytes
+		for standard in (:cfitsio, :lenient)
+			@test !occursin("more than once", logged(bytes; standard)[2])
+		end
+		#  copies with the same value are not indeterminate, but should not be repeated
+		hdus, log = logged(primary(first_, first_); standard = :fitsv4)
+		@test occursin("more than once, but should not", log) && !occursin("indeterminate", log)
+		@test written(hdus; standard = :fitsv4) == primary(first_, first_)
+	end
+
+	@testset "commentary may be repeated" begin
+		@test isempty(logged(primary("COMMENT one", "COMMENT two", "HISTORY one", "HISTORY two"); standard = :fitsv4)[2])
 	end
 
 	@testset "records that the standard does not allow" begin
@@ -492,12 +655,12 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		@test hdus[2].data[1] == [1.5] && count("TFORM1 is \"F8\"", log) == 1
 		@test_throws ArgumentError written(hdus)
 
-		#  neither cfitsio nor the standard reads an exponent letter in lower case
+		#  cfitsio does not read an exponent letter in lower case, which the standard does not have either
 		for form in ("E8.2", "F8.2", "D8.2"), text in (" 1.50e02", " 1.50d02")
 			bytes = column(form, 8, text)
-			for standard in (:cfitsio, :fitsv4)
-				@test_throws ArgumentError logged(bytes; standard)
-			end
+			@test_throws ArgumentError logged(bytes)
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test hdus[2].data[1] == [150.0] && occursin("is not a number of the standard", log)
 			hdus, log = logged(bytes; standard = :lenient)
 			@test hdus[2].data[1] == [150.0] && isempty(log) && written(hdus) == bytes
 		end
@@ -629,10 +792,10 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			@test logged(short(image); standard = :lenient)[1][1].data == [2, 4, 6]
 		end
 		@test logged(short(str("BSCALE", "2")); standard = :fitsv4)[1][1].data == [2, 4, 6]
-		#  a number that the standard does not have is a warning, and not an error
+		#  a number that the standard does not have is a warning, and is read as :lenient reads it
 		for image in ("BSCALE  =                2.0e0", val("BSCALE", "2\t"))
 			hdus, log = logged(short(image); standard = :fitsv4)
-			@test hdus[1].data == [1, 2, 3] && occursin("not of the form of a keyword record", log)
+			@test hdus[1].data == [2, 4, 6] && occursin("not of the form of a keyword record", log)
 		end
 		#  an HDU that is made of the data and the cards does not apply what they were read without
 		for image in (str("BSCALE", "2"), val("bscale", 2), str("BLANK", "2"))
@@ -717,12 +880,13 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		end
 	end
 
-	@testset "a copy leaves out a number that the standard cannot read" begin
+	@testset "a copy writes a number that the standard does not have in its form" begin
 		for image in ("BSCALE  =                2.0d0", val("BSCALE", "2\t"))
 			source = logged(short(image); standard = :fitsv4)[1][1]
-			made = @test_logs (:warn, r"not of the form of a keyword record.*left out") HDU(Primary, source.data, source.cards;
+			made = @test_logs (:warn, r"not of the form of a keyword record.*written in that form") HDU(Primary, source.data, source.cards;
 				standard = :fitsv4)
-			@test logged(written([made]); standard = :fitsv4)[1][1].data == [1, 2, 3]
+			hdus, log = logged(written([made]); standard = :fitsv4)
+			@test hdus[1].data == [2, 4, 6] && isempty(log)
 		end
 	end
 
@@ -947,7 +1111,14 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		for key in ("PCOUNT", "GCOUNT")
 			counts = (val("PCOUNT", key == "PCOUNT" ? "" : 0), val("GCOUNT", key == "GCOUNT" ? "" : 1))
 			header = block(str("XTENSION", "IMAGE"), val("BITPIX", 8), val("NAXIS", 1), val("NAXIS1", 2), counts...)
-			@test_throws ArgumentError logged(file(header, UInt8[1, 2]))
+			#  CFITSIO takes a PCOUNT without a value for none, and cannot read the data without that of GCOUNT
+			if key == "GCOUNT"
+				@test_throws ArgumentError logged(file(header, UInt8[1, 2]))
+			else
+				hdus, log = logged(file(header, UInt8[1, 2]))
+				@test occursin("PCOUNT must be an integer, but its value is missing, so it is not used", log)
+				@test hdus[end].data == UInt8[1, 2]
+			end
 		end
 		header = block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 2), val("NAXIS1", ""), val("NAXIS2", 2), val("GROUPS", "T"),
 			val("PCOUNT", 1), val("GCOUNT", 1))
@@ -1071,8 +1242,8 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, _ = logged(pixel(val("BZERO", 100) * " / \xb5m", "OBJECT  = 'caf\xe9'"); standard)
 			@test hdus[1].data == [101] && hdus[1, "OBJECT"] == "caf?"
 		end
-		#  the standard does not have them, and reads a mandatory keyword of such a record with a warning
-		@test logged(pixel(val("BZERO", 100) * " / \xb5m"); standard = :fitsv4)[1][1].data == [1]
+		#  the standard does not have them, and reads the values of such records with a warning
+		@test logged(pixel(val("BZERO", 100) * " / \xb5m"); standard = :fitsv4)[1][1].data == [101]
 		@test logged(pixel(; head = required); standard = :fitsv4)[1][1].data == [1]
 		#  bytes that are not of a character are nowhere an error of their own
 		for record in ("CTYPE1  = 'RA\xb5--TAN'", "STANDARD= 'cfits\xff'", "OB\xffECT  = 1", "NAXIS\xff1 = 1", "COMMENT caf\xe9",
@@ -1186,10 +1357,12 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		#  (a scale or a zero that is a string is not used by cfitsio, and is read as the number otherwise)
 		for (key, value, cfitsio, others) in (("TSCAL1", "'2'", [1, 2], [2, 4]), ("TZERO1", "'5'", [1, 2], [6, 7]), ("TSCAL1", "2", [2, 4], [2, 4]),
 				("TSCAL1", "'abc'", [1, 2], [1, 2]), ("TSCAL1", "", [1, 2], [1, 2]), ("TDMIN1", "'1'", [1, 2], [1, 2]),
-				("ZNAXIS1", "'8'", [1, 2], [1, 2]), ("ZNAXIS2", "2.0", [1, 2], [1, 2])), standard in (:cfitsio, :fitsv4, :lenient)
+				("ZNAXIS1", "'8'", nothing, [1, 2]), ("ZNAXIS2", "2.0", nothing, [1, 2])), standard in (:cfitsio, :fitsv4, :lenient)
 			bytes = recarded(table, key, value)
 			a = standard == :cfitsio ? cfitsio : others
 			load(source) = quietly(() -> fits(IOBuffer(source); standard)[2])
+			#  (cfitsio does not restore a table whose size is not an integer)
+			isnothing(a) && (@test_throws "is not an integer" load(bytes); continue)
 			@test quietly(() -> load(bytes).data.a) == a
 			restored = quietly(() -> HDU(Bintable, load(bytes)))
 			@test quietly(() -> restored.data.a) == a && restored.cards["NAXIS1"] === 8 && restored.cards["NAXIS2"] === 2
@@ -1232,9 +1405,14 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 
 	@testset "a copy whose keyword has a value of another kind" begin
 		for value in ("abc", missing, 1.0 + 2.0im)
-			@test_throws ArgumentError with_logger(() -> HDU(Bintable, (a = [1.5],), [Card("TSCAL1", value)]), NullLogger())
+			value === missing ||
+				@test_throws ArgumentError with_logger(() -> HDU(Bintable, (a = [1.5],), [Card("TSCAL1", value)]), NullLogger())
 			@test with_logger(() -> HDU(Bintable, (a = [1.5],), [Card("TDMAX1", value)]), NullLogger()) isa HDU
 		end
+		#  a keyword without a value is left out, with a warning
+		hdu = @test_logs (:warn, r"TSCAL1 must be a number, but its value is missing, so it is not used") match_mode = :any HDU(
+			Bintable, (a = [1.5],), [Card("TSCAL1", missing)])
+		@test hdu.data == (a = [1.5],)
 		#  the compressed table of a table whose format is in lower case, which :lenient reads
 		bytes = written([HDU(Primary), HDU(FITSFiles.ZTable, (a = Int32[1, 2],))])
 		bytes[first(findfirst(codeunits("ZFORM1  = '1J"), bytes)) + 12] = UInt8('j')
@@ -1252,10 +1430,10 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		bytes = written([HDU(Primary), HDU(FITSFiles.ZImage, Int16[1 2; 3 4])])
 		at = first(findfirst(codeunits("ZVAL1   ="), bytes))
 		bytes[at+10:at+79] .= UInt8(' ')
-		for standard in (:cfitsio, :fitsv4)
-			hdus, log = logged(bytes; standard)
-			@test occursin("ZVAL1 has no value", log) && hdus[2].data == Int16[1 2; 3 4]
-		end
+		#  CFITSIO does not open it
+		@test_throws "does not have ZVAL1 with a value" logged(bytes)
+		hdus, log = logged(bytes; standard = :fitsv4)
+		@test occursin("ZVAL1 has no value", log) && hdus[2].data == Int16[1 2; 3 4]
 	end
 
 	@testset "an HDU that is made with BLANK has no warning" begin
@@ -1300,5 +1478,446 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		#  as many as the file holds are read
 		hdus, log = logged(groups(1500, 1, 2880))
 		@test length(hdus[1].data) == 1501 && isempty(log)
+	end
+
+	#  the bytes with the card of `key`, which is in the header once, replaced
+	function changed(bytes, key, card)
+		start = first(findfirst(Vector{UInt8}(rpad(key, 8) * "= "), bytes))
+		out = copy(bytes)
+		out[start:start + 79] .= codeunits(card * " "^(80 - ncodeunits(card)))
+		out
+	end
+
+	@testset "a tab that CFITSIO reads other values after is warned about by :cfitsio" begin
+		table = written([HDU(Int16[], missing), HDU(ZTable, (a = Int32[1, 2],))])
+		images = written([HDU(Int16[], missing), HDU(ZImage, Int16[1 2; 3 4])])
+		groups = vcat(block(val("SIMPLE", "T"), val("BITPIX", 16), val("NAXIS", 2), val("NAXIS1", 0), val("NAXIS2", 2),
+			val("GROUPS", "T"), val("PCOUNT", 0), val("GCOUNT", 1)), fill_(UInt8[0, 1, 0, 2]))
+		for (bytes, key) in ((table, "ZTABLE"), (images, "ZIMAGE"), (groups, "GROUPS"))
+			before = changed(bytes, key, rpad(key, 8) * "= \t" * lpad("T", 19))
+			hdus, log = logged(before)
+			@test occursin("The value of $key follows a tab", log) && written(hdus) == before
+			#  CFITSIO reads the value that a tab follows
+			hdus, log = logged(changed(bytes, key, val(key, "T") * "\t"))
+			@test !occursin("tab", log)
+		end
+	end
+
+	@testset "the size of a compressed table that is not an integer is refused by :cfitsio" begin
+		bytes = written([HDU(Int16[], missing), HDU(ZTable, (a = Int32[1, 2],))])
+		for (key, value) in (("ZNAXIS1", "4"), ("ZNAXIS2", "2")), card in (val(key, value * ".0"), str(key, value))
+			altered = changed(bytes, key, card)
+			@test_throws "whose $key is not an integer" logged(altered)
+			for standard in (:fitsv4, :lenient)
+				hdus, log = logged(altered; standard)
+				@test hdus[2].data.a == [1, 2]
+			end
+		end
+		#  CFITSIO reads those of a compressed image
+		images = written([HDU(Int16[], missing), HDU(ZImage, Int16[1 2; 3 4])])
+		@test logged(changed(images, "ZNAXIS1", val("ZNAXIS1", "2.0")))[1][2].data == Int16[1 2; 3 4]
+	end
+
+	@testset "fields with no name, or an odd one, are warned about by :fitsv4" begin
+		#  (an odd name of an ASCII table is warned about when it is read)
+		for (type, odd) in ((Bintable, "The name of \"TTYPE2\" should be of letters"), (ZTable, "The name of \"TTYPE2\" should be of letters"),
+				(Table, "has characters other than letters"))
+			bytes = written([HDU(Int16[], missing), HDU(type, (a = Int32[1, 2], b = Int32[3, 4]))]; standard = :fitsv4)
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test isempty(log)
+			for (card, message) in ((str("TTYPE2", ""), "\"TTYPE2\" is missing or blank"), (str("TTYPE2", "x-y"), odd),
+					("COMMENT", "\"TTYPE2\" is missing or blank"))
+				#  (a card that is commentary leaves the field with no name)
+				altered = changed(bytes, "TTYPE2", card)
+				hdus, log = logged(altered; standard = :fitsv4)
+				@test occursin(message, log) && written(hdus) == altered
+				@test !occursin(r"should have a name|underscores only", logged(altered; standard = :cfitsio)[2])
+			end
+		end
+	end
+
+	@testset "a scale of floating-point data is warned about by :fitsv4" begin
+		message = "should not be used with floating-point data"
+		for (type, key) in ((Primary, "BITPIX"), (Image, "BITPIX"), (ZImage, "ZBITPIX")), name in ("BSCALE", "BZERO")
+			hdu = HDU(type, Float32[1 2; 3 4], Card[Card(name, name == "BSCALE" ? 1.0 : 0.0)])
+			bytes = written(type == Primary ? [hdu] : [HDU(Int16[], missing), hdu]; standard = :fitsv4)
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test occursin("\"$name\" $message, whose $key is -32", log)
+			@test !occursin(message, logged(bytes; standard = :cfitsio)[2])
+		end
+		#  a scale of integers is what it is for
+		bytes = written([HDU(Primary, Int16[1, 2], Card[Card("BSCALE", 2.0)])]; standard = :fitsv4)
+		@test !occursin(message, logged(bytes; standard = :fitsv4)[2])
+	end
+
+	@testset "the sums of only some of the HDUs are warned about by :fitsv4" begin
+		message = "CHECKSUM or DATASUM, unlike the HDUs before it"
+		plain = [HDU(Primary, Int16[1]), HDU(Bintable, (a = Int32[1],))]
+		summed = logged(written(plain; checksum = true); standard = :fitsv4)[1]
+		for (hdus, word) in (([summed[1], plain[2]], "lacks"), ([plain[1], summed[2]], "has"))
+			bytes = vcat(written(hdus[1:1]), written([HDU(Int16[], missing), hdus[2]])[2881:end])
+			log = logged(bytes; standard = :fitsv4)[2]
+			@test occursin("HDU 2 of a FITS file $word $message", log)
+			@test !occursin(message, logged(bytes)[2])
+			@test_logs (:warn, Regex(message)) match_mode=:any written(hdus; standard = :fitsv4)
+			#  the sums are written to every HDU
+			@test_logs min_level=Logging.Warn written(hdus; standard = :fitsv4, checksum = true)
+		end
+		@test !occursin(message, logged(written(plain; checksum = true); standard = :fitsv4)[2])
+	end
+
+	#  the bytes with the cards added before the last END, whose header has room for them
+	function added(bytes, images...)
+		start = first(findlast(Vector{UInt8}(card("END")), bytes))
+		out = copy(bytes)
+		out[start:start + 80 * length(images) + 79] .= codeunits(join(card.((images..., "END"))))
+		out
+	end
+
+	#  the value of the card of `key` in the bytes, without its comment
+	function valueof_(bytes, key)
+		start = first(findfirst(Vector{UInt8}(rpad(key, 8) * "= "), bytes))
+		strip(first(split(String(bytes[start + 10:start + 79]), '/')))
+	end
+
+	@testset "the mandatory keywords of the compressed types are in fixed format" begin
+		images = written([HDU(Int16[], missing), HDU(ZImage, Int16[1 2; 3 4])])
+		table = written([HDU(Int16[], missing), HDU(ZTable, (a = Int32[1, 2],))])
+		for (bytes, keys) in ((images, ("ZIMAGE", "ZBITPIX", "ZNAXIS", "ZNAXIS1", "ZNAXIS2", "ZCMPTYPE")),
+				(table, ("ZTABLE", "ZTILELEN", "ZNAXIS1", "ZNAXIS2", "ZPCOUNT", "ZFORM1", "ZCTYP1"))), key in keys
+			value = valueof_(bytes, key)
+			altered = changed(bytes, key, rpad(key, 8) * (startswith(value, "'") ? "=    " : "= ") * value)
+			message = "The value of $key is not in fixed format"
+			@test !occursin("fixed format", logged(bytes; standard = :fitsv4)[2])
+			for standard in (:cfitsio, :fitsv4)
+				hdus, log = logged(altered; standard)
+				@test occursin(message, log)
+				@test_throws message written(hdus)
+				@test written(hdus; check = false) == altered
+			end
+			@test isempty(logged(altered; standard = :lenient)[2])
+		end
+	end
+
+	@testset "shuffled logical, bit, and character columns are warned about by :fitsv4" begin
+		message = "columns must not be shuffled"
+		fixed = (a = ["ab", "cd"], l = [true, false], x = [trues(3), falses(3)])
+		#  (the arrays of a column in the heap are read only by the standard that wrote them)
+		arrays = (v = [[true], [true, false]],)
+		for (columns, writes, others) in ((fixed, :cfitsio, (:cfitsio, :lenient)), (arrays, :fitsv4, (:lenient,)))
+			bytes = written([HDU(Int16[], missing), HDU(ZTable, columns)]; standard = writes)
+			@test !occursin(message, logged(bytes; standard = :fitsv4)[2])
+			for j in 1:length(columns)
+				altered = changed(bytes, "ZCTYP$j", str("ZCTYP$j", "GZIP_2"))
+				hdus, log = logged(altered; standard = :fitsv4)
+				@test occursin("ZCTYP$j is 'GZIP_2'", log) && occursin(message, log)
+				@test getproperty(hdus[2].data, keys(columns)[j]) == columns[j]
+				@test written(hdus; check = false) == altered
+				for standard in others
+					hdus, log = logged(altered; standard)
+					@test !occursin(message, log) && getproperty(hdus[2].data, keys(columns)[j]) == columns[j]
+				end
+			end
+		end
+		#  the bytes of the numbers are what GZIP_2 is for
+		numbers = written([HDU(Int16[], missing), HDU(ZTable, (i = Int16[1, 2], f = Float32[1, 2]); compression = "GZIP_2")])
+		@test !occursin(message, logged(numbers; standard = :fitsv4)[2])
+	end
+
+	@testset "a badly formed date of another DATE keyword is warned about by :fitsv4" begin
+		for (key, value) in (("DATEXYZ", "2020-13-45"), ("DATE-MAP", "2020/01/01"), ("DATEMOD", "2020-1-1"))
+			bytes = primary(str(key, value))
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test occursin("$key must be a date", log) && written(hdus; check = false) == bytes
+			@test isempty(logged(bytes; standard = :cfitsio)[2]) && isempty(logged(bytes; standard = :lenient)[2])
+		end
+		#  a date of a form of DATE-OBS, and a value that has no date in it
+		for value in ("2020-01-31", "2020-01-31T01:02:03", "31/12/99", "yesterday", "version 1.2")
+			@test isempty(logged(primary(str("DATEXYZ", value)); standard = :fitsv4)[2])
+		end
+		#  a compressed HDU is warned about once
+		bytes = added(written([HDU(Int16[], missing), HDU(ZImage, Int16[1 2; 3 4])]), str("DATEXYZ", "2020-13-45"))
+		@test count("DATEXYZ must be a date", logged(bytes; standard = :fitsv4)[2]) == 1
+	end
+
+	@testset "a wrong ZTENSION or ZSIMPLE is warned about by :fitsv4" begin
+		data = Int16[1 2; 3 4]
+		image = written([HDU(Int16[], missing), HDU(ZImage, data)])
+		primary_ = written([HDU(Int16[], missing), HDU(ZImage, data, Card[Card("ZSIMPLE", true)])])
+		for (bytes, message) in ((added(image, str("ZTENSION", "TABLE")), "ZTENSION is \"TABLE\""),
+				(changed(primary_, "ZSIMPLE", val("ZSIMPLE", "F")), "ZSIMPLE is F"))
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test occursin(message, log) && hdus[2].data == data && written(hdus; check = false) == bytes
+			for standard in (:cfitsio, :lenient)
+				@test !occursin(message, logged(bytes; standard)[2])
+			end
+		end
+		for name in ("IMAGE", "IUEIMAGE")
+			@test !occursin("ZTENSION", logged(added(image, str("ZTENSION", name)); standard = :fitsv4)[2])
+		end
+	end
+
+	@testset "a directive of the compression of the wrong type is warned about" begin
+		bytes = written([HDU(Int16[], missing), HDU(Bintable, (a = Int32[1, 2],))])
+		for (key, image) in (("FZTILELN", str("FZTILELN", "x")), ("FZALGOR", val("FZALGOR", 5)), ("FZALG1", val("FZALG1", 5)))
+			altered = added(bytes, image)
+			for standard in (:cfitsio, :fitsv4)
+				hdus, log = logged(altered; standard)
+				@test occursin("$key must be", log) && hdus[2].data.a == [1, 2]
+				@test written(hdus; check = false) == altered
+			end
+			@test isempty(logged(altered; standard = :lenient)[2])
+		end
+		right = added(bytes, val("FZTILELN", 2), str("FZALGOR", "RICE_1"), str("FZALG1", "GZIP_1"))
+		@test isempty(logged(right; standard = :fitsv4)[2])
+	end
+
+	@testset "a GCOUNT of an ASCII table that is not 1 is read as 1, but not by :cfitsio" begin
+		x = Int32.(1:2000)
+		bytes = written([HDU(Int16[], missing), HDU(Table, (a = x,)), HDU(Image, Int16[1, 2])])
+		for count_ in (0, 2)
+			altered = changed(bytes, "GCOUNT", val("GCOUNT", count_))
+			@test_throws "GCOUNT must be the integer 1, but its value is $count_." logged(altered)
+			hdus, log = logged(altered; standard = :fitsv4)
+			@test occursin("GCOUNT must be the integer 1, but its value is $count_. It is read as 1.", log)
+			@test length(hdus) == 3 && hdus[2].data.a == x && hdus[3].data == Int16[1, 2]
+			@test written(hdus; check = false) == altered
+			hdus, log = logged(altered; standard = :lenient)
+			@test isempty(log) && length(hdus) == 3 && hdus[2].data.a == x && hdus[3].data == Int16[1, 2]
+		end
+	end
+
+	@testset "a keyword that a type of HDU does not have is warned about by :fitsv4" begin
+		image = written([HDU(Int16[], missing), HDU(Image, Int16[1 2; 3 4])])
+		table = written([HDU(Int16[], missing), HDU(Table, (a = Int32[1, 2],))])
+		bintable = written([HDU(Int16[], missing), HDU(Bintable, (a = Int32[1, 2],))])
+		cases = ((["PCOUNT", "GCOUNT"], primary(val("PCOUNT", 0), val("GCOUNT", 1))), (["TFIELDS"], primary(val("TFIELDS", 1))),
+			(["PTYPE1"], primary(str("PTYPE1", "a"))), (["TFORM1", "THEAP"], added(image, str("TFORM1", "1J"), val("THEAP", 0))),
+			(["GROUPS"], added(image, val("GROUPS", "F"))), (["THEAP", "TDIM1"], added(table, val("THEAP", 0), str("TDIM1", "(1)"))),
+			(["TBCOL1", "GROUPS"], added(bintable, val("TBCOL1", 1), val("GROUPS", "F"))))
+		for (keys, altered) in cases
+			message = join(repr.(keys), ", ") * (length(keys) == 1 ? " is a keyword" : " are keywords")
+			hdus, log = logged(altered; standard = :fitsv4)
+			@test occursin(message, log) && written(hdus; check = false) == altered
+			@test_throws "does not have" written(hdus)
+			for standard in (:cfitsio, :lenient)
+				@test !occursin("does not have", logged(altered; standard)[2])
+			end
+		end
+		#  the keywords of sizes are those of an extension, and of random groups
+		for bytes in (image, table, bintable, written([HDU(Random, (data = Float32[1 2; 3 4], a = [1.0f0, 2.0f0]))]))
+			@test !occursin("does not have", logged(bytes; standard = :fitsv4)[2])
+		end
+	end
+
+	@testset "the keywords of the time are reserved" begin
+		bytes = written([HDU(Int16[], missing), HDU(Image, Int16[1 2; 3 4])])
+		for (key, first_, second) in (("TIMESYS", "U&", "TC"), ("TREFPOS", "TOPO&", "CENTER"), ("TIMEUNIT", "&", "s"), ("TREFDIR", "RA,&", "DEC"),
+				("PLEPHEM", "DE4&", "05"), ("OBSORBIT", "http://a&", "/b"), ("TRPOS1", "TOPO&", "CENTER"), ("TRDIR1", "RA,&", "DEC"))
+			altered = added(bytes, str(key, first_), "CONTINUE  '$second'")
+			hdus, log = logged(altered; standard = :fitsv4)
+			@test occursin("The string of \"$key\" is continued with CONTINUE", log) && written(hdus; check = false) == altered
+			@test !occursin("continued with CONTINUE", logged(altered; standard = :cfitsio)[2])
+			@test isempty(logged(altered; standard = :lenient)[2])
+		end
+		altered = added(bytes, "OBSORBIT  'a'")
+		@test occursin("the record of \"OBSORBIT\" has none", logged(altered; standard = :fitsv4)[2])
+		@test isempty(logged(altered; standard = :cfitsio)[2])
+		@test isempty(logged(altered; standard = :lenient)[2])
+	end
+
+	@testset "a directive of the compression with a value that it does not take is warned about by :fitsv4" begin
+		bytes = written([HDU(Int16[], missing), HDU(Bintable, (a = Int32[1, 2],))])
+		for (image, message) in ((str("FZALGOR", "FOO"), "FZALGOR is \"FOO\""), (str("FZALG1", "PLIO_1"), "FZALG1 is \"PLIO_1\""),
+				(val("FZTILELN", 0), "FZTILELN is 0"), (val("FZTILELN", -5), "FZTILELN is -5"))
+			altered = added(bytes, image)
+			hdus, log = logged(altered; standard = :fitsv4)
+			@test occursin(message, log) && hdus[2].data.a == [1, 2] && written(hdus; check = false) == altered
+			for standard in (:cfitsio, :lenient)
+				@test !occursin(message, logged(altered; standard)[2])
+			end
+		end
+		for name in ("RICE_1", "GZIP_1", "GZIP_2", "NOCOMPRESS", "gzip_1")
+			@test isempty(logged(added(bytes, str("FZALGOR", name), str("FZALG1", name), val("FZTILELN", 1)); standard = :fitsv4)[2])
+		end
+	end
+
+	@testset "a ZFORMn or ZCTYPn beyond TFIELDS is warned about by :fitsv4" begin
+		bytes = written([HDU(Int16[], missing), HDU(ZTable, (a = Int32[1, 2], b = Int16[3, 4]); standard = :fitsv4)]; standard = :fitsv4)
+		altered = added(bytes, str("ZFORM3", "1J"), str("ZCTYP3", "GZIP_1"))
+		hdus, log = logged(altered; standard = :fitsv4)
+		@test occursin("\"ZFORM3\", \"ZCTYP3\" are beyond TFIELDS 2", log) && hdus[2].data.a == [1, 2]
+		@test written(hdus; check = false) == altered
+		@test isempty(logged(altered; standard = :lenient)[2])
+	end
+
+	@testset "the formats of the columns of a compressed image are checked by :fitsv4" begin
+		pixels = Float32[mod(37i + 11j^2, 101) for i in 1:64, j in 1:4]
+		bytes = written([HDU(Int16[], missing), HDU(ZImage, pixels; standard = :fitsv4)]; standard = :fitsv4)
+		@test isempty(logged(bytes; standard = :fitsv4)[2])
+		#  scales of other formats of the same width are read as the formats say, and the file is written back only with check = false
+		for (key, number, name, form) in (("TFORM2", 2, "ZSCALE", "1K"), ("TFORM2", 2, "ZSCALE", "2E"), ("TFORM3", 3, "ZZERO", "1K"), ("TFORM3", 3, "ZZERO", "2E"))
+			altered = changed(bytes, key, str(key, form))
+			hdus, log = logged(altered; standard = :fitsv4)
+			@test occursin("$name has the format \"$form\"", log) && written(hdus; check = false) == altered
+			@test_throws "$name has the format" written(hdus)
+			for standard in (:cfitsio, :lenient)
+				@test !occursin("has the format", logged(altered; standard)[2])
+			end
+		end
+		checked(name, form) = FITSFiles.verifycolumns(Card[Card("TTYPE1", name), Card("TFORM1", form)], Dict("TFIELDS" => 1))
+		for (name, right, wrong) in (("COMPRESSED_DATA", ("1PB(10)", "1QI(10)", "1PJ"), ("1D", "1PE(3)", "1PK")),
+				("ZSCALE", ("D", "1D", "1E"), ("1K", "2D", "1PD(1)", "0D")), ("ZZERO", ("1D", "E"), ("1J", "2E")),
+				("ZBLANK", ("1B", "1I", "1J", "K"), ("1D", "2J", "1PJ(1)")), ("zblank", ("1J",), ("1E",)),
+				("NULL_PIXEL_MASK", ("1PB(5)", "PI", "1QJ(5)", "8B", "100B"), ("1J", "B", "1PE(3)", "1D")), ("OTHER", ("1D", "8A"), ()))
+			for form in right
+				@test_logs checked(name, form)
+			end
+			for form in wrong
+				@test_logs (:warn, Regex("^$(uppercase(name)) has the format")) checked(name, form)
+			end
+		end
+	end
+
+	@testset "a leading space in a date or a value of the time is warned about by :fitsv4" begin
+		for (key, value, message) in (("DATE", " 2020-01-01", "begins with a space"), ("DATE-OBS", " 2020-01-01T12:00:00", "begins with a space"),
+				("DATE-END", " 31/12/99", "begins with a space"), ("DATEREF", " 2020-01-01", "begins with a space"), ("DATEXYZ", " 2020-01-01", "begins with a space"),
+				("TREFPOS", " TOPOCENTER", "begins with a space"), ("TREFDIR", " RA,DEC", "begins with a space"), ("TIMEUNIT", " s", "begins with a space"),
+				("TIMESYS", " UTC", "is not a time scale"))
+			bytes = primary(str(key, value))
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test occursin("$key is \"$value\", which $message", log)
+			@test written(hdus; check = false) == bytes
+			for standard in (:cfitsio, :lenient)
+				@test isempty(logged(bytes; standard)[2])
+			end
+			@test isempty(logged(primary(str(key, lstrip(value))); standard = :fitsv4)[2])
+		end
+		#  a text that has no date in it may begin with a space, and so may other strings
+		@test isempty(logged(primary(str("DATEXYZ", " none"), str("OBJECT", " M31")); standard = :fitsv4)[2])
+		#  TIMESYS, which only should be a time scale of Table 30, does not stop a write
+		@test_throws "begins with a space" written(logged(primary(str("DATE", " 2020-01-01")); standard = :fitsv4)[1])
+		bytes = primary(str("TIMESYS", " UTC"))
+		@test (@test_logs (:warn, r"^TIMESYS") match_mode = :any written(logged(bytes; standard = :fitsv4)[1])) == bytes
+	end
+
+	@testset "the keywords of the coordinates of random groups are checked by :fitsv4" begin
+		bytes = written([HDU(Random, (UU = Int16[1, 2], data = reshape(Int16.(1:8), 2, 2, 2)); standard = :fitsv4)]; standard = :fitsv4)
+		@test isempty(logged(bytes; standard = :fitsv4)[2])
+		for (card, message) in ((val("EPOCH", "2000.0"), "EPOCH is deprecated"), (str("RADECSYS", "FK5"), "RADECSYS is deprecated"),
+				(val("RESTFREQ", "1.0E9"), "RESTFREQ is deprecated"), (str("EQUINOX", "2000"), "EQUINOX must be a floating-point number"),
+				(val("EQUINOX", "-1.0"), "EQUINOX must not be negative"), (val("WCSAXESA", 2), "alternative description"))
+			altered = added(bytes, card, "COMMENT")
+			hdus, log = logged(altered; standard = :fitsv4)
+			@test occursin(message, log) && written(hdus; check = false) == altered
+			for standard in (:cfitsio, :lenient)
+				@test isempty(logged(altered; standard)[2])
+			end
+		end
+		#  a keyword of the time is warned about once
+		for standard in (:cfitsio, :fitsv4)
+			log = logged(added(bytes, str("TIMEUNIT", "x"), "COMMENT"); standard)[2]
+			@test count("TIMEUNIT must be one of", log) == 1
+		end
+	end
+
+	#  Fields of a header with the second of two copies of a keyword that is not of its type
+	@testset "a copy of TFORMn that is not a form is not chosen" begin
+		for bytes in (file(bintable(["1B"], 1, 2, val("TFORM1", 5)), [3, 4]), file(asciitable(["I2"], [1], 2, 1, val("TFORM1", 5)), "12"; byte = 0x20))
+			hdus, log = logged(bytes)
+			@test length(hdus[2].data) >= 1 && written(hdus; check = false) == bytes
+		end
+		#  nor are the copies of an HDU that is not a table
+		bytes = file(extension("IMAGE", (2,), str("TFORM1", "1B"), str("TFORM1", "2B")), [3, 4])
+		hdus, log = logged(bytes)
+		@test hdus[2].data == [3, 4] && written(hdus; check = false) == bytes
+		#  and TDISPn of an HDU that has no strings is not compared with a width
+		bytes = file(extension("IMAGE", (2,), val("TFIELDS", 1), str("TFORM1", "8A"), str("TDISP1", "A2")), [3, 4])
+		@test !occursin("is narrower than the strings", logged(bytes)[2])
+	end
+
+	@testset "a PCOUNT or GCOUNT of random groups in lower case is warned about by :cfitsio" begin
+		plain = written([HDU(Random, (UU = Int16[1, 2], data = reshape(Int16.(1:8), 2, 2, 2)))])
+		for key in ("PCOUNT", "GCOUNT")
+			bytes = copy(plain)
+			at = first(findfirst(codeunits(key), bytes))
+			bytes[at:at+ncodeunits(key)-1] .= codeunits(lowercase(key))
+			hdus, log = logged(bytes)
+			@test occursin("The keyword $key is in lower case, so CFITSIO reads other values", log)
+			@test written(hdus; check = false) == bytes
+		end
+	end
+
+	@testset "a scale of a record without a value indicator that is not a number is not used" begin
+		bytes = primary("BZERO    none")
+		for standard in (:fitsv4, :lenient)
+			hdus, log = logged(bytes; standard)
+			@test occursin("BZERO must be a number", log) == (standard === :fitsv4)
+			@test written(hdus; check = false) == bytes
+		end
+	end
+
+	@testset "BLOCKED and the keywords of the time reference are warned about by :fitsv4" begin
+		for (cards, messages) in (((val("BLOCKED", "T"),), ("BLOCKED is deprecated",)),
+				((str("TREFPOS", "BARYCENT"), str("TIMESYS", "UTC")), ("which should only be used with TIMESYS of", "TREFDIR", "PLEPHEM")))
+			bytes = primary(cards...)
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test all(message -> occursin(message, log), messages) && written(hdus; check = false) == bytes
+			@test isempty(logged(bytes)[2])
+		end
+	end
+
+	@testset "a tile of no pixels is warned about, and its image is not decompressed" begin
+		hdus = [HDU(Primary), HDU(ZImage, reshape(Int16.(1:4), 2, 2))]
+		bytes = written(hdus)
+		at = first(findfirst(codeunits("ZTILE1  ="), bytes))
+		bytes[at:at+79] .= codeunits(card(val("ZTILE1", 0)))
+		for standard in (:fitsv4, :lenient)
+			logger = Test.TestLogger(min_level = Logging.Warn)
+			read_ = with_logger(() -> fits(IOBuffer(bytes); standard), logger)
+			log = join((string(entry.message) for entry in logger.logs), "\n")
+			@test occursin("its image cannot be decompressed", log) == (standard === :fitsv4)
+			@test_throws "1 pixel or more on each axis" with_logger(() -> read_[2].data, NullLogger())
+		end
+	end
+
+	@testset "the keywords of a heap and of a compression that has no parameters" begin
+		bytes = written([HDU(Primary), HDU(ZTable, HDU(Bintable, (x = Int32[1, 2],)))])
+		@test occursin("that had no heap (Sect. 10.3.4)", logged(added(bytes, val("ZTHEAP", 8), "COMMENT"); standard = :fitsv4)[2])
+		altered = copy(bytes)
+		at = first(findfirst(codeunits("ZPCOUNT ="), altered))
+		altered[at:at+79] .= codeunits(card(val("ZPCOUNT", 4)))
+		@test occursin("so it had no heap (Sect. 10.3.1)", logged(altered; standard = :fitsv4)[2])
+		bytes = written([HDU(Primary), HDU(ZImage, reshape(Int16.(1:4), 2, 2); compression = FITSFiles.Gzip{Int16}())])
+		altered = added(bytes, str("ZNAME1", "BLOCKSIZE"), val("ZVAL1", 32))
+		@test occursin("has no parameters", logged(altered; standard = :fitsv4)[2])
+	end
+
+	#  the data unit has a block that the arrays do not reach, which the count is to include
+	@testset "a PCOUNT without a value of a table whose data unit has more blocks than its arrays fill" begin
+		whole = written([HDU(Primary), HDU(Bintable, (x = [Int32[1, 2], Int32[3]],))])
+		bytes = vcat(whole, zeros(UInt8, 2880))
+		at = first(findfirst(codeunits("PCOUNT  ="), bytes))
+		bytes[at:at+79] .= codeunits(card("PCOUNT  ="))
+		for standard in (:cfitsio, :fitsv4, :lenient)
+			hdus, log = logged(bytes; standard)
+			@test occursin("PCOUNT is missing or has no value", log) == (standard !== :lenient)
+			@test hdus[2].data.x == [Int32[1, 2], Int32[3]]
+			@test written(hdus; check = false) == bytes
+		end
+	end
+
+	@testset "a card that cannot be read takes a new value with its comment" begin
+		card_ = with_logger(() -> parse(Card, card("KEY     =  1 2 / twice")), NullLogger())
+		@test card_ isa Card{Invalid}
+		@test FITSFiles.setvalue!(card_, card_.value) === card_
+		changed = FITSFiles.setvalue!(card_, 3)
+		@test !(changed isa Card{Invalid}) && changed.key == "KEY" && changed.value == 3
+	end
+
+	@testset "a scale that is not a number, of a record that the standard does not have, is left out of an HDU that is made" begin
+		cards = [with_logger(() -> parse(Card, card("bzero   = 'abc'")), NullLogger())]
+		hdu = @test_logs (:warn, r"The record of BZERO .* so it is left out") match_mode = :any HDU(Int16[1, 2], cards; standard = :fitsv4)
+		@test !haskey(hdu.cards, "BZERO")
 	end
 end

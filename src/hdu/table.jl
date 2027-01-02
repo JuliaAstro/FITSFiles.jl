@@ -43,16 +43,49 @@ union!(RESERVEDKEYS, ["INHERIT", "TFIELDS", "TFORM", "TBCOL", "TSCAL", "TZERO", 
 
 #  cfitsio ends a string at its first NUL (`nulls`), takes the spaces out of a numeric field (`blanks`, without a warning), and neither it nor the standard reads an exponent letter in lower case, which
 #  `standard = :lenient` does (`anycase`)
-options(::Type{Table}, standard::Standard, kwds) = (; kwds..., blanks = accepting(standard), nulls = accepting(standard), anycase = silenced())
+options(::Type{Table}, standard::Standard, kwds) = (; kwds..., blanks = accepting(standard), nulls = accepting(standard), anycase = !refusing(standard))
 
 extensionof(::Type{Table}, cards::Cards) = "TABLE"
 
 #  The numbers of a table that is written from memory may have other characters than those that they were read from
 buffered(::Type{Table}) = true
 places(::Type{Table}) = TABLEPLACES
+unvalued(::Type{Table}) = ASCIIPLACES
 tabless(::Type{Table}) = (TABLETABS..., "TBCOLn")
 capitalized(::Type{Table}) = ("TFORM", "TBCOL")
 crashing(::Type{Table}) = CRASHTABS
+untabbed(::Type{Table}) = ("TFORMn",)
+arrayed(::Type{Table}) = false
+function stringwidth(::Type{Table}, form::AbstractString)
+    m = match(TABLEFORM, form)
+    !isnothing(m) && m[1] == "A" ? tryparse(Int, m[2]) : nothing
+end
+
+#  The characters of a field of a form of Table 15, or nothing if it is not one
+formchars(value) = nothing
+function formchars(value::AbstractString)
+    m = match(TABLEFORM, rstrip(value))
+    isnothing(m) ? nothing : tryparse(Int, something(m[2], m[4]))
+end
+
+#  Whether a field is within the row
+inrow(start, chars, row) = false
+inrow(start::Integer, chars::Integer, row::Integer) = 1 <= start <= row - chars + 1
+
+#  The copy of TBCOLn and of TFORMn with which the field is within the row, if only one pair of them is, since fields may
+#  overlap and leave gaps (Sect. 7.2.1)
+function fitrows(::Val{:TABLE}, mankeys::AbstractDict, copies::AbstractDict)
+    found = Pair{String, ValueType}[]
+    row = get(mankeys, "NAXIS1", nothing)
+    for j in unique(match(r"[0-9]+$", key).match for key in keys(copies))
+        start, form = "TBCOL$j", "TFORM$j"
+        starts = get(() -> [get(mankeys, start, missing)], copies, start)
+        forms = get(() -> [get(mankeys, form, missing)], copies, form)
+        within = [(s, f) for s in starts for f in forms if inrow(s, formchars(f), row)]
+        length(within) == 1 && append!(found, [start => first(only(within)), form => last(only(within))])
+    end
+    found
+end
 
 #  The fill after the data is ASCII spaces (see `verifyfill`)
 fillrule(::Type{Table}) = (0x20, "ASCII spaces", "Sect. 7.2.3")
@@ -247,8 +280,8 @@ function verify!(standard::Standard, ::Type{Table}, cards::Cards, mankeys::Abstr
     verifyrows(Table, mankeys)
     verifysize(Table, mankeys)
     #  An ASCII table has a single table and no heap (Sect. 7.2.1)
-    verifyvalue(mankeys, "PCOUNT", 0:0, "the integer 0")
-    verifyvalue(mankeys, "GCOUNT", 1:1, "the integer 1")
+    settle!(mankeys, "PCOUNT", 0, "the integer 0")
+    settle!(mankeys, "GCOUNT", 1, "the integer 1")
     #  The number of fields and the first columns of the fields are integers (Sect. 7.2.1), and the scale, the zero, and the minimum and
     #  maximum values are numbers (Sect. 7.2.2), which the values of the fields are made of
     verifyfields!(Table, cards, mankeys; created)
@@ -257,8 +290,7 @@ function verify!(standard::Standard, ::Type{Table}, cards::Cards, mankeys::Abstr
 end
 
 mandatory(::Type{Table}, mankeys::AbstractDict) = (header = "a TABLE extension", section = "Sect. 7.2.1", order = "Sects. 4.4.1.2 and 7.2.1",
-    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT" => 0, "GCOUNT" => 1, "TFIELDS" => (0 => "the table has no fields")), others = ("TFORMn", "TBCOLn"),
-    sequence = ())
+    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT" => 0, "GCOUNT" => 1, "TFIELDS" => (0 => "the table has no fields")), others = ("TFORMn", "TBCOLn"))
 
 #  The keywords that are not in a TABLE extension, and the keywords of the fields (Sects. 7.2.1 and 7.2.2)
 function verifykeys(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
@@ -281,7 +313,7 @@ end
 #  The structure of an ASCII table extension, which is an array of bytes with NAXIS = 2 axes, the length of a row and the number
 #  of rows (Sect. 7.2.1)
 function verifyrows(::Type{Table}, mankeys::AbstractDict)
-	verifyvalue(mankeys, "BITPIX", 8:8, "the integer 8")
+	settle!(mankeys, "BITPIX", 8, "the integer 8")
 	verifyvalue(mankeys, "NAXIS", 2:2, "the integer 2")
 	verifyaxes(mankeys)
 end
@@ -722,13 +754,14 @@ spaced(item::AbstractString) = occursin(' ', strip(item, ' '))
 #  optional decimal point, and an optional exponent, which is E or D and a signed integer, or a signed integer
 const INTEGERFORM = r"^[+-]?[0-9]+$"
 const REALFORM = r"^([+-]?)(?=\.?[0-9])([0-9]*)(?:\.([0-9]*))?(?:[EeDd]([+-]?[0-9]+)|([+-][0-9]+))?$"
+const LOWEREXPONENT = r"[ed]"
 #  The numbers that cfitsio reads: the decimal point may be a comma, and the digits of the number and of the exponent may be absent, which are 0
 const CFITSIOFORM = r"^([+-]?)([0-9]*)(?:[.,]([0-9]*))?(?:[ED]([+-]?[0-9]*))?$"
 
 #  Whether the text of a numeric field is a number of the standard, or is blank
 function standardfield(code::AbstractString, item::AbstractString)
     text = numerictext(item)
-    isempty(text) || occursin(code == "I" ? INTEGERFORM : REALFORM, text)
+    isempty(text) || occursin(code == "I" ? INTEGERFORM : REALFORM, text) && !occursin(LOWEREXPONENT, text)
 end
 
 #  The text of the number of the parts of a match, where the absent digits are 0
@@ -766,7 +799,7 @@ function parsereal(field::TableField, item::AbstractString, row::Integer, decima
         isnothing(m) && throw(tablevalueerror(field, item, row, "a real number"))
         sign, digits, point, exponent = m[1], m[2], m[3], m[4]
     else
-        anycase || !occursin(r"[ed]", text) || throw(tablevalueerror(field, item, row, "a real number, whose exponent letter is E or D,"))
+        anycase || !occursin(LOWEREXPONENT, text) || throw(tablevalueerror(field, item, row, "a real number, whose exponent letter is E or D,"))
         sign, digits, point, exponent = m[1], m[2], m[3], something(m[4], m[5], "0")
     end
     if isnothing(point) && decimals > 0
@@ -777,6 +810,30 @@ function parsereal(field::TableField, item::AbstractString, row::Integer, decima
     (isnothing(value) || !isfinite(value)) && throw(ArgumentError("The number $(repr(strip(item))) of field $(field.name) in row $row is not in the range of a " *
         "Float64."))
     value
+end
+
+#  The number of a numeric field. Text that is no number is an error for cfitsio, and for the others an undefined value
+function readnumber(standard::Standard, field::TableField, item::AbstractString, row::Integer, code::AbstractString, decimals::Integer,
+    unread::Vector{String}; anycase::Bool)
+    try
+        code == "I" ? parseinteger(field, item, row; anycase) : parsereal(field, item, row, decimals; anycase)
+    catch error
+        error isa ArgumentError && !refusing(standard) || rethrow()
+        push!(unread, error.msg)
+        missing
+    end
+end
+
+#  A real number should have its decimal point (Sect. 7.2.4)
+const REALCODES = ("F", "E", "D")
+const DECIMALPOINT = UInt8('.')
+verifypoints(::Standard, field::TableField, bytes::AbstractMatrix{UInt8}, code::AbstractString) = nothing
+function verifypoints(::FITSv4, field::TableField, bytes::AbstractMatrix{UInt8}, code::AbstractString)
+    code in REALCODES || return nothing
+    unpointed(j) = (item = view(bytes, field.slice, j); !(DECIMALPOINT in item) && !all(==(UInt8(' ')), item) && !isundefined(field, String(copy(item))))
+    any(unpointed, axes(bytes, 2)) &&
+        @warn "A real number of field $(field.name) has no decimal point, which it should have (Sect. 7.2.4). It is read as its format says."
+    nothing
 end
 
 #  The characters of the rows that are not in a field are not read, and are written as spaces (Sect. 7.2.4)
@@ -812,10 +869,11 @@ function readcolumn(field::TableField, bytes::AbstractMatrix{UInt8}; scale::Bool
     #  (the spaces inside the numbers of a field are warned of once, unless they are taken without a warning)
     silent = blanks || code == "A"
     truncated = nonstandard = false
+    unread = String[]
     for j = 1:N
         item = String(bytes[field.slice, j])
         values[j] = isundefined(field, item) ? missing : code == "A" ? rstrip(nulls ? first(split(item, '\0'; limit = 2)) : item) :
-            code == "I" ? parseinteger(field, item, j; anycase) : parsereal(field, item, j, decimals; anycase)
+            readnumber(governing(), field, item, j, code, decimals, unread; anycase)
         #  (a number that the standard does not have is warned of once too, as is a fraction that an integer field does not keep, whatever the standard)
         if code != "A" && !ismissing(values[j]) && !standardfield(code, item)
             if !truncated && code == "I" && parsereal(field, item, j, 0; anycase) != values[j]
@@ -824,7 +882,7 @@ function readcolumn(field::TableField, bytes::AbstractMatrix{UInt8}; scale::Bool
                 truncated = true
             elseif !blanks && !nonstandard
                 @warn "The number $(repr(item)) of field $(field.name) in row $j is not a number of the standard (Sect. 7.2.5). The numbers of the " *
-                    "field are read as cfitsio reads them."
+                    "field are read as they can be interpreted."
                 nonstandard = true
             end
         end
@@ -834,6 +892,8 @@ function readcolumn(field::TableField, bytes::AbstractMatrix{UInt8}; scale::Bool
             silent = true
         end
     end
+    isempty(unread) || @warn "$(first(unread)) It is read as missing, as is each number of the field that cannot be read."
+    verifypoints(governing(), field, bytes, code)
     code == "I" && any(value -> value isa BigInt, values) && (type = BigInt)
     #  The column has missing values only if there are undefined entries
     column = any(ismissing, values) ? Union{type, Missing}[ismissing(value) ? missing : type(value) for value in values] :

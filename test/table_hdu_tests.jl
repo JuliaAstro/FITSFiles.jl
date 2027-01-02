@@ -147,9 +147,10 @@
             "   5.   " => 5.0, "  +.5E1 " => 5.0, " 15E-1  " => 0.15, "1.500E+0" => 1.5, "   0.   " => 0.0]
             @test value("E8.1", text) === number
         end
-        #  an exponent letter in lower case is read with :lenient only
-        for text in (" 1.5e3  ", " 1.5d3  "), standard in (:cfitsio, :fitsv4)
-            @test_throws ArgumentError value("E8.1", text; standard)
+        #  an exponent letter in lower case is not read by :cfitsio, and is read with a warning by :fitsv4
+        for text in (" 1.5e3  ", " 1.5d3  ")
+            @test_throws ArgumentError value("E8.1", text; standard = :cfitsio)
+            @test_logs (:warn, r"is not a number of the standard") match_mode = :any @test value("E8.1", text; standard = :fitsv4) === 1500.0
         end
         @test value("E8.1", " 1.5e3  "; standard = :lenient) === 1500.0 && value("E8.1", " 1.5d3  "; standard = :lenient) === 1500.0
         @test value("D8.3", " 1.5D+00") === 1.5
@@ -181,12 +182,19 @@
             @test_logs (:warn, r"has a fraction, which an integer field does not have") match_mode = :any @test value(
                 "I5", "1.5  "; standard) === 1
         end
-        for (form, text) in ["I5" => "0x1F ", "I5" => "1e2  ", "I5" => "1_0  ", "I5" => "NaN  ", "E8.1" => "NaN     ",
+        for (form, text) in ["I5" => "0x1F ", "I5" => "1_0  ", "I5" => "NaN  ", "E8.1" => "NaN     ",
             "E8.1" => "Inf     ", "E8.1" => "1.5.2   ", "E8.1" => "0x1F    ", "E8.1" => "1.5E3.2 ", "E8.1" => "1.5+3-2 "]
             kind = startswith(form, "I") ? "an integer" : "a real number"
             @test_throws ArgumentError("The value $(repr(text)) of field column1 in row 1 is not $kind of the format $form (Sect. 7.2.5).") value(
-                form, text; standard = :fitsv4)
+                form, text; standard = :cfitsio)
+            #  :fitsv4 reads it as missing, with a warning, and :lenient without one
+            @test_logs (:warn, r"It is read as missing") match_mode = :any @test value(form, text; standard = :fitsv4) === missing
+            @test @test_logs(value(form, text; standard = :lenient)) === missing
         end
+        #  an integer with a lower case exponent letter is read by :fitsv4 as :lenient reads it
+        @test_logs (:warn, r"is not a number of the standard") match_mode = :any @test value("I5", "1e2  "; standard = :fitsv4) === 100
+        @test value("I5", "1e2  "; standard = :lenient) === 100
+        @test_throws ArgumentError value("I5", "1e2  "; standard = :cfitsio)
         #  the row is the row of the value
         @testthrows ArgumentError r"in row 2 is not an integer" reread(tablebytes(fieldcards(["I4"], [1]), ["   1", "  x1"]))
         #  an integer that an Int64 does not hold is a BigInt, which the integers of the field are if one is, and a real number that a Float64 cannot
@@ -625,7 +633,7 @@
         end
         #  a format in lower case, or with spaces before it, is read with a warning
         for form in ["i4", " I4"]
-            data = @test_logs (:warn, r"the format codes are upper case.*It is read as \"I4\"") reread(tablebytes(header(form), ["   1"]); standard = :fitsv4).data
+            data = @test_logs (:warn, r"the format codes are upper case.*It is read as \"I4\"") (:warn, r"\"TTYPE1\" is missing or blank") reread(tablebytes(header(form), ["   1"]); standard = :fitsv4).data
             @test data.column1 == [1]
         end
         @test_throws ArgumentError("TFORM1 must be a character string, but its value is 5.") reread(tablebytes(
@@ -768,11 +776,11 @@
         #  the mandatory keywords are in order, which a header that has others between them is not
         @test_logs reread(tablebytes(fields, ["   1"]))
         swapped = [normal[1:3]; normal[5]; normal[4]; normal[6:7]]
-        @test_logs (:warn, r"Keyword 4 of the header is NAXIS2, but the Standard requires NAXIS1 \(Sects. 4.4.1.2 and 7.2.1\)") reread(
+        @test_logs (:warn, r"Keyword 4 of the header is NAXIS2, but the Standard requires NAXIS1 \(Sects. 4.4.1.2 and 7.2.1\)") (:warn, r"\"TTYPE1\" is missing or blank") reread(
             tablebytes(fields, ["   1"]; mandatory = swapped); standard = :fitsv4)
         @test_logs (:warn, r"Keyword 8 of the header is TTYPE1, but the Standard requires TFIELDS") reread(
             tablebytes([sk("TTYPE1", "a"); fields], ["   1"]); standard = :fitsv4)
-        @test_logs (:warn, r"Keyword 6 of the header is TFIELDS, but the Standard requires PCOUNT") reread(
+        @test_logs (:warn, r"Keyword 6 of the header is TFIELDS, but the Standard requires PCOUNT") (:warn, r"\"TTYPE1\" is missing or blank") reread(
             tablebytes(fields[2:end], ["   1"]; mandatory = [normal[1:5]; fields[1]; normal[6:7]]); standard = :fitsv4)
 #  CFITSIO does not open such a table
 @test_throws ArgumentError reread(tablebytes(fields, ["   1"]; mandatory = swapped))
@@ -781,9 +789,9 @@
         @test_logs (:warn, r"The value of NAXIS1 is not in fixed format \(Sect. 4.4.1\)") reread(
             tablebytes(fields, ["   1"]; mandatory = [normal[1:3]; "NAXIS1  = 4"; normal[5:7]]))
         #  PCOUNT and GCOUNT are read as 0 and 1 if they are missing
-        @test_logs (:warn, r"PCOUNT is missing, but it is a mandatory keyword of a TABLE extension \(Sect. 7.2.1\), and has the value 0") reread(
+        @test_logs (:warn, r"PCOUNT is missing, but it is a mandatory keyword of a TABLE extension \(Sect. 7.2.1\), and has the value 0") (:warn, r"\"TTYPE1\" is missing or blank") reread(
             tablebytes(fields, ["   1"]; mandatory = normal[[1:5; 7]]); standard = :fitsv4).data.column1 == [1]
-        @test_logs (:warn, r"GCOUNT is missing, but it is a mandatory keyword of a TABLE extension \(Sect. 7.2.1\), and has the value 1") reread(
+        @test_logs (:warn, r"GCOUNT is missing, but it is a mandatory keyword of a TABLE extension \(Sect. 7.2.1\), and has the value 1") (:warn, r"\"TTYPE1\" is missing or blank") reread(
             tablebytes(fields, ["   1"]; mandatory = normal[1:6]); standard = :fitsv4)
         @test_throws ArgumentError("BITPIX is missing, but it is a mandatory keyword of a TABLE extension (Sect. 7.2.1).") reread(
             tablebytes(fields, ["   1"]; mandatory = normal[[1, 3, 4, 5, 6, 7]]))

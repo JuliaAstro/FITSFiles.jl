@@ -11,6 +11,9 @@ registerhdu!(Conform)
 
 #  The mandatory and reserved keywords of the HDU (see `getreservedkeys`)
 union!(MANDATORYKEYS, ["SIMPLE", "XTENSION", "PCOUNT", "GCOUNT"])
+#  The bytes of the data of an extension of an unknown type are kept, since their fill need not be the zeros that are written
+buffered(::Type{Conform}) = true
+
 union!(RESERVEDKEYS, ["INHERIT", "EXTEND", "BLOCKED", "BSCALE", "BZERO", "BUNIT", "BLANK", "DATAMAX", "DATAMIN"])
 
 """
@@ -97,8 +100,8 @@ emptydata(::Type{Conform}, format::DataFormat, fields::ConformField; kwds...) =
 #  A conforming extension, and the primary HDU of a file that does not conform to the Standard (SIMPLE = F)
 mandatory(::Type{Conform}, mankeys::AbstractDict) = haskey(mankeys, "XTENSION") ?
     (header = "an extension", section = "Sect. 4.4.1.2", ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXISn", "PCOUNT" => 0, "GCOUNT" => 1),
-        others = (), sequence = ()) :
-    (header = "the primary header", section = "Sect. 4.4.1.1", ordered = ("SIMPLE", "BITPIX", "NAXIS", "NAXISn"), others = (), sequence = ())
+        others = ()) :
+    (header = "the primary header", section = "Sect. 4.4.1.1", ordered = ("SIMPLE", "BITPIX", "NAXIS", "NAXISn"), others = ())
 
 #  A conforming HDU that is made of cards without them has no axes
 assumed(::Type{Conform}) = ("BITPIX" => 32, "NAXIS" => 0)
