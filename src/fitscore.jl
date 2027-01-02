@@ -138,7 +138,7 @@ but the data that are not changed are written as they are in the file.
 
 A string of a binary table ends at the first NUL, and does not have the spaces at its end, which fill its field (Sect. 7.3.3.1). The bytes of a
 string that are not ASCII text characters, i.e., that are not 32 to 126, are read as they are, with a warning for the field, but data that are
-changed are not written with them, since the standard has only those characters, unless `check = false` is given to `write`, which is so for the characters of
+changed are not written with them, since the standard has only those characters, unless `strict = false` is given to `write`, which is so for the characters of
 an ASCII table too.
 A string cannot be `missing`.
 
@@ -208,15 +208,15 @@ end
     Base.write(filename::AbstractString, hdus::AbstractVector{<:HDU})
 
 Write a vector of header-data units (HDUs), of any type of HDU, e.g., the `Vector{HDU{Primary}}` of `[HDU(data, cards)]`, to a file, with an
-error if the first HDU is not a primary HDU or a later one is (Sect. 3.1 of the standard), before anything is written, unless `check = false` is given, which
+error if the first HDU is not a primary HDU or a later one is (Sect. 3.1 of the standard), before anything is written, unless `strict = false` is given, which
 is a warning (see [`Base.write(io::IO, hdu::HDU)`](@ref)). A file is written to a file next to it, which replaces it when the HDUs are written, so that a file is not
 changed by a write that fails. The keywords `checksum::Bool=false`, which sets the DATASUM and CHECKSUM keywords of each HDU, and `standard` are those of
 [`Base.write(io::IO, hdu::HDU)`](@ref). The data of the HDUs of a file that are not read are
 copied from the file, so the vector is not written to that file, which is an `ArgumentError` that leaves the file as it is.
 """
 function Base.write(io::IO, hdus::AbstractVector{<:HDU}; kwds...)
-    #  The order of the HDUs is a problem that is an error, unless the check is turned off (see `problem`), before anything is written
-    task_local_storage(STRICTWRITE, get(kwds, :check, true) ? :file : nothing) do
+    #  The order of the HDUs is a problem that is an error, unless `strict` is false (see `problem`), before anything is written
+    task_local_storage(STRICTWRITE, get(kwds, :strict, true) ? :file : nothing) do
         for (j, hdu) in enumerate(hdus)
             verifyname(view(hdus, 1:j))
             verifyinherit(view(hdus, 1:j))
@@ -246,8 +246,8 @@ function Base.write(file::AbstractString, hdus::AbstractVector{<:HDU}; kwds...)
         !isnothing(source) && !isnothing(filesource(getfield(changeddata(hdu), :data))) && isfile(file) && isfile(source.origin) && samefile(file, source.origin) && throw(ArgumentError(
             "The data of HDU $j are not read, or are not changed since they were read, and are read from $(source.origin), which opening it for writing empties. Write to another file."))
     end
-    #  The HDUs are written to a file next to the file, which replaces it when they are written, so that a problem of an HDU, which is an error unless the
-    #  check is turned off (see `problem`), does not leave the file empty or with some of the HDUs
+    #  The HDUs are written to a file next to the file, which replaces it when they are written, so that a problem of an HDU, which is an error unless
+    #  `strict` is false (see `problem`), does not leave the file empty or with some of the HDUs
     tmp = tempname(dirname(abspath(file)); cleanup = false)
     try
         open(io -> write(io, hdus; kwds...), tmp, write = true)
@@ -289,7 +289,7 @@ function Base.show(io::IO, ::MIME"text/plain", hdus::AbstractVector{<:HDU})
 	for (j, hdu) in enumerate(hdus)
 		cards = getfield(hdu, :cards)
 		N = datadims(cards)
-		typ = rpad(typeofhdu(hdu), INFOTYPELEN)
+		typ = rpad(nameof(typeofhdu(hdu)), INFOTYPELEN)
 		nam = rpad(extname(hdu), INFONAMELEN)
 		ver = lpad(extver(hdu), INFOVERSLEN)
 		crd = lpad(length(cards), INFOCARDLEN)

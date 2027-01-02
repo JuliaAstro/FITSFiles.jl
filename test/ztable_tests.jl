@@ -279,7 +279,7 @@ end
                 ((I = Int16[1, 2],), Card[Card("TDISP1", "A8")], r"TDISP1, \"A8\", is not a display format for a field of type I"))
             hdu = HDU(ZTable, data, cards)
             @test_throws message write(IOBuffer(), [HDU(Primary), hdu])
-            @test_logs (:warn, message) match_mode = :any write(IOBuffer(), [HDU(Primary), hdu]; check = false)
+            @test_logs (:warn, message) match_mode = :any write(IOBuffer(), [HDU(Primary), hdu]; strict = false)
         end
     end
 
@@ -374,7 +374,7 @@ end
         @test sametable(hdu.data, expected("default").data)
         hdu.data.I16[1] += 1
         @test_throws "ZPCOUNT is missing" write(IOBuffer(), [HDU(Primary), hdu])
-        @test_logs (:warn, r"ZPCOUNT is missing") match_mode = :any write(path, [HDU(Primary), hdu]; check = false)
+        @test_logs (:warn, r"ZPCOUNT is missing") match_mode = :any write(path, [HDU(Primary), hdu]; strict = false)
         @test fits(path)[2].cards["ZPCOUNT"] == 0
     end
 
@@ -501,7 +501,7 @@ end
         @test fits(path)[2].cards["STANDARD"] == "Landolt" && HDU(fits(path)[2]).cards["STANDARD"] == "Landolt" && sametable(fits(path)[2].data, table())
         hdu = @test_logs (:warn, r"STANDARD is \"Landolt\"") match_mode = :any HDU(ZTable, table(), cards; standard = :fitsv4)
         @test_throws "does not record" write(IOBuffer(), [HDU(Primary), hdu])
-        @test_logs (:warn, r"does not record") match_mode = :any write(path, [HDU(Primary), hdu]; check = false)
+        @test_logs (:warn, r"does not record") match_mode = :any write(path, [HDU(Primary), hdu]; strict = false)
         @test sametable(fits(path; standard = :fitsv4)[2].data, table())
     end
 
@@ -595,14 +595,14 @@ end
             #  the table is shown without its rows, which are not read
             shown = sprint(show, MIME"text/plain"(), hdus[2])
             @test occursin("ZTable", shown) && !occursin('\n', strip(split(shown, "ZTable")[2]))
-            @testthrows ArgumentError "Use check = false" serialized(hdus)
-            @test silently(() -> serialized(hdus; check = false)) == bytes
-            @testthrows ArgumentError "cannot be decompressed" silently(() -> serialized(hdus; check = false, standard = :fitsv4))
+            @testthrows ArgumentError "Use strict = false" serialized(hdus)
+            @test silently(() -> serialized(hdus; strict = false)) == bytes
+            @testthrows ArgumentError "cannot be decompressed" silently(() -> serialized(hdus; strict = false, standard = :fitsv4))
         end
         #  an HDU that is made from the cards has a table of zeros, which is not compressed, and is not written as if it were NOCOMPRESS
         cards = silently(() -> fits(path))[2].cards
         made = silently(() -> HDU(ZTable, missing, cards))
-        @testthrows ArgumentError "cannot be decompressed" silently(() -> serialized([HDU(Primary), made]; check = false))
+        @testthrows ArgumentError "cannot be decompressed" silently(() -> serialized([HDU(Primary), made]; strict = false))
         #  a table of no rows has nothing to decompress
         bytes = relabelled("FOO", 0)
         for source in readers(bytes)
@@ -816,6 +816,6 @@ end
         hdus = @test_logs (:warn, r"NAXIS2 of the compressed table is 3") match_mode = :any fits(file)
         @test hdus[2].data.a == 1:40
         @test_throws ArgumentError tobytes(hdus)
-        @test tobytes(hdus; check = false) == bytes
+        @test tobytes(hdus; strict = false) == bytes
     end
 end

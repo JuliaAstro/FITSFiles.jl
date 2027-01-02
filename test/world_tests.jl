@@ -257,10 +257,10 @@
         observed = HDU(Image, data, cards("OBSGEO-X" => 5.0, "DATE-OBS" => "2000-01-01"); wcs = WCS(naxes = 2, obsgeo = (1.0, 2.0, 3.0), dateobs = "2000-01-01"))
         again = fits(IOBuffer(bytes([HDU(), observed])))[2]
         @test again.wcs.default.obsgeo == (1.0, 2.0, 3.0) && count(card -> card.key == "OBSGEO-X", again.cards) == 1 && count(card -> card.key == "DATE-OBS", again.cards) == 1
-        #  the cards of the WCS that are written are checked, and are an error if they are not valid, unless the check is turned off
+        #  the cards of the WCS that are written are checked, and are an error if they are not valid, unless strict is false
         invalid = HDU(Image, data; wcs = WCS(cdelt = [0.0, 1.0]))
-        @test_throws ArgumentError("CDELT1 must not be zero (Sect. 8.2). Use check = false to write it as it is.") bytes([HDU(), invalid])
-        lenient = @test_logs (:warn, r"CDELT1 must not be zero") let io = IOBuffer(); write(io, [HDU(), invalid]; check = false); take!(io) end
+        @test_throws ArgumentError("CDELT1 must not be zero (Sect. 8.2). Use strict = false to write it as it is.") bytes([HDU(), invalid])
+        lenient = @test_logs (:warn, r"CDELT1 must not be zero") let io = IOBuffer(); write(io, [HDU(), invalid]; strict = false); take!(io) end
         @test_logs (:warn, r"CDELT1 must not be zero") fits(IOBuffer(lenient))
         #  the keyword is checked
         for wcs in (1, "A", [1], (w, w), (a = 1,))
@@ -759,8 +759,8 @@
         function binary(pairs...)
             buffer = IOBuffer()
             hdu = HDU(Bintable, (a = Float32[1],), cards(pairs...))
-            @testthrows ArgumentError r"Use check = false" write(IOBuffer(), [HDU(Primary), hdu])
-            Base.CoreLogging.with_logger(() -> write(buffer, [HDU(Primary), hdu]; check = false), Base.CoreLogging.NullLogger())
+            @testthrows ArgumentError r"Use strict = false" write(IOBuffer(), [HDU(Primary), hdu])
+            Base.CoreLogging.with_logger(() -> write(buffer, [HDU(Primary), hdu]; strict = false), Base.CoreLogging.NullLogger())
             seekstart(buffer)
             fits(buffer)
         end
@@ -793,12 +793,12 @@
         @test_logs (:warn, r"TRPOS1 must be a character string") table("TRPOS1" => 5)
         @test_logs (:warn, r"TRPOS1 must be one of") (:warn, r"TRPOS1 must be one of") binary("TRPOS1" => "MOON")
 
-        #  they are warnings when a file is read, and errors when it is written, unless check = false
+        #  they are warnings when a file is read, and errors when it is written, unless strict = false
         for hdus in (() -> [primary("TREFPOS" => "MOON")], () -> [HDU(Primary), table("TREFPOS" => "MOON")])
             made = @test_logs (:warn, r"TREFPOS") hdus()
-            @testthrows ArgumentError r"TREFPOS .* Use check = false" write(IOBuffer(), made)
+            @testthrows ArgumentError r"TREFPOS .* Use strict = false" write(IOBuffer(), made)
             buffer = IOBuffer()
-            write(buffer, made; check = false)
+            write(buffer, made; strict = false)
             seekstart(buffer)
             @test_logs (:warn, r"TREFPOS") fits(buffer)
         end
@@ -1304,10 +1304,10 @@
         for scales in (("TDB", "TCB"), ("TDB", "ET"), ("TT", "UTC", "TCG"), ("TT", "TT(TAI)"), ("LOCAL", "LOCAL"), ("TT", "ET"))
             @test_logs made(scales...)
         end
-        #  it is an error to write them, unless the check is turned off
+        #  it is an error to write them, unless strict is false
         hdu = @test_logs (:warn, r"cannot be combined") made("TT", "TDB")
-        @testthrows ArgumentError r"cannot be combined with the others" write(IOBuffer(), hdu; check = true)
-        @test_logs (:warn, r"cannot be combined") write(IOBuffer(), hdu; check = false)
+        @testthrows ArgumentError r"cannot be combined with the others" write(IOBuffer(), hdu; strict = true)
+        @test_logs (:warn, r"cannot be combined") write(IOBuffer(), hdu; strict = false)
     end
 
     @testset "time scales and units of time axes" begin

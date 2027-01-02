@@ -458,13 +458,13 @@
         #  the bits, and the arrays of them that the dimensions TDIMn give, which have no more elements than the bits
         bits = [BitVector([1, 0, 1, 1, 0, 0]), BitVector([0, 1, 0, 0, 1, 1]), BitVector([1, 1, 1, 0, 0, 0])]
         for (card, size) in ((Card{<:Any}[], (6,)), (Card{<:Any}[Card("TDIM1", "(2,3)")], (2, 3)), (Card{<:Any}[Card("TDIM1", "(4,3)")], (6,)))
-            #  dimensions that have more elements than the bits are an error to write, unless the check is turned off
-            path = newfile("bits.fits", [HDU(Primary), HDU(Bintable, (bits = bits,), card)]; check = size != (6,) || isempty(card))
+            #  dimensions that have more elements than the bits are an error to write, unless strict is false
+            path = newfile("bits.fits", [HDU(Primary), HDU(Bintable, (bits = bits,), card)]; strict = size != (6,) || isempty(card))
             mapped, eager = @test_logs(match_mode = :any, sametable(path))
             @test mapped.bits[2] == eager.bits[2] && Base.size(mapped.bits[2]) == size && mapped.bits[2:3] == eager.bits[2:3]
         end
         #  the dimensions TDIMn that have more elements than the field, which are warned of and not used, as they are read
-        path = newfile("dims.fits", [HDU(Primary), HDU(Bintable, (a = Int16.(reshape(1:12, 4, 3)),), Card{<:Any}[Card("TDIM1", "(2,3)")])]; check = false)
+        path = newfile("dims.fits", [HDU(Primary), HDU(Bintable, (a = Int16.(reshape(1:12, 4, 3)),), Card{<:Any}[Card("TDIM1", "(2,3)")])]; strict = false)
         mapped = @test_logs (:warn, r"TDIM1, 2 × 3, has 6 elements, more than the 3 of TFORM1") match_mode = :any mapdata(fits(path)[2])
         @test size(mapped.a) == (4, 3) && mapped.a == fits(IOBuffer(read(path)))[2].data.a
         #  the values of the bounds and of the changes, and the records are not mapped

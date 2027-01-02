@@ -18,8 +18,8 @@
     @testset "file structure" begin
         primary, image = HDU(Primary, Int16[1 2 3; 4 5 6]), HDU(Image, Float32[1.5 2.5; -1 7])
         table, empty = HDU(Bintable, (a = Int32[1, 2, 3], b = [1.5, 2.5, 3.5])), HDU(Primary)
-        #  the files that are read are not all standard, so the HDUs are written with the check turned off, as they are read (see `problem`)
-        written(hdus; check = false) = (buffer = IOBuffer(); write(buffer, hdus; check); take!(buffer))
+        #  the files that are read are not all standard, so the HDUs are written with strict = false, as they are read (see `problem`)
+        written(hdus; strict = false) = (buffer = IOBuffer(); write(buffer, hdus; strict); take!(buffer))
         first_ = r"The first HDU of a FITS file must be the primary HDU, which has SIMPLE \(Sect. 3.1\)"
         later(j) = Regex("HDU $j of a FITS file has SIMPLE, but only the first HDU is a primary HDU")
 
@@ -52,7 +52,7 @@
         file = @test_logs (:warn, first_) fits(IOBuffer(bytes))
         @test typeof.(file) == [typeof(image), typeof(table)]
         mktemp() do path, io
-            @test_logs (:warn, later(2)) write(io, [primary, primary]; check = false)
+            @test_logs (:warn, later(2)) write(io, [primary, primary]; strict = false)
             close(io)
             @test_logs (:warn, later(2)) fits(path)
         end
@@ -79,7 +79,7 @@
             @test_logs write(path, [empty, image]; checksum = true)
             @test_logs fits(path; checksum = true)
             #  and the file is verified like a vector
-            @test_logs (:warn, first_) write(path, [image, table]; check = false)
+            @test_logs (:warn, first_) write(path, [image, table]; strict = false)
             @test length(@test_logs((:warn, first_), fits(path))) == 2
         end
     end
@@ -90,8 +90,8 @@
         data = Int16[1 2]
         extension(cards...) = HDU(Image, data, Card{<:Any}[cards...])
         sci, sci2 = extension(Card("EXTNAME", "SCI")), extension(Card("EXTNAME", "SCI"), Card("EXTVER", 2))
-        #  the files that are read are not all standard, so the HDUs are written with the check turned off, as they are read (see `problem`)
-        written(hdus; check = false) = (buffer = IOBuffer(); write(buffer, hdus; check); take!(buffer))
+        #  the files that are read are not all standard, so the HDUs are written with strict = false, as they are read (see `problem`)
+        written(hdus; strict = false) = (buffer = IOBuffer(); write(buffer, hdus; strict); take!(buffer))
         captured(f) = mktemp() do path, io
             redirect_stdout(f, io)
             close(io)
@@ -259,8 +259,8 @@
     ####    Test the special records after the last HDU (Sect. 3.5)    ####
 
     @testset "Special records" begin
-        #  the files that are read are not all standard, so the HDUs are written with the check turned off, as they are read (see `problem`)
-        written(hdus; check = false) = (io = IOBuffer(); write(io, hdus; check); take!(io))
+        #  the files that are read are not all standard, so the HDUs are written with strict = false, as they are read (see `problem`)
+        written(hdus; strict = false) = (io = IOBuffer(); write(io, hdus; strict); take!(io))
         primary, image = HDU(Primary, Int16[1 2 3; 4 5 6]), HDU(Image, Float32[1.5 2.5; -1 7])
         bytes = written(HDU[primary, image])
         #  the HDUs of a file that ends with the last of them are read without a warning
@@ -542,12 +542,12 @@
 
     @testset "strict writes of a file" begin
         primary, image = HDU(Primary, Int16[1 2 3; 4 5 6]), HDU(Image, Float32[1.5 2.5; -1 7])
-        #  the order of the HDUs is an error when they are written, before anything is written, unless the check is turned off
+        #  the order of the HDUs is an error when they are written, before anything is written, unless strict is false
         for hdus in ([image, primary], [primary, primary])
             io = IOBuffer()
-            @testthrows ArgumentError r"of a FITS file .*Use check = false to write it as it is\.$" write(io, hdus)
+            @testthrows ArgumentError r"of a FITS file .*Use strict = false to write it as it is\.$" write(io, hdus)
             @test isempty(take!(io))
-            @test_logs (:warn, r"of a FITS file") (:warn, r"of a FITS file") match_mode = :any write(io, hdus; check = false)
+            @test_logs (:warn, r"of a FITS file") (:warn, r"of a FITS file") match_mode = :any write(io, hdus; strict = false)
             @test length(take!(io)) == 4 * 2880
         end
         #  and a file is not changed, or left empty, or with some of the HDUs, by a write that fails, and there is no other file left
@@ -559,7 +559,7 @@
             @test read(path) == before && readdir(dir) == ["file.fits"]
             @testthrows ArgumentError r"The first HDU of a FITS file must be the primary HDU" write(joinpath(dir, "new.fits"), [image])
             @test readdir(dir) == ["file.fits"]
-            @test_logs (:warn, r"The first HDU of a FITS file must be the primary HDU") write(joinpath(dir, "new.fits"), [image]; check = false)
+            @test_logs (:warn, r"The first HDU of a FITS file must be the primary HDU") write(joinpath(dir, "new.fits"), [image]; strict = false)
             @test readdir(dir) == ["file.fits", "new.fits"] && length(@test_logs((:warn, r"The first HDU"), fits(joinpath(dir, "new.fits")))) == 1
             write(path, [primary, image, image])
             @test length(read(path)) > length(before) && readdir(dir) == ["file.fits", "new.fits"]
@@ -616,16 +616,16 @@
         write(buffer, made)
         file = take!(buffer)
         #  the data of the HDUs that are read into memory, or are made, can be resized, but their headers say what their size is, so they
-        #  are not written, even if the check is turned off
+        #  are not written, even if strict is false
         for hdus in (fits(IOBuffer(file)), made)
             push!(hdus[1].data, 4)
             pop!(hdus[2].data)
             push!(hdus[3].data.a, 3)
             for (hdu, message) in zip(hdus, ("4 values, but the header counts 3", "2 values, but the header counts 3",
                     "3 and 2 rows, but the table has NAXIS2 = 2"))
-                for check in (true, false)
+                for strict in (true, false)
                     io = IOBuffer()
-                    @testthrows ArgumentError message write(io, hdu; check)
+                    @testthrows ArgumentError message write(io, hdu; strict)
                     @test isempty(take!(io))
                 end
             end

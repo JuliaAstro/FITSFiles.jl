@@ -181,7 +181,7 @@ card = @test_logs (:warn, r"begins with CONTINUE") FITSFiles.setvalue!(parse(Car
     end
     function written(hdus)
         buffer = IOBuffer()
-        write(buffer, hdus; check = false)
+        write(buffer, hdus; strict = false)
         take!(buffer)
     end
     for (text, key, pattern) in (("KEY\t    = 1", "KEY", r"keyword field of \"KEY\" has a tab"),
@@ -210,7 +210,7 @@ card = @test_logs (:warn, r"begins with CONTINUE") FITSFiles.setvalue!(parse(Car
         @test written(hdus) == bytes
     end
     #  a name with a byte that is not printable ASCII is read as CFITSIO reads it, and, like a string that has one, is a warning, and is written
-#  only with check = false
+#  only with strict = false
 for (text, key) in (("DATE\x01   = 1", "DATE\x01"), ("DéTE    = 1", "DéTE"), ("HIERARCH ESO\x01 A = 1", "ESO\x01 A"))
     bytes = header(text)
     hdus = @test_logs (:warn, r"not of the form of a keyword record") fits(IOBuffer(bytes))

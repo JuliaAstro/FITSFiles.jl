@@ -13,11 +13,14 @@ module FITSFiles
 
 export Comment, Continue, End, Hierarch, History
 export Invalid, Value
-export Primary, Conform, Random, Image, Table, Bintable, ZImage, ZTable
-export IUEImage, A3DTable, Foreign, Dump
 export Card, HDU, fits, mapdata
 export info, units
 export wcsversions, wcscards, reframe, retime, linearmatrix, timeaxes, timereference, WCS, inverse
+
+using Compat: @compat
+
+#  The types of HDU are public and not exported, since names such as Random and Table are also those of other packages
+@compat public Primary, Conform, Random, Image, Table, Bintable, ZImage, ZTable, IUEImage, A3DTable, Foreign, Dump
 
 using LinearAlgebra: I, det
 using Logging: Logging

@@ -56,7 +56,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, log = logged(primary(image); standard = :fitsv4)
 			@test occursin("not of the form of a keyword record", log)
 			@test_throws ArgumentError written(hdus)
-			@test with_logger(() -> written(hdus; check = false), NullLogger()) == primary(image)
+			@test with_logger(() -> written(hdus; strict = false), NullLogger()) == primary(image)
 		end
 		#  a value indicator without a space is commentary text in the standard, which :fitsv4 reads with a warning
 		hdus, log = logged(primary("GAIN    =1"); standard = :fitsv4)
@@ -68,7 +68,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		@test occursin("not of the form of a keyword record", log)
 		hdus, log = logged(bytes; standard = :lenient)
 		@test hdus[1].cards["FLAG"] === true && isempty(log)
-		@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+		@test with_logger(() -> written(hdus; strict = false), NullLogger()) == bytes
 	end
 
 	@testset "a changed card is written in the form of the standard" begin
@@ -96,7 +96,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		hdus = @test_logs (:warn, r"not of the form of a keyword record") fits(IOBuffer(primary("MYSCALE = 2.0e+00")); standard = :fitsv4)
 		@test hdus[1].cards["MYSCALE"] == 2 && getfield(hdus[1], :cards)[4].standard == :cfitsio
 		@test_throws ArgumentError written(hdus)
-		@test written(hdus; check = false) == primary("MYSCALE = 2.0e+00")
+		@test written(hdus; strict = false) == primary("MYSCALE = 2.0e+00")
 		for record in ("myscale = 2", "  MYSCALE = 2")
 			hdus, log = logged(primary(record); standard = :fitsv4)
 			@test hdus[1].cards["MYSCALE"] == 2 && !isempty(log)
@@ -110,7 +110,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		hdus, log = logged(bytes; standard = :fitsv4)
 		@test hdus[1].data == [1, 2, 3, 4] && occursin("the record of \"NAXIS1\" has none", log)
 		@test_throws ArgumentError written(hdus; standard = :fitsv4)
-		@test written(hdus; standard = :fitsv4, check = false) == bytes
+		@test written(hdus; standard = :fitsv4, strict = false) == bytes
 		@test_throws ArgumentError logged(bytes)
 		#  a record that is commentary text to every standard is one that it has
 		@test_logs fits(IOBuffer(primary("GAIN    is =1")); standard = :fitsv4)
@@ -138,7 +138,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 				original = logged(written([primary, hdu]); standard)[1]
 				@test typeof(hdus[2]) == typeof(original[2]) && same(hdus[2].data, original[2].data)
 				@test occursin("the record of \"$key\" has none", log) == (standard == :fitsv4)
-				@test written(hdus; check = false) == bytes
+				@test written(hdus; strict = false) == bytes
 			end
 		end
 		keys_ = FITSFiles.silence(() -> FITSFiles.getreservedkeys(logged(unmarked(table, "EXTNAME"); standard = :lenient)[1][2].cards)[2])
@@ -166,12 +166,12 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus = fits(source(); standard = :lenient, access)
 			@test hdus["sci"] === hdus[2] === hdus["SCI", 2] === get(hdus, "SCI")
 			@test FITSFiles.extname(hdus[2]) == "SCI" && FITSFiles.extver(hdus[2]) == 2
-			@test written(hdus; check = false) == bytes
+			@test written(hdus; strict = false) == bytes
 		end
 		#  :fitsv4 finds it too, with a warning, and the record is commentary to :cfitsio, which gives the HDU no name
 		hdus, log = logged(bytes; standard = :fitsv4)
 		@test hdus["SCI"] === hdus[2] && FITSFiles.extver(hdus[2]) == 2 && occursin("EXTNAME", log)
-		@test written(hdus; check = false) == bytes
+		@test written(hdus; strict = false) == bytes
 		@test_throws KeyError logged(bytes)[1]["SCI"]
 	end
 
@@ -182,7 +182,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			for (standard, expected) in ((:cfitsio, found), (:fitsv4, ("SCI", 2)), (:lenient, ("SCI", 2)))
 				hdus = logged(bytes; standard)[1]
 				@test (FITSFiles.extname(hdus[2]), FITSFiles.extver(hdus[2])) == expected
-				@test written(hdus; check = false) == bytes
+				@test written(hdus; strict = false) == bytes
 			end
 		end
 	end
@@ -203,7 +203,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 				@test contents(hdus[2].data) == contents(original.data)
 				@test FITSFiles.extname(hdus[2]) == FITSFiles.extname(original)
 				@test standard == :lenient ? isempty(log) : occursin(key, log)
-				@test written(hdus; check = false) == bytes
+				@test written(hdus; strict = false) == bytes
 			end
 		end
 	end
@@ -237,7 +237,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		for standard in (:cfitsio, :fitsv4, :lenient)
 			hdus = logged(bytes; standard)[1]
 			@test FITSFiles.typeofhdu(hdus[2]) == FITSFiles.Conform
-			@test written(hdus; check = false) == bytes
+			@test written(hdus; strict = false) == bytes
 		end
 	end
 
@@ -258,9 +258,9 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		bytes = primary(first_, second)
 		hdus, log = logged(bytes; standard = :fitsv4)
 		@test occursin("more than once with different values", log)
-		#  it is read as it is, and is written only with check = false
+		#  it is read as it is, and is written only with strict = false
 		@test_throws ArgumentError written(hdus; standard = :fitsv4)
-		@test written(hdus; standard = :fitsv4, check = false) == bytes
+		@test written(hdus; standard = :fitsv4, strict = false) == bytes
 		for standard in (:cfitsio, :lenient)
 			@test !occursin("more than once", logged(bytes; standard)[2])
 		end
@@ -326,7 +326,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, log = logged(bytes; standard = :fitsv4)
 			@test hdus[2].data[1] == [9] && occursin("the format codes are upper case", log)
 			@test_throws ArgumentError written(hdus)
-			@test written(hdus; check = false) == bytes
+			@test written(hdus; strict = false) == bytes
 		end
 		bytes = file(asciitable(["i4"], [1], 4, 1), codeunits("  12"); byte = 0x20)
 		@test logged(bytes)[1][2].data[1] == [12]
@@ -344,7 +344,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, log = logged(bytes; standard = :fitsv4)
 			@test occursin("not of the form of a keyword record", log)
 			@test_throws ArgumentError written(hdus)
-			@test written(hdus; check = false) == bytes
+			@test written(hdus; strict = false) == bytes
 		end
 		for image in ("HISTORY nul\0", "        bell\a", "MYKEY   no indicator\x01", "CONTINUE  delete\x7f", "COMMENT escape\e[0m")
 			bytes = primary(image)
@@ -352,7 +352,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 				hdus, log = logged(bytes; standard)
 				@test occursin("not of the form of a keyword record", log)
 				@test_throws ArgumentError written(hdus)
-				@test written(hdus; check = false) == bytes
+				@test written(hdus; strict = false) == bytes
 			end
 			@test isempty(logged(bytes; standard = :lenient)[2])
 		end
@@ -612,7 +612,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 				hdus, log = logged(bytes; standard)
 				@test hdus[2].data == [1, 2] && occursin("$key must be an integer", log) && occursin(message, log)
 				@test_throws ArgumentError written(hdus)
-				@test quiet(() -> written(hdus; check = false)) == bytes
+				@test quiet(() -> written(hdus; strict = false)) == bytes
 			end
 			hdus, log = logged(bytes; standard = :lenient)
 			@test isempty(log)
@@ -634,7 +634,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, log = logged(bytes)
 			@test occursin("$key must be", log) && occursin("so it is not used", log)
 			@test_throws ArgumentError written(hdus)
-			@test quiet(() -> written(hdus; check = false)) == bytes
+			@test quiet(() -> written(hdus; strict = false)) == bytes
 			hdus, log = logged(bytes; standard = :lenient)
 			@test isempty(log)
 		end
@@ -686,7 +686,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, log = logged(bytes; standard = :lenient)
 			@test hdus[2].data.a == [7, 8] && isempty(log)
 			@test_throws ArgumentError written(hdus)
-			@test quiet(() -> written(hdus; check = false)) == bytes
+			@test quiet(() -> written(hdus; strict = false)) == bytes
 		end
 	end
 
@@ -710,7 +710,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			bytes = img(images...)
 			hdus, _ = logged(bytes)
 			@test_throws ArgumentError written(hdus)
-			@test quiet(() -> written(hdus; check = false)) == bytes
+			@test quiet(() -> written(hdus; strict = false)) == bytes
 		end
 	end
 
@@ -772,7 +772,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			if message == "must be a number"
 				@test_throws ArgumentError written(hdus)
 			end
-			@test with_logger(() -> written(hdus; check = message != "must be a number"), NullLogger()) == bytes
+			@test with_logger(() -> written(hdus; strict = message != "must be a number"), NullLogger()) == bytes
 		end
 		#  of the columns of the tables
 		for (images, message) in (((str("TSCAL1", "2"),), "is the string"), ((str("TZERO1", "10"),), "is the string"),
@@ -781,7 +781,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			bytes = file(bintable(["1I"], 2, 3, images...), reinterpret(UInt8, hton.(Int16[1, 2, 3])))
 			hdus, log = logged(bytes)
 			@test hdus[2].data[1] == [1, 2, 3] && occursin(message, log)
-			@test with_logger(() -> written(hdus; check = message != "must be a number"), NullLogger()) == bytes
+			@test with_logger(() -> written(hdus; strict = message != "must be a number"), NullLogger()) == bytes
 		end
 		for images in ((str("TSCAL1", "2"),), (str("TZERO1", "10"),), (val("tscal1", 2),), (val("TSCAL1", "2d0"),), (val("TSCAL1", "T"),))
 			bytes = file(asciitable(["I2"], [1], 2, 1, images...), "12"; byte = 0x20)
@@ -875,8 +875,8 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			source = logged(bytes; standard)[1][1]
 			made = with_logger(() -> HDU(Primary, source.data, source.cards), NullLogger())
 			compressed = with_logger(() -> HDU(ZImage, source), NullLogger())
-			@test logged(written([made]; check = false))[1][1].data == source.data
-			@test logged(written([HDU(Primary), compressed]; check = false))[1][2].data == source.data
+			@test logged(written([made]; strict = false))[1][1].data == source.data
+			@test logged(written([HDU(Primary), compressed]; strict = false))[1][2].data == source.data
 		end
 	end
 
@@ -1025,9 +1025,9 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, log = logged(bytes)
 			@test occursin("THEAP must be an integer", log) && hdus[2].data[1] == [7]
 			@test_throws ArgumentError written(hdus)
-			@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+			@test with_logger(() -> written(hdus; strict = false), NullLogger()) == bytes
 			hdus[2].data[1][1] = 8
-			changed = with_logger(() -> written(hdus; check = false), NullLogger())
+			changed = with_logger(() -> written(hdus; strict = false), NullLogger())
 			@test logged(changed)[1][2].data[1] == [8]
 		end
 	end
@@ -1045,9 +1045,9 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		bytes = vcat(block(val("SIMPLE", "T"), val("BITPIX", 8), val("NAXIS", 1), val("NAXIS1", 2), val("BLANK", 300)), fill_(UInt8[1, 2]))
 		hdus, log = logged(bytes)
 		@test occursin("BLANK, 300, is not a value of the UInt8", log) && hdus[1].data == [1, 2]
-		@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+		@test with_logger(() -> written(hdus; strict = false), NullLogger()) == bytes
 		made = with_logger(() -> HDU(Primary, Union{UInt8, Missing}[1, missing], [Card("BLANK", 300)]), NullLogger())
-		@test_throws ArgumentError with_logger(() -> written([made]; check = false), NullLogger())
+		@test_throws ArgumentError with_logger(() -> written([made]; strict = false), NullLogger())
 	end
 
 	@testset "scaled data of a stream that are not changed are written as they were read" begin
@@ -1152,14 +1152,14 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			header = block(str("XTENSION", "IMAGE"), val("BITPIX", 16), val("NAXIS", 1), val("NAXIS1", 1), val("PCOUNT", 0), val("GCOUNT", 1), image)
 			bytes = file(header, UInt8[0, 1])
 			hdus, _ = logged(bytes)
-			@test hdus[2].data == [1] && with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+			@test hdus[2].data == [1] && with_logger(() -> written(hdus; strict = false), NullLogger()) == bytes
 			@test with_logger(() -> hdus[2].wcs, NullLogger()) isa Any
 		end
 		#  an undefined value that is not one of the column is not used, and the heap is after the rows if PCOUNT is 0
 		for image in (val("TNULL1", huge), val("THEAP", huge))
 			bytes = file(bintable(("1J",), 4, 1, image), UInt8[0, 0, 0, 7])
 			hdus, _ = logged(bytes)
-			@test hdus[2].data[1] == [7] && with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+			@test hdus[2].data[1] == [7] && with_logger(() -> written(hdus; strict = false), NullLogger()) == bytes
 		end
 		bytes = file(bintable(("1J",), 4, 1, val("THEAP", huge); pcount = 4), zeros(UInt8, 8))
 		@test_throws ArgumentError logged(bytes)
@@ -1223,7 +1223,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		hdus, log = logged(bytes; standard = :fitsv4)
 		@test occursin("TFIELDS is missing, but it is a mandatory keyword of a BINTABLE extension", log)
 		@test_throws ArgumentError written(hdus)
-		@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+		@test with_logger(() -> written(hdus; strict = false), NullLogger()) == bytes
 	end
 
 	@testset "bytes that are not ASCII" begin
@@ -1237,7 +1237,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 				hdus, log = logged(bytes; standard)
 				@test occursin("not of the form of a keyword record", log) == (standard == :cfitsio) && hdus[1].data[1] in (1, stored)
 				@test_throws ArgumentError written(hdus)
-				@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+				@test with_logger(() -> written(hdus; strict = false), NullLogger()) == bytes
 			end
 			hdus, _ = logged(pixel(val("BZERO", 100) * " / \xb5m", "OBJECT  = 'caf\xe9'"); standard)
 			@test hdus[1].data == [101] && hdus[1, "OBJECT"] == "caf?"
@@ -1250,12 +1250,12 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			"HIERARCH a\xff = 1", val("BZERO", "1\xff"), "DATE    = '\xff'"), standard in (:cfitsio, :fitsv4, :lenient)
 			bytes = pixel(record)
 			hdus = logged(bytes; standard)[1]
-			@test with_logger(() -> (hdus[1].wcs; written(hdus; check = false)), NullLogger()) == bytes
+			@test with_logger(() -> (hdus[1].wcs; written(hdus; strict = false)), NullLogger()) == bytes
 		end
 		#  an XTENSION with such a byte is not that of an extension of the standard
 		bytes = vcat(primary(), extension("IMAG\xff", (0,)))
 		hdus = logged(bytes)[1]
-		@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+		@test with_logger(() -> written(hdus; strict = false), NullLogger()) == bytes
 	end
 
 	@testset "a header with neither SIMPLE nor XTENSION" begin
@@ -1274,7 +1274,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, log = logged(bytes)
 			@test occursin("TDIM1, 3, has 3 elements, more than the 2 of TFORM1", log)
 			@test_throws ArgumentError written(hdus)
-			@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+			@test with_logger(() -> written(hdus; strict = false), NullLogger()) == bytes
 		end
 		#  and an array of variable length that is shorter than the dimension, which is said when it is read
 		bytes = file(bintable(("1PB",), 8, 1, str("TDIM1", "(3)"); pcount = 2), vcat(reinterpret(UInt8, hton.(Int32[2, 0])), UInt8[1, 2]))
@@ -1323,7 +1323,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, log = logged(bytes)
 			@test occursin("$key is not a keyword of a WCS", log)
 			@test_throws ArgumentError written(hdus)
-			@test with_logger(() -> written(hdus; check = false), NullLogger()) == bytes
+			@test with_logger(() -> written(hdus; strict = false), NullLogger()) == bytes
 		end
 	end
 
@@ -1369,12 +1369,12 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			#  it is compressed again, from the bytes of the table
 			again = quietly(() -> HDU(FITSFiles.ZTable, restored; tilelen = 1))
 			@test quietly(() -> again.data.a) == a
-			@test quietly(() -> load(written([HDU(Primary), again]; check = false)).data.a) == a
+			@test quietly(() -> load(written([HDU(Primary), again]; strict = false)).data.a) == a
 			#  and a table whose data are changed is written
 			changed = quietly() do
 				hdu = load(bytes)
 				hdu.data.a[1] = hdu.data.a[2]
-				load(written([HDU(Primary), hdu]; check = false)).data.a
+				load(written([HDU(Primary), hdu]; strict = false)).data.a
 			end
 			@test changed == [a[2], a[2]]
 		end
@@ -1399,7 +1399,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			@test hdus[2].data == image
 			@test occursin("holds the compressed bytes", log) == (scales && standard != :lenient)
 			scales && standard != :lenient && @test_throws ArgumentError quietly(() -> written(hdus))
-			@test quietly(() -> written(hdus; check = false)) == bytes
+			@test quietly(() -> written(hdus; strict = false)) == bytes
 		end
 	end
 
@@ -1449,7 +1449,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, log = logged(primary(image))
 			@test occursin("The integer value of $named is beyond those of an Int64", log)
 			@test_throws ArgumentError written(hdus)
-			@test with_logger(() -> written(hdus; check = false), NullLogger()) == primary(image)
+			@test with_logger(() -> written(hdus; strict = false), NullLogger()) == primary(image)
 			@test isempty(logged(primary(image); standard = :lenient)[2])
 		end
 		@test_logs (:warn, r"\"BIG\" is beyond those of an Int64") HDU(Primary, Int16[1], [Card("BIG", big(10)^20)])
@@ -1593,7 +1593,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 				hdus, log = logged(altered; standard)
 				@test occursin(message, log)
 				@test_throws message written(hdus)
-				@test written(hdus; check = false) == altered
+				@test written(hdus; strict = false) == altered
 			end
 			@test isempty(logged(altered; standard = :lenient)[2])
 		end
@@ -1612,7 +1612,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 				hdus, log = logged(altered; standard = :fitsv4)
 				@test occursin("ZCTYP$j is 'GZIP_2'", log) && occursin(message, log)
 				@test getproperty(hdus[2].data, keys(columns)[j]) == columns[j]
-				@test written(hdus; check = false) == altered
+				@test written(hdus; strict = false) == altered
 				for standard in others
 					hdus, log = logged(altered; standard)
 					@test !occursin(message, log) && getproperty(hdus[2].data, keys(columns)[j]) == columns[j]
@@ -1628,7 +1628,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		for (key, value) in (("DATEXYZ", "2020-13-45"), ("DATE-MAP", "2020/01/01"), ("DATEMOD", "2020-1-1"))
 			bytes = primary(str(key, value))
 			hdus, log = logged(bytes; standard = :fitsv4)
-			@test occursin("$key must be a date", log) && written(hdus; check = false) == bytes
+			@test occursin("$key must be a date", log) && written(hdus; strict = false) == bytes
 			@test isempty(logged(bytes; standard = :cfitsio)[2]) && isempty(logged(bytes; standard = :lenient)[2])
 		end
 		#  a date of a form of DATE-OBS, and a value that has no date in it
@@ -1647,7 +1647,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		for (bytes, message) in ((added(image, str("ZTENSION", "TABLE")), "ZTENSION is \"TABLE\""),
 				(changed(primary_, "ZSIMPLE", val("ZSIMPLE", "F")), "ZSIMPLE is F"))
 			hdus, log = logged(bytes; standard = :fitsv4)
-			@test occursin(message, log) && hdus[2].data == data && written(hdus; check = false) == bytes
+			@test occursin(message, log) && hdus[2].data == data && written(hdus; strict = false) == bytes
 			for standard in (:cfitsio, :lenient)
 				@test !occursin(message, logged(bytes; standard)[2])
 			end
@@ -1664,7 +1664,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			for standard in (:cfitsio, :fitsv4)
 				hdus, log = logged(altered; standard)
 				@test occursin("$key must be", log) && hdus[2].data.a == [1, 2]
-				@test written(hdus; check = false) == altered
+				@test written(hdus; strict = false) == altered
 			end
 			@test isempty(logged(altered; standard = :lenient)[2])
 		end
@@ -1681,7 +1681,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, log = logged(altered; standard = :fitsv4)
 			@test occursin("GCOUNT must be the integer 1, but its value is $count_. It is read as 1.", log)
 			@test length(hdus) == 3 && hdus[2].data.a == x && hdus[3].data == Int16[1, 2]
-			@test written(hdus; check = false) == altered
+			@test written(hdus; strict = false) == altered
 			hdus, log = logged(altered; standard = :lenient)
 			@test isempty(log) && length(hdus) == 3 && hdus[2].data.a == x && hdus[3].data == Int16[1, 2]
 		end
@@ -1698,7 +1698,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		for (keys, altered) in cases
 			message = join(repr.(keys), ", ") * (length(keys) == 1 ? " is a keyword" : " are keywords")
 			hdus, log = logged(altered; standard = :fitsv4)
-			@test occursin(message, log) && written(hdus; check = false) == altered
+			@test occursin(message, log) && written(hdus; strict = false) == altered
 			@test_throws "does not have" written(hdus)
 			for standard in (:cfitsio, :lenient)
 				@test !occursin("does not have", logged(altered; standard)[2])
@@ -1716,7 +1716,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 				("PLEPHEM", "DE4&", "05"), ("OBSORBIT", "http://a&", "/b"), ("TRPOS1", "TOPO&", "CENTER"), ("TRDIR1", "RA,&", "DEC"))
 			altered = added(bytes, str(key, first_), "CONTINUE  '$second'")
 			hdus, log = logged(altered; standard = :fitsv4)
-			@test occursin("The string of \"$key\" is continued with CONTINUE", log) && written(hdus; check = false) == altered
+			@test occursin("The string of \"$key\" is continued with CONTINUE", log) && written(hdus; strict = false) == altered
 			@test !occursin("continued with CONTINUE", logged(altered; standard = :cfitsio)[2])
 			@test isempty(logged(altered; standard = :lenient)[2])
 		end
@@ -1732,7 +1732,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 				(val("FZTILELN", 0), "FZTILELN is 0"), (val("FZTILELN", -5), "FZTILELN is -5"))
 			altered = added(bytes, image)
 			hdus, log = logged(altered; standard = :fitsv4)
-			@test occursin(message, log) && hdus[2].data.a == [1, 2] && written(hdus; check = false) == altered
+			@test occursin(message, log) && hdus[2].data.a == [1, 2] && written(hdus; strict = false) == altered
 			for standard in (:cfitsio, :lenient)
 				@test !occursin(message, logged(altered; standard)[2])
 			end
@@ -1747,7 +1747,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		altered = added(bytes, str("ZFORM3", "1J"), str("ZCTYP3", "GZIP_1"))
 		hdus, log = logged(altered; standard = :fitsv4)
 		@test occursin("\"ZFORM3\", \"ZCTYP3\" are beyond TFIELDS 2", log) && hdus[2].data.a == [1, 2]
-		@test written(hdus; check = false) == altered
+		@test written(hdus; strict = false) == altered
 		@test isempty(logged(altered; standard = :lenient)[2])
 	end
 
@@ -1755,11 +1755,11 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		pixels = Float32[mod(37i + 11j^2, 101) for i in 1:64, j in 1:4]
 		bytes = written([HDU(Int16[], missing), HDU(ZImage, pixels; standard = :fitsv4)]; standard = :fitsv4)
 		@test isempty(logged(bytes; standard = :fitsv4)[2])
-		#  scales of other formats of the same width are read as the formats say, and the file is written back only with check = false
+		#  scales of other formats of the same width are read as the formats say, and the file is written back only with strict = false
 		for (key, number, name, form) in (("TFORM2", 2, "ZSCALE", "1K"), ("TFORM2", 2, "ZSCALE", "2E"), ("TFORM3", 3, "ZZERO", "1K"), ("TFORM3", 3, "ZZERO", "2E"))
 			altered = changed(bytes, key, str(key, form))
 			hdus, log = logged(altered; standard = :fitsv4)
-			@test occursin("$name has the format \"$form\"", log) && written(hdus; check = false) == altered
+			@test occursin("$name has the format \"$form\"", log) && written(hdus; strict = false) == altered
 			@test_throws "$name has the format" written(hdus)
 			for standard in (:cfitsio, :lenient)
 				@test !occursin("has the format", logged(altered; standard)[2])
@@ -1787,7 +1787,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			bytes = primary(str(key, value))
 			hdus, log = logged(bytes; standard = :fitsv4)
 			@test occursin("$key is \"$value\", which $message", log)
-			@test written(hdus; check = false) == bytes
+			@test written(hdus; strict = false) == bytes
 			for standard in (:cfitsio, :lenient)
 				@test isempty(logged(bytes; standard)[2])
 			end
@@ -1809,7 +1809,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 				(val("EQUINOX", "-1.0"), "EQUINOX must not be negative"), (val("WCSAXESA", 2), "alternative description"))
 			altered = added(bytes, card, "COMMENT")
 			hdus, log = logged(altered; standard = :fitsv4)
-			@test occursin(message, log) && written(hdus; check = false) == altered
+			@test occursin(message, log) && written(hdus; strict = false) == altered
 			for standard in (:cfitsio, :lenient)
 				@test isempty(logged(altered; standard)[2])
 			end
@@ -1825,12 +1825,12 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 	@testset "a copy of TFORMn that is not a form is not chosen" begin
 		for bytes in (file(bintable(["1B"], 1, 2, val("TFORM1", 5)), [3, 4]), file(asciitable(["I2"], [1], 2, 1, val("TFORM1", 5)), "12"; byte = 0x20))
 			hdus, log = logged(bytes)
-			@test length(hdus[2].data) >= 1 && written(hdus; check = false) == bytes
+			@test length(hdus[2].data) >= 1 && written(hdus; strict = false) == bytes
 		end
 		#  nor are the copies of an HDU that is not a table
 		bytes = file(extension("IMAGE", (2,), str("TFORM1", "1B"), str("TFORM1", "2B")), [3, 4])
 		hdus, log = logged(bytes)
-		@test hdus[2].data == [3, 4] && written(hdus; check = false) == bytes
+		@test hdus[2].data == [3, 4] && written(hdus; strict = false) == bytes
 		#  and TDISPn of an HDU that has no strings is not compared with a width
 		bytes = file(extension("IMAGE", (2,), val("TFIELDS", 1), str("TFORM1", "8A"), str("TDISP1", "A2")), [3, 4])
 		@test !occursin("is narrower than the strings", logged(bytes)[2])
@@ -1844,7 +1844,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			bytes[at:at+ncodeunits(key)-1] .= codeunits(lowercase(key))
 			hdus, log = logged(bytes)
 			@test occursin("The keyword $key is in lower case, so CFITSIO reads other values", log)
-			@test written(hdus; check = false) == bytes
+			@test written(hdus; strict = false) == bytes
 		end
 	end
 
@@ -1853,7 +1853,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		for standard in (:fitsv4, :lenient)
 			hdus, log = logged(bytes; standard)
 			@test occursin("BZERO must be a number", log) == (standard === :fitsv4)
-			@test written(hdus; check = false) == bytes
+			@test written(hdus; strict = false) == bytes
 		end
 	end
 
@@ -1862,7 +1862,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 				((str("TREFPOS", "BARYCENT"), str("TIMESYS", "UTC")), ("which should only be used with TIMESYS of", "TREFDIR", "PLEPHEM")))
 			bytes = primary(cards...)
 			hdus, log = logged(bytes; standard = :fitsv4)
-			@test all(message -> occursin(message, log), messages) && written(hdus; check = false) == bytes
+			@test all(message -> occursin(message, log), messages) && written(hdus; strict = false) == bytes
 			@test isempty(logged(bytes)[2])
 		end
 	end
@@ -1903,7 +1903,7 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			hdus, log = logged(bytes; standard)
 			@test occursin("PCOUNT is missing or has no value", log) == (standard !== :lenient)
 			@test hdus[2].data.x == [Int32[1, 2], Int32[3]]
-			@test written(hdus; check = false) == bytes
+			@test written(hdus; strict = false) == bytes
 		end
 	end
 

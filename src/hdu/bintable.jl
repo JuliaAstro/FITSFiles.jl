@@ -178,11 +178,11 @@ function Base.write(io::IO, ::Type{Bintable}, data::Union{AbstractArray, NamedTu
     M, N = format.shape[1], format.shape[2]
     if N > 0
         heap = IOBuffer()
-        check = get(kwds, :check, true)
+        strict = get(kwds, :strict, true)
         #  The columns of numbers of the type of their field, which are the stored values, are written as they are, a column at a time (see `fastcolumn`),
         #  and the other fields a cell at a time. The rows are made in blocks of a few megabytes, and the bytes of a row that no field has are zeros.
         fast = [fastcolumn(data, field, N) for field in fields]
-        foreach((field, column) -> isnothing(column) && checkcolumn(data, field, N; check), fields, fast)
+        foreach((field, column) -> isnothing(column) && checkcolumn(data, field, N; strict), fields, fast)
         cell = IOBuffer()
         #  (rows of no bytes, whose fields have no elements, are all made at once)
         rows = M == 0 ? N : max(1, ROWBLOCKBYTES ÷ M)
@@ -202,7 +202,7 @@ function Base.write(io::IO, ::Type{Bintable}, data::Union{AbstractArray, NamedTu
                         physical = value isa ScaledArray ? (value.scale, value.zero) : physicalscale(data, field)
                         write(cell, field, flatten(value); physical, kwds...)
                     elseif field.leng > 0
-                        writearray(cell, heap, field, value; check)
+                        writearray(cell, heap, field, value; strict)
                     end
                     bytes = take!(cell)
                     length(bytes) == length(field.slice) || throw(ArgumentError("Field $(field.name) has $(length(bytes)) bytes in row $j, but " *
@@ -284,7 +284,7 @@ Base.write(io::IO, ::Type{Bintable}, data::Missing, format::DataFormat, fields::
 
 #  Write the descriptor of the variable-length array `cell` to the table `io`, and its elements to the heap `heap`. An array of no
 #  elements has no storage, and its offset is 0 (Sect. 7.3.5).
-function writearray(io::IO, heap::IOBuffer, field::BinaryField, cell; check::Bool = true)
+function writearray(io::IO, heap::IOBuffer, field::BinaryField, cell; strict::Bool = true)
     type = field.type
     #  An array that is missing has no elements, since the standard has no undefined array, and is read as an array of no elements
     ismissing(cell) && (cell = emptyarray(type))
@@ -294,11 +294,11 @@ function writearray(io::IO, heap::IOBuffer, field::BinaryField, cell; check::Boo
         n = type <: AbstractString ? ncodeunits(cell) : length(cell)
         write(io, hton(field.pntr(n)), hton(field.pntr(n == 0 ? 0 : position(heap))))
         n == 0 && return
-        type <: AbstractString ? write(heap, codeunits(checkascii(cell; check))) : write(heap, encode(BitVector, cell))
+        type <: AbstractString ? write(heap, codeunits(checkascii(cell; strict))) : write(heap, encode(BitVector, cell))
         return
     end
     values = cell isa AbstractArray ? reshape(cell, :) : [cell]
-    values = storedcell(field, values; check, physical = cell isa ScaledArray ? (cell.scale, cell.zero) : nothing)
+    values = storedcell(field, values; strict, physical = cell isa ScaledArray ? (cell.scale, cell.zero) : nothing)
     hasmissing(values) && checknull(field)
     n = length(values)
     write(io, hton(field.pntr(n)), hton(field.pntr(n == 0 ? 0 : position(heap))))
@@ -1646,27 +1646,27 @@ blankname(field::BinaryField) = "TNULL of field $(field.name)"
 
 #  The values of a column of the type of the field are the stored values, which are written as they are: a value that is TNULLn, which is the undefined value,
 #  is a value that was meant to be undefined unless the column has `missing`, which says that the values are not. A column that has a value that is missing, and a
-#  value that is TNULLn is an error, unless `check` is false. The values of another type are stored by their scale (see `storedcell`).
-function checkcolumn(data, field::BinaryField, N::Integer; check::Bool = true)
-    (check && field.null isa Integer && isnothing(field.pntr) && field.leng > 0) || return
+#  value that is TNULLn is an error, unless `strict` is false. The values of another type are stored by their scale (see `storedcell`).
+function checkcolumn(data, field::BinaryField, N::Integer; strict::Bool = true)
+    (strict && field.null isa Integer && isnothing(field.pntr) && field.leng > 0) || return
     cells = [flatten(getcell(Bintable, data, field, j)) for j = 1:N]
     kind(cell) = cell isa AbstractArray ? nonmissingtype(eltype(cell)) : nonmissingtype(typeof(cell))
     all(cell -> ismissing(cell) || kind(cell) == field.type, cells) && any(hasmissing, cells) || return
-    for cell in cells checkblank(cell, field.null, blankname(field); check) end
+    for cell in cells checkblank(cell, field.null, blankname(field); strict) end
 end
 
-function storedcell(field::BinaryField, value; check::Bool = true, physical = nothing)
+function storedcell(field::BinaryField, value; strict::Bool = true, physical = nothing)
     #  The values of the data that are the physical values of floating-point stored values are inverted, if the data have the scale and the
     #  zero of the header
     if !isnothing(physical) && !isnothing(field.scale)
         physical == (field.scale, field.zero) || throw(ArgumentError("The scale and the zero of the data of field $(field.name), " *
             "$(physical[1]) and $(physical[2]), are not the TSCAL and the TZERO of the header, $(field.scale) and $(field.zero)."))
-        warninexact(field.type, field.scale, field.zero; check)
+        warninexact(field.type, field.scale, field.zero; strict)
         return invertscale(value, field.type, field.scale, field.zero)
     end
     storedasis(field) && return value isa AbstractArray && Missing <: eltype(value) ?
-        checkblank(value, field.null, blankname(field); check) : value
-    stored(values) = storedvalues(values, field.type, field.scale, field.zero, field.null; check, keys = ("TSCAL", "TZERO"), blank = blankname(field))
+        checkblank(value, field.null, blankname(field); strict) : value
+    stored(values) = storedvalues(values, field.type, field.scale, field.zero, field.null; strict, keys = ("TSCAL", "TZERO"), blank = blankname(field))
     value isa AbstractArray ? stored(value) : only(stored([value]))
 end
 
@@ -1695,7 +1695,7 @@ function invertscale(values, type::Type, scale::Real, zero::Real)
     values isa AbstractArray ? map(stored, values) : stored(values)
 end
 
-function Base.write(io::IO, field::BinaryField, value::U; check::Bool = true, physical = nothing, kwds...) where
+function Base.write(io::IO, field::BinaryField, value::U; strict::Bool = true, physical = nothing, kwds...) where
     U <: Union{AbstractArray, AbstractString, BitVector, Real, Complex, Missing}
 
     type, leng = field.type, field.leng
@@ -1719,7 +1719,7 @@ function Base.write(io::IO, field::BinaryField, value::U; check::Bool = true, ph
     type <: Bool && return leng == 0 ? 0 : write(io, padelements(encode.(Bool, value), leng, 0x00))
     #  The stored values of the physical values, and the undefined values, which are written as TNULLn (Sect. 7.3.2), or NaN for
     #  floating-point data
-    value = storedcell(field, value; check, physical)
+    value = storedcell(field, value; strict, physical)
     hasmissing(value) && checknull(field)
     value = unsetmissing(value, field.null, type)
 
@@ -1731,11 +1731,11 @@ function Base.write(io::IO, field::BinaryField, value::U; check::Bool = true, ph
             "whose first dimension is the number of characters of a string (Sect. 7.3.2), but " *
             (isnothing(field.dims) ? "the field has none." : "$(join(field.dims, " × ")) cannot be used: it has no characters in a string, " *
             "or more than the field has, or one dimension.")))
-        bytes = reduce(vcat, [encode(String, string, dims[1]; check) for string in value]; init = UInt8[])
+        bytes = reduce(vcat, [encode(String, string, dims[1]; strict) for string in value]; init = UInt8[])
         length(bytes) > leng && throw(ArgumentError("The strings of field $(field.name) have $(length(bytes)) bytes, but the field has $leng."))
         write(io, vcat(bytes, fill(UInt8(' '), leng - length(bytes))))
     elseif type <: AbstractString
-        write(io, encode(String, value, field.leng; check))
+        write(io, encode(String, value, field.leng; strict))
     elseif type <: BitVector
         write(io, encode(BitVector, BitVector(padelements(value, leng, false))))
     elseif leng == 0
@@ -1762,16 +1762,16 @@ function decode(::Type{String}, bytes::AbstractVector{UInt8})
     String(rstrip(String(bytes[1:(isnothing(nul) ? length(bytes) : nul - 1)])))
 end
 
-#  The characters of a field are the restricted set of ASCII text characters (Sect. 7.3.3.1), which is an error when the strings are written, unless the
-#  check is turned off (`check = false`), where the bytes of the string are written as they are
-checkascii(value::AbstractString; check::Bool = true) = !check || isascii(value) ? value : throw(ArgumentError("The string $(repr(value)) has " *
+#  The characters of a field are the restricted set of ASCII text characters (Sect. 7.3.3.1), which is an error when the strings are written, unless
+#  `strict` is false, where the bytes of the string are written as they are
+checkascii(value::AbstractString; strict::Bool = true) = !strict || isascii(value) ? value : throw(ArgumentError("The string $(repr(value)) has " *
     "characters that are not ASCII, but the characters of a field of a binary table are the ASCII text characters (Sect. 7.3.3.1). " *
-    "Use check = false to write the bytes of the string."))
+    "Use strict = false to write the bytes of the string."))
 
 #  The bytes of a string in a field of `width` bytes, which are filled with spaces. A string that is longer than the field is an error,
 #  since its bytes would be those of the fields after it.
-function encode(::Type{String}, value::AbstractString, width::Integer; check::Bool = true)
-    checkascii(value; check)
+function encode(::Type{String}, value::AbstractString, width::Integer; strict::Bool = true)
+    checkascii(value; strict)
     bytes = codeunits(value)
     length(bytes) > width && throw(ArgumentError("The string $(repr(value)) has $(length(bytes)) bytes, but the field has " *
         "$width (Sect. 7.3.3.1)."))

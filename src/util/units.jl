@@ -240,7 +240,7 @@ characters, e.g., `arc seconds`, is a whole units string. Names are case-sensiti
 
 A registered name is read by `parseunit`, in the comment of a card, which is written with the name that it was read or made
 with, and in CUNITn of the world coordinates. It is not a unit of the Standard, so a BUNIT or TUNITn that has it is still a
-warning when read and an error when written, unless `check = false`. The units that AIPS writes need not be registered: they
+warning when read and an error when written, unless `strict = false`. The units that AIPS writes need not be registered: they
 are registered for `standard = :cfitsio`, which takes them in BUNIT and TUNITn too (see [`Base.write(io::IO, hdu::HDU)`](@ref)).
 A name that is registered by `register!` comes before one of AIPS.
 

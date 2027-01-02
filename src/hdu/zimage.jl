@@ -1504,7 +1504,7 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
     image, target = written(hdu, standard)
     if isnothing(lazysource(image)) && !ismissing(image)
         cards = writewcs(ZImage, getfield(hdu, :cards), getfield(hdu, :wcs))
-        mankeys, reskeys = getreservedkeys(cards; unchecked = !get(kwds, :check, true))
+        mankeys, reskeys = getreservedkeys(cards; unchecked = !get(kwds, :strict, true))
         #  (the undefined values of the data are those of the standard of the HDU, whatever that of the write is)
         cards, format, fields = verify!(ZImage, cards, mankeys, reskeys; standard = target, path = Compressing()) do format
             adopt(getfield(hdu, :standard), FieldFormat(ZImage, format, reskeys, image))
@@ -1515,7 +1515,7 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
             stored = image.parent
             cards = Card{<:Any}[card for card in cards if !occursin(SCALEKEYS, card.key)]
         end
-        values = unsetmissing(storedvalues(stored, fields.image.type, fields.image.scale, fields.image.zero, fields.image.miss; check = get(kwds, :check, true)), fields.image.miss, fields.image.type)
+        values = unsetmissing(storedvalues(stored, fields.image.type, fields.image.scale, fields.image.zero, fields.image.miss; strict = get(kwds, :strict, true)), fields.image.miss, fields.image.type)
         size(values) == fields.shape || throw(ArgumentError("The array has the size $(size(values)), but the image of the header has the size $(fields.shape) (ZNAXISn). Make an HDU of the array to change it."))
         #  (the parameters of an HDU that is made from an image are those that were asked for, which are not changed, as those of a file that was read are)
         checkparameters(target, getfield(hdu, :compression))
@@ -1528,7 +1528,7 @@ function writehdu(io::IO, hdu::HDU{ZImage}; checksum::Bool = false, standard::Un
         made = HDU(Bintable, table, kards; variable = NamedTuple{arrays}(map(_ -> pointer_, arrays)))
         if outdated(getfield(made, :cards), getfield(hdu, :data), checksum)
             buffer = IOBuffer()
-            write(buffer, made; check = false)
+            write(buffer, made; strict = false)
             resum!(getfield(made, :cards), take!(buffer), target)
         end
         #  (the header of the compressed image is verified with the standard that it is written with)

@@ -531,7 +531,7 @@
              Card("TFORM5", "3A"),
              Card("TTYPE5", "par5")]
     seek(io, 0)
-    write(io, HDU(data, cards); check = false)
+    write(io, HDU(data, cards); strict = false)
     seek(io, 0)
     hdu = read(io, HDU; record=false, scale=true)
 
@@ -600,7 +600,7 @@
              Card("TFORM5", "3A"),
              Card("TTYPE5", "par5")]
     seek(io, 0)
-    write(io, HDU(data, cards); check = false)
+    write(io, HDU(data, cards); strict = false)
     seek(io, 0)
     hdu = read(io, HDU; record=true, scale=true)
 
@@ -680,7 +680,7 @@
              Card("TSCAL5", 0.5)]
 
     seek(io, 0)
-    write(io, HDU(data, cards); check = false)
+    write(io, HDU(data, cards); strict = false)
     seek(io, 0)
     hdu = read(io, HDU; record=false, scale=true)
 
@@ -781,7 +781,7 @@
              Card("TSCAL5", 0.1)]
 
     seek(io, 0)
-    write(io, HDU(data, cards); check = false)
+    write(io, HDU(data, cards); strict = false)
     seek(io, 0)
     hdu = read(io, HDU; record=false, scale=false)
 
@@ -1496,8 +1496,8 @@
         #  a value of a column that is not undefined is not TNULLn, which is read as missing, so the value would be lost, if the column has missing values
         hdu = HDU(Bintable, (a = Union{Int16, Missing}[1, missing, 5],), Card{<:Any}[Card("TNULL1", 5)])
         @test_throws ArgumentError("The value 5 is the undefined value (TNULL of field a 5), so it would be read as missing. Use missing for an " *
-            "undefined value, or check = false to write the value.") written(hdu)
-        lenient = read(IOBuffer(let io = IOBuffer(); write(io, hdu; check = false); take!(io) end), HDU)
+            "undefined value, or strict = false to write the value.") written(hdu)
+        lenient = read(IOBuffer(let io = IOBuffer(); write(io, hdu; strict = false); take!(io) end), HDU)
         @test isequal(lenient.data.a, Union{Int16, Missing}[1, missing, missing])
         hdu = HDU(Bintable, (a = Union{UInt16, Missing}[1, missing, 0],), Card{<:Any}[Card("TNULL1", -32768), Card("TZERO1", 32768)])
         @test_throws r"The value 0 is stored as -32768, which is the undefined value \(TNULL of field a -32768\)" written(hdu)
@@ -1561,13 +1561,13 @@
         bytes = tablebytes(["TFORM1  = '4I      '", "TDIM1   = '(3,1)   '"], 8, 2, data)
         hdu = read(IOBuffer(bytes), HDU)
         @test hdu.data.column1 == reshape(Int16[1, 5, 2, 6, 3, 7], 2, 3, 1)
-        #  and more elements than TFORMn has are ignored with a warning, once, and are an error when the HDU is written, unless the check is turned off
+        #  and more elements than TFORMn has are ignored with a warning, once, and are an error when the HDU is written, unless strict is false
         bytes = tablebytes(["TFORM1  = '4I      '", "TDIM1   = '(3,2)   '"], 8, 2, data)
         hdu = @test_logs (:warn, r"TDIM1, 3 × 2, has 6 elements, more than the 4 of TFORM1 \(Sect. 7.3.2\). It is read as it is, so TDIM1 is not used") read(IOBuffer(bytes), HDU)
         @test hdu.data.column1 == Int16[1 2 3 4; 5 6 7 8]
-        @testthrows ArgumentError r"TDIM1, 3 × 2, has 6 elements, more than the 4 of TFORM1 .* Use check = false to write it" write(IOBuffer(), hdu)
+        @testthrows ArgumentError r"TDIM1, 3 × 2, has 6 elements, more than the 4 of TFORM1 .* Use strict = false to write it" write(IOBuffer(), hdu)
         lenient = IOBuffer()
-        @test_logs (:warn, r"TDIM1, 3 × 2, has 6 elements") write(lenient, hdu; check = false)
+        @test_logs (:warn, r"TDIM1, 3 × 2, has 6 elements") write(lenient, hdu; strict = false)
         @test take!(lenient) == bytes
         #  the same for the data that are made, whose TDIM1 is a card, but not for dimensions that the field holds, for an array of variable length,
         #  whose rows have as many elements as their descriptors say, or for a field of one dimension
@@ -1600,8 +1600,8 @@
     ####    Test the verification of the header (Sects. 4.4.1.2, 7.3.1, and 7.3.2)    ####
 
     @testset "header verification" begin
-        #  the headers that are read are not standard, so they are written with the check turned off, as they are read (see `problem`)
-        written(hdu; check = false) = (io = IOBuffer(); write(io, hdu; check); take!(io))
+        #  the headers that are read are not standard, so they are written with strict = false, as they are read (see `problem`)
+        written(hdu; strict = false) = (io = IOBuffer(); write(io, hdu; strict); take!(io))
         card(s) = rpad(s, 80)
         kw(key, value) = key * repeat(" ", 8 - length(key)) * "= " * lpad(value isa AbstractString ? "'" * rpad(value, 8) * "'" : string(value),
             value isa AbstractString ? 10 : 20)
@@ -1908,21 +1908,21 @@
         end
         @test HDU(Bintable, (u = ["ab"], b = [BitVector([1, 0])])).cards["TFORM1"] == "2A"
 
-        #  the characters of a field are ASCII text, so a string that has other characters is an error when the data are written, unless the check is turned
-        #  off, where the bytes of the strings are written, and are read as they are
+        #  the characters of a field are ASCII text, so a string that has other characters is an error when the data are written, unless strict is
+        #  false, where the bytes of the strings are written, and are read as they are
         for data in (["é"], ["abc", "naïve"], ["日本"])
             hdu = HDU(Bintable, (s = data,))
             err = try write(IOBuffer(), hdu) catch e e end
-            @test err isa ArgumentError && occursin("are not ASCII", err.msg) && occursin("Sect. 7.3.3.1", err.msg) && occursin("check = false", err.msg)
+            @test err isa ArgumentError && occursin("are not ASCII", err.msg) && occursin("Sect. 7.3.3.1", err.msg) && occursin("strict = false", err.msg)
             @test_throws ArgumentError write(IOBuffer(), HDU(Bintable, [(s = x,) for x in data]))
             @test getfield(hdu, :cards)["TFORM1"] == "$(maximum(ncodeunits, data))A"
             io = IOBuffer()
-            write(io, [HDU(Primary), hdu]; check = false)
+            write(io, [HDU(Primary), hdu]; strict = false)
             @test @test_logs((:warn, r"not ASCII text characters"), fits(IOBuffer(take!(io)))[2].data.s) == data
         end
-        @test FITSFiles.checkascii("abc ~") == "abc ~" && FITSFiles.checkascii("é"; check = false) == "é"
+        @test FITSFiles.checkascii("abc ~") == "abc ~" && FITSFiles.checkascii("é"; strict = false) == "é"
         @test_throws ArgumentError FITSFiles.encode(String, "é", 4)
-        @test FITSFiles.encode(String, "é", 4; check = false) == [0xc3, 0xa9, 0x20, 0x20]
+        @test FITSFiles.encode(String, "é", 4; strict = false) == [0xc3, 0xa9, 0x20, 0x20]
     end
 
     ####    Test the undefined complex values (Sect. 7.3.3.1)    ####
@@ -1980,7 +1980,7 @@
         @test again.data.a isa FITSFiles.ScaledArray || eltype(again.data.a) == Float64
         again.data.a[1] = 2.5
         @test_logs (:warn, r"The stored values of 64-bit data are computed from the physical values, \(value - zero\)/scale, which are rounded") write(IOBuffer(), again)
-        @test_logs write(IOBuffer(), again; check = false)
+        @test_logs write(IOBuffer(), again; strict = false)
         @test_logs write(IOBuffer(), read(IOBuffer(written(HDU(Bintable, (a = Float32[1.5, 2.5],), Card{<:Any}[Card("TSCAL1", 0.1f0), Card("TZERO1", 3.3f0)]))), HDU))
         reread(hdu; kwds...) = read(IOBuffer(written(hdu)), HDU; kwds...)
         scaledcards(scale, zero) = Card{<:Any}[Card("TSCAL1", scale), Card("TZERO1", zero)]
@@ -2198,7 +2198,7 @@
     ####    Test the TNULLn of the fields (Sect. 7.3.2)    ####
 
     @testset "TNULLn range" begin
-        written(hdu; check = false) = (io = IOBuffer(); write(io, hdu; check); take!(io))
+        written(hdu; strict = false) = (io = IOBuffer(); write(io, hdu; strict); take!(io))
         card(s) = rpad(s, 80)
         function tablebytes(cards, naxis1, data)
             header = vcat(["XTENSION= 'BINTABLE'", "BITPIX  =                    8", "NAXIS   =                    2",
@@ -2538,8 +2538,8 @@
         bits = (b = [BitVector([1, 0, 1]), BitVector([0, 1, 1])],)
         path = joinpath(mktempdir(), "bits.fits")
         short = HDU(Bintable, bits, Card{<:Any}[Card("TDIM1", "(2,3)")])
-        @testthrows ArgumentError r"TDIM1, 2 × 3, has 6 elements, more than the 3 of TFORM1 .* Use check = false to write it" write(path, [HDU(Primary), short])
-        @test_logs (:warn, r"TDIM1, 2 × 3, has 6 elements, more than the 3 of TFORM1") write(path, [HDU(Primary), short]; check = false)
+        @testthrows ArgumentError r"TDIM1, 2 × 3, has 6 elements, more than the 3 of TFORM1 .* Use strict = false to write it" write(path, [HDU(Primary), short])
+        @test_logs (:warn, r"TDIM1, 2 × 3, has 6 elements, more than the 3 of TFORM1") write(path, [HDU(Primary), short]; strict = false)
         #  which is a warning of the header, once, and the bits are not reshaped, whether they are read, or mapped
         for access in (:memory, :mapped)
             @test_logs (:warn, r"TDIM1, 2 × 3, has 6 elements, more than the 3 of TFORM1 \(Sect. 7.3.2\). It is read as it is, so TDIM1 is not used") fits(path; access)
@@ -2666,13 +2666,13 @@
         path = joinpath(mktempdir(), "ascii.fits")
         write(path, bad)
         @test bytesof(fits(path)) == bad
-        #  unless the check is turned off, where the data that are read are written with the bytes that they were read with, the arrays of the strings
+        #  unless strict is false, where the data that are read are written with the bytes that they were read with, the arrays of the strings
         #  of a variable-length field and of an array of strings too
-        @test bytesof(@test_logs((:warn, r"not ASCII text characters"), fits(IOBuffer(bad); access = :memory)); check = false) == bad
+        @test bytesof(@test_logs((:warn, r"not ASCII text characters"), fits(IOBuffer(bad); access = :memory)); strict = false) == bad
         for (data, kwds) in (((s = ["é", "abc"],), (;)), ((s = ["é", "abc"],), (; variable = (s = 'P',))), ((t = ["é" "b"; "c" "d"],), (;)))
-            written = bytesof([HDU(Primary), HDU(Bintable, data; kwds...)]; check = false)
+            written = bytesof([HDU(Primary), HDU(Bintable, data; kwds...)]; strict = false)
             read_ = @test_logs((:warn, r"not ASCII text characters"), fits(IOBuffer(written))[2].data)
-            @test read_ == data && bytesof(fits(IOBuffer(written)); check = false) == written
+            @test read_ == data && bytesof(fits(IOBuffer(written)); strict = false) == written
         end
 
         #  a string is not missing, since the strings have no undefined value, and its null string, which begins with a NUL, is the empty string
@@ -2716,15 +2716,15 @@
 
     @testset "strict writes" begin
         bytesof(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
-        #  a field of bits has no scale and zero (Sect. 7.3.2), which is an error when the table is written, unless the check is turned off
+        #  a field of bits has no scale and zero (Sect. 7.3.2), which is an error when the table is written, unless strict is false
         cards = Card{<:Any}[Card("TSCAL1", 2.0)]
         hdu = HDU(Bintable, (b = [BitVector([1, 0, 1])],), cards)
-        @testthrows ArgumentError r"TSCAL1 and TZERO1 must not be used for a field of type X \(Sect. 7.3.2\)\. They are not used\. Use check = false to write it as it is\.$" bytesof(
+        @testthrows ArgumentError r"TSCAL1 and TZERO1 must not be used for a field of type X \(Sect. 7.3.2\)\. They are not used\. Use strict = false to write it as it is\.$" bytesof(
             [HDU(Primary), hdu])
-        written = @test_logs (:warn, r"TSCAL1 and TZERO1 must not be used") match_mode = :any bytesof([HDU(Primary), hdu]; check = false)
+        written = @test_logs (:warn, r"TSCAL1 and TZERO1 must not be used") match_mode = :any bytesof([HDU(Primary), hdu]; strict = false)
         @test @test_logs((:warn, r"TSCAL1 and TZERO1 must not be used"), match_mode = :any, fits(IOBuffer(written)))[2].data.b == [BitVector([1, 0, 1])]
         #  the bytes of a row that no field has are not read, so the data that are written from memory have zeros in their place, which an error says, and
-        #  the data that are not read are copied with them, if the check is turned off
+        #  the data that are not read are copied with them, if strict is false
         raw = bytesof([HDU(Primary), HDU(Bintable, (a = Int16[1, 2],))])
         i = findfirst(b"NAXIS1  =                    2", raw)
         longer = copy(raw)
@@ -2734,17 +2734,17 @@
         @test_throws ArgumentError fits(IOBuffer(longer))
         eager = @test_logs (:warn, r"NAXIS1 is 4") (:warn, r"NAXIS1 is 4") match_mode = :any fits(IOBuffer(longer); access = :memory, standard = :fitsv4)
         #  (data that are not changed are copied, and those that are changed are written from memory)
-        @test_throws ArgumentError(message * " Use check = false to write it as it is.") bytesof(eager)
+        @test_throws ArgumentError(message * " Use strict = false to write it as it is.") bytesof(eager)
         eager[2].data.a[2] = 3
-        @test_throws ArgumentError(message * " Use check = false to write it, where the 2 bytes after the fields of a row, which are not read, are " *
+        @test_throws ArgumentError(message * " Use strict = false to write it, where the 2 bytes after the fields of a row, which are not read, are " *
             "written as zeros.") bytesof(eager)
-        out = @test_logs (:warn, r"The 2 bytes after the fields of a row are not read, and are written as zeros") match_mode = :any bytesof(eager; check = false)
+        out = @test_logs (:warn, r"The 2 bytes after the fields of a row are not read, and are written as zeros") match_mode = :any bytesof(eager; strict = false)
         @test out[5761:5768] == UInt8[0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00]
         path = joinpath(mktempdir(), "longer.fits")
         write(path, longer)
         lazy = @test_logs (:warn, r"NAXIS1 is 4") (:warn, r"NAXIS1 is 4") match_mode = :any fits(path; standard = :fitsv4)
-        @test_throws ArgumentError(message * " Use check = false to write it as it is.") bytesof(lazy)
-        @test @test_logs((:warn, r"NAXIS1 is 4"), (:warn, r"NAXIS1 is 4"), match_mode = :any, bytesof(lazy; check = false)) == longer
+        @test_throws ArgumentError(message * " Use strict = false to write it as it is.") bytesof(lazy)
+        @test @test_logs((:warn, r"NAXIS1 is 4"), (:warn, r"NAXIS1 is 4"), match_mode = :any, bytesof(lazy; strict = false)) == longer
         small = bytesof([HDU(Primary), HDU(Bintable, (v = [Int16[1, 2, 3], Int16[4]],))])
         #  the repeat count of an array descriptor is 0 or 1 (Sect. 7.3.3.1), which is read as 1, with a warning, and is an error when it is written
         repeat2 = copy(small)
@@ -2752,7 +2752,7 @@
         repeat2[first(j)] = UInt8('2')
         wide = @test_logs (:warn, r"TFORM1 has the repeat count 2, but the only permitted repeat counts of an array descriptor are 0 and 1") match_mode = :any fits(IOBuffer(repeat2); access = :memory)
         @test wide[2].data.v == [Int16[1, 2, 3], Int16[4]]
-        @testthrows ArgumentError r"TFORM1 has the repeat count 2.*Use check = false to write it as it is\.$" bytesof(wide)
+        @testthrows ArgumentError r"TFORM1 has the repeat count 2.*Use strict = false to write it as it is\.$" bytesof(wide)
         #  an emax of a variable-length field that is less than its arrays is corrected in the header that is written, and the bytes of the file that is
         #  not read are copied as they are
         i = findfirst(b"1PI(3)", small)

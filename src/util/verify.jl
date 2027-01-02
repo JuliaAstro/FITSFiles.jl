@@ -211,7 +211,7 @@ function verifysentinel(reskeys::AbstractDict, bitpix)
 end
 
 #  HIERARCH keywords that have other characters than those of a keyword are read and made, as other readers accept them, but do not follow the ESO convention, which is
-#  a warning when a header is read or an HDU is made, and an error when it is written, unless `check` is false (see `problem`)
+#  a warning when a header is read or an HDU is made, and an error when it is written, unless `strict` is false (see `problem`)
 verifyhierarch(cards::Cards, ::CFITSio) = nothing
 function verifyhierarch(cards::Cards, ::FITSv4)
 	keys = [card.key for card in cards if typename(card) <: Hierarch && !occursin(HIERARCH_TOKENS, card.key)]
@@ -232,7 +232,7 @@ verifymade(::Type, cards::Cards, standard::Standard) = haskey(task_local_storage
 
 Warn about a card whose keyword is the root of a mandatory or reserved keyword and an index that has leading zeros, e.g., NAXIS01 or TFORM001. The index of an indexed keyword
 is a positive integer without leading zeros (Sect. 4.1.2.1), so the keyword is not that of the standard, and the card is read as an ordinary card. It is an error when it is written, unless the
-check is turned off (see `problem`).
+write is not strict (see `problem`).
 """
 function verifyindexes(cards::Cards)
 	for card in cards

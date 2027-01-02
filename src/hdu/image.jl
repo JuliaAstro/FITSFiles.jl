@@ -268,8 +268,8 @@ function Base.read(io::IO, format::DataFormat, fields::ImageField)
     setmissing(data, fields.miss)
 end
 
-function Base.write(io::IO, data::AbstractArray, fields::ImageField; check::Bool = true, kwds...)
-    data = storedvalues(data, fields.type, fields.scale, fields.zero, fields.miss; check)
+function Base.write(io::IO, data::AbstractArray, fields::ImageField; strict::Bool = true, kwds...)
+    data = storedvalues(data, fields.type, fields.scale, fields.zero, fields.miss; strict)
     #  The undefined values are written as BLANK, or NaN for floating-point data
     data = unsetmissing(data, fields.miss, fields.type)
     n = Base.write(io, hton.(reshape(data, :)))

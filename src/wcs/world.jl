@@ -21,7 +21,7 @@ A `WCS` is called with the vector of the pixel coordinates, one for each axis of
 
 A header is always read: a value that is not of its type, e.g., a CRPIX that is a string, is a warning, and the keyword has its default value, and a
 value that does not satisfy the standard, e.g., a CDELT of 0, is a warning, and is read as it is. A WCS that is written is checked in the same way
-(`check = false` to `write` writes it as it is).
+(`strict = false` to `write` writes it as it is).
 
 The transformation is the linear transformation of the pixel coordinates to the intermediate world coordinates (CRPIX, CDELT, and the PC or CD matrix, or
 CROTA of old headers, Eqs. 9 to 11), and then the world coordinates, which are the intermediate world coordinates and the reference value (CRVAL) of

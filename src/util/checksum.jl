@@ -127,7 +127,7 @@ function resum!(cards::Cards, bytes::AbstractVector{UInt8}, standard::Standard)
     #  (the problems of the header are those of the write of the compressed HDU)
     Logging.with_logger(Logging.NullLogger()) do
         compressed = read(IOBuffer(bytes), HDU; standard = Symbol(standard), scale = false)
-        write(restored, HDU(compressed); checksum = true, check = false)
+        write(restored, HDU(compressed); checksum = true, strict = false)
     end
     kards = first(read(seekstart(restored), Card))
     #  (the whole card, whose comment is in the sum of the header too)

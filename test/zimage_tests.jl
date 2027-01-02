@@ -491,12 +491,12 @@
             hdu = FITSFiles.HDU(Z, image)
             made = FITSFiles.HDU(hdu.cards)
             @test made isa FITSFiles.HDU{Z} && made.data == zeros(Int16, 6, 4)
-            #  an image of no pixels has no tiles. Its ZNAXISn are not positive (Sect. 10.1.1), so it is made and read with a warning, and written only if the check is turned off
+            #  an image of no pixels has no tiles. Its ZNAXISn are not positive (Sect. 10.1.1), so it is made and read with a warning, and written only if strict is false
             zero = (:warn, r"ZNAXIS1 is 0, but the sizes of the axes of a compressed image are positive")
             empty = @test_logs zero FITSFiles.HDU(Z, zeros(Int16, 0, 3))
             @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), empty])
             io = IOBuffer()
-            @test_logs zero match_mode = :any write(io, [FITSFiles.HDU(Int16[], missing), empty]; check = false)
+            @test_logs zero match_mode = :any write(io, [FITSFiles.HDU(Int16[], missing), empty]; strict = false)
             @test length(io.data[1:io.size]) % 2880 == 0
             bytes = take!(io)
             #  (CFITSIO does not open it, since it has no rows of tiles)
@@ -505,8 +505,8 @@
             @test size(back) == (0, 3) && ismissing(getfield(back, :data))
             @test FITSFiles.HDU(back).data == zeros(Int16, 0, 3)
             @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), back])
-            #  with the check turned off, the HDU that was read is written as it was
-            write(io, [FITSFiles.HDU(Int16[], missing), back]; check = false)
+            #  with strict = false, the HDU that was read is written as it was
+            write(io, [FITSFiles.HDU(Int16[], missing), back]; strict = false)
             @test take!(io) == bytes
         end
 
@@ -844,7 +844,7 @@
                 @test (data == fits(IOBuffer(original); standard)[2].data) == (card != "COMMENT")
                 @test_throws ArgumentError write(IOBuffer(), [FITSFiles.HDU(Int16[], missing), hdu])
                 io = IOBuffer()
-                @test_logs (:warn, message) match_mode = :any write(io, [FITSFiles.HDU(Int16[], missing), hdu]; check = false)
+                @test_logs (:warn, message) match_mode = :any write(io, [FITSFiles.HDU(Int16[], missing), hdu]; strict = false)
                 @test fits(IOBuffer(take!(io)); standard)[2].data ≈ data rtol = 1e-2
             end
             #  :fitsv4 reads a seed that has no value indicator, as :lenient does
@@ -856,7 +856,7 @@
                 primary = FITSFiles.HDU(Int16[], missing)
                 @test_throws ArgumentError write(IOBuffer(), [primary, hdu]; standard = :fitsv4)
                 io = IOBuffer()
-                write(io, [primary, hdu]; standard = :fitsv4, check = false)
+                write(io, [primary, hdu]; standard = :fitsv4, strict = false)
                 @test occursin(rpad(card, 80), String(take!(io)))
             end
             #  a record that has no number is commentary
@@ -899,7 +899,7 @@
                 end
                 @test_throws ArgumentError write(IOBuffer(), [primary, hdu]; standard = :fitsv4)
                 io = IOBuffer()
-                write(io, [primary, hdu]; standard = :fitsv4, check = false)
+                write(io, [primary, hdu]; standard = :fitsv4, strict = false)
                 @test occursin(rpad(card, 80), String(take!(io)))
             end
             #  a record that has no number is commentary, and BYTEPIX is 4
@@ -924,7 +924,7 @@
                     @test hdu.data == data
                     @test !any(log -> occursin("The default is read", log.message), logs)
                     io = IOBuffer()
-                    write(io, [primary, hdu]; check = false)
+                    write(io, [primary, hdu]; strict = false)
                     @test occursin(rpad(card, 80), String(take!(io)))
                 end
             end
@@ -1349,8 +1349,8 @@
                 @test length(hdus) == 3 && size(hdus[2]) == (20, 4) && hdus[3].data == [1, 2, 3]
                 @testthrows ArgumentError "cannot be decompressed: ZCMPTYPE is \"FOO\"" hdus[2].data
                 @testthrows ArgumentError "cannot be decompressed" FITSFiles.HDU(hdus[2])
-                @testthrows ArgumentError "Use check = false" serialized(hdus)
-                @test silently(() -> serialized(hdus; check = false)) == bytes
+                @testthrows ArgumentError "Use strict = false" serialized(hdus)
+                @test silently(() -> serialized(hdus; strict = false)) == bytes
             end
         end
 
@@ -1396,13 +1396,13 @@
                     got = silently(source)
                     @test length(got) == 3 && size(got[2]) == (40, 8) && got[3].data == [1, 2, 3]
                     @testthrows ArgumentError "cannot be decompressed: $key is \"FOO\"" got[2].data
-                    @testthrows ArgumentError "Use check = false" serialized(got)
-                    @test silently(() -> serialized(got; check = false)) == bytes
+                    @testthrows ArgumentError "Use strict = false" serialized(got)
+                    @test silently(() -> serialized(got; strict = false)) == bytes
                 end
                 #  an HDU that is made from the cards is not compressed with what is not known
                 cards = silently(() -> fits(path))[2].cards
                 made = silently(() -> FITSFiles.HDU(Z, missing, cards))
-                @testthrows ArgumentError "cannot be decompressed" silently(() -> serialized([FITSFiles.HDU(Int16[], missing), made]; check = false))
+                @testthrows ArgumentError "cannot be decompressed" silently(() -> serialized([FITSFiles.HDU(Int16[], missing), made]; strict = false))
             end
             #  an image that has no quantized values, or no masks, is read
             image = smooth(Int16, 20, 4)
@@ -1424,7 +1424,7 @@
         @testset "an image of no axes has no data (Sect. 7.1.1)" begin
             #  (the table has rows, or none, and its bytes are copied)
             for image in (Int16[1, 2, 3], Int16[])
-                bytes = silently(() -> serialized(framed(image); check = false))
+                bytes = silently(() -> serialized(framed(image); strict = false))
                 patch!(bytes, "ZNAXIS", "ZNAXIS  =                    0")
                 patch!(bytes, "ZNAXIS1", "")
                 patch!(bytes, "ZTILE1", "")
@@ -1434,7 +1434,7 @@
                     @test ismissing(got[2].data) && size(got[2]) == () && got[3].data == [1, 2, 3]
                     restored = FITSFiles.HDU(got[2])
                     @test restored isa FITSFiles.HDU{FITSFiles.Image} && ismissing(restored.data) && restored.cards["NAXIS"] == 0
-                    @test silently(() -> serialized(got; check = false)) == bytes
+                    @test silently(() -> serialized(got; strict = false)) == bytes
                 end
                 @test ismissing(silently(() -> FITSFiles.HDU(Z, missing, fits(path)[2].cards)).data)
             end
@@ -1446,7 +1446,7 @@
             both = @test_logs (:warn, r"ZSIMPLE of a primary array, and ZTENSION of an IMAGE extension") match_mode = :any FITSFiles.HDU(Z, image, cards)
             hdus = [FITSFiles.HDU(Int16[], missing), both]
             @testthrows ArgumentError "of an IMAGE extension" serialized(hdus)
-            bytes = silently(() -> serialized(hdus; check = false))
+            bytes = silently(() -> serialized(hdus; strict = false))
             got = silently(() -> fits(IOBuffer(bytes)))[2]
             @test got.data == image && FITSFiles.HDU(got) isa FITSFiles.HDU{FITSFiles.Primary}
         end
@@ -1691,7 +1691,7 @@
         HDU, Image, ZImage, ZTable, Card = FITSFiles.HDU, FITSFiles.Image, FITSFiles.ZImage, FITSFiles.ZTable, FITSFiles.Card
         Warn = FITSFiles.Logging.Warn
         silently(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
-        bytes(hdus) = (io = IOBuffer(); silently(() -> write(io, hdus; check = false)); take!(io))
+        bytes(hdus) = (io = IOBuffer(); silently(() -> write(io, hdus; strict = false)); take!(io))
         pixels = Float32[sinpi(i / 17) + j / 7 for i in 1:64, j in 1:16]
         table = (; x = Float32[sinpi(i / 17) for i in 1:100])
         bad = Card{<:Any}[Card("BUNIT", "BOGUS")]

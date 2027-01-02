@@ -81,7 +81,7 @@
     @test hdu.cards["key.subkey"] == "value" && hdu.cards["KEY.SUBKEY"] == "value"
     @test hdu.cards["ESO DET GAIN"] == 2.5f0 && hdu.cards["ESO DET (X)"] == 1 && hdu.cards["KEY.SUB2"] == 3
 
-    #  writing them is an error, unless check is false or the standard is :cfitsio, and the header is then written as it is read.
+    #  writing them is an error, unless strict is false or the standard is :cfitsio, and the header is then written as it is read.
     bytes = take!(header(images...))
     io = IOBuffer()
     @testthrows ArgumentError "does not allow with standard = :fitsv4" write(io, hdu)
@@ -96,7 +96,7 @@
     take!(io)
     write(io, hdu; standard = :cfitsio)
     @test take!(io) == bytes
-    @test_logs (:warn, r"does not allow with standard = :fitsv4") write(io, hdu; check = false)
+    @test_logs (:warn, r"does not allow with standard = :fitsv4") write(io, hdu; strict = false)
     @test take!(io) == bytes
 
     #  a card that is made with such a keyword is not written with :fitsv4, and one with the characters of a keyword is written.
@@ -108,7 +108,7 @@
     @test_logs write(io, @test_logs(HDU(Int16[1 2; 3 4], Card{<:Any}[Card("HIERARCH", "eso det gain", 1, "")]; standard = :fitsv4)))
     take!(io)
 
-    #  an HDU of every type that is made with such a keyword is warned about once, and is written only with check = false, which warns.
+    #  an HDU of every type that is made with such a keyword is warned about once, and is written only with strict = false, which warns.
     image = Int16[i + j for i in 1:8, j in 1:4]
     cards() = Card{<:Any}[Card("HIERARCH", "key.subkey", 1, "")]
     for (type, args, kwds) in (
@@ -119,13 +119,13 @@
         list = type in (Primary, Random) ? [hdu_] : [HDU(Primary; standard = :fitsv4), hdu_]
         @testthrows ArgumentError "does not allow with standard = :fitsv4" write(io, list)
         take!(io)
-        @test_logs (:warn, r"does not allow with standard = :fitsv4") write(io, list; check = false)
+        @test_logs (:warn, r"does not allow with standard = :fitsv4") write(io, list; strict = false)
         back = @test_logs (:warn, r"\"key.subkey\" has other characters") fits(IOBuffer(take!(io)); standard = :fitsv4)
         @test back[end].cards["key.subkey"] == 1
         #  (a compressed table whose data are read and changed is compressed again when it is written)
         if type === ZTable
             back[end].data.a[1] = 7
-            @test_logs (:warn, r"does not allow with standard = :fitsv4") write(io, back; check = false)
+            @test_logs (:warn, r"does not allow with standard = :fitsv4") write(io, back; strict = false)
             take!(io)
         end
     end

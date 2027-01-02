@@ -25,7 +25,7 @@ using PrecompileTools: @setup_workload, @compile_workload
         for (j, hdu) in enumerate(hdus)
             io = IOBuffer()
             write(io, [hdu])
-            write(IOBuffer(), [hdu]; check = false)
+            write(IOBuffer(), [hdu]; strict = false)
             #  and to a file, which is another type of stream
             mktempdir() do dir
                 write(joinpath(dir, "groups.fits"), [hdu])
