@@ -1820,4 +1820,90 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			@test count("TIMEUNIT must be one of", log) == 1
 		end
 	end
+
+	#  Fields of a header with the second of two copies of a keyword that is not of its type
+	@testset "a copy of TFORMn that is not a form is not chosen" begin
+		for bytes in (file(bintable(["1B"], 1, 2, val("TFORM1", 5)), [3, 4]), file(asciitable(["I2"], [1], 2, 1, val("TFORM1", 5)), "12"; byte = 0x20))
+			hdus, log = logged(bytes)
+			@test length(hdus[2].data) >= 1 && written(hdus; check = false) == bytes
+		end
+		#  nor are the copies of an HDU that is not a table
+		bytes = file(extension("IMAGE", (2,), str("TFORM1", "1B"), str("TFORM1", "2B")), [3, 4])
+		hdus, log = logged(bytes)
+		@test hdus[2].data == [3, 4] && written(hdus; check = false) == bytes
+		#  and TDISPn of an HDU that has no strings is not compared with a width
+		bytes = file(extension("IMAGE", (2,), val("TFIELDS", 1), str("TFORM1", "8A"), str("TDISP1", "A2")), [3, 4])
+		@test !occursin("is narrower than the strings", logged(bytes)[2])
+	end
+
+	@testset "a PCOUNT or GCOUNT of random groups in lower case is warned about by :cfitsio" begin
+		plain = written([HDU(Random, (UU = Int16[1, 2], data = reshape(Int16.(1:8), 2, 2, 2)))])
+		for key in ("PCOUNT", "GCOUNT")
+			bytes = copy(plain)
+			at = first(findfirst(codeunits(key), bytes))
+			bytes[at:at+ncodeunits(key)-1] .= codeunits(lowercase(key))
+			hdus, log = logged(bytes)
+			@test occursin("The keyword $key is in lower case, so CFITSIO reads other values", log)
+			@test written(hdus; check = false) == bytes
+		end
+	end
+
+	@testset "a scale of a record without a value indicator that is not a number is not used" begin
+		bytes = primary("BZERO    none")
+		for standard in (:fitsv4, :lenient)
+			hdus, log = logged(bytes; standard)
+			@test occursin("BZERO must be a number", log) == (standard === :fitsv4)
+			@test written(hdus; check = false) == bytes
+		end
+	end
+
+	@testset "BLOCKED and the keywords of the time reference are warned about by :fitsv4" begin
+		for (cards, messages) in (((val("BLOCKED", "T"),), ("BLOCKED is deprecated",)),
+				((str("TREFPOS", "BARYCENT"), str("TIMESYS", "UTC")), ("which should only be used with TIMESYS of", "TREFDIR", "PLEPHEM")))
+			bytes = primary(cards...)
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test all(message -> occursin(message, log), messages) && written(hdus; check = false) == bytes
+			@test isempty(logged(bytes)[2])
+		end
+	end
+
+	@testset "a tile of no pixels is warned about, and its image is not decompressed" begin
+		hdus = [HDU(Primary), HDU(ZImage, reshape(Int16.(1:4), 2, 2))]
+		bytes = written(hdus)
+		at = first(findfirst(codeunits("ZTILE1  ="), bytes))
+		bytes[at:at+79] .= codeunits(card(val("ZTILE1", 0)))
+		for standard in (:fitsv4, :lenient)
+			logger = Test.TestLogger(min_level = Logging.Warn)
+			read_ = with_logger(() -> fits(IOBuffer(bytes); standard), logger)
+			log = join((string(entry.message) for entry in logger.logs), "\n")
+			@test occursin("its image cannot be decompressed", log) == (standard === :fitsv4)
+			@test_throws "1 pixel or more on each axis" with_logger(() -> read_[2].data, NullLogger())
+		end
+	end
+
+	@testset "the keywords of a heap and of a compression that has no parameters" begin
+		bytes = written([HDU(Primary), HDU(ZTable, HDU(Bintable, (x = Int32[1, 2],)))])
+		@test occursin("that had no heap (Sect. 10.3.4)", logged(added(bytes, val("ZTHEAP", 8), "COMMENT"); standard = :fitsv4)[2])
+		altered = copy(bytes)
+		at = first(findfirst(codeunits("ZPCOUNT ="), altered))
+		altered[at:at+79] .= codeunits(card(val("ZPCOUNT", 4)))
+		@test occursin("so it had no heap (Sect. 10.3.1)", logged(altered; standard = :fitsv4)[2])
+		bytes = written([HDU(Primary), HDU(ZImage, reshape(Int16.(1:4), 2, 2); compression = FITSFiles.Gzip{Int16}())])
+		altered = added(bytes, str("ZNAME1", "BLOCKSIZE"), val("ZVAL1", 32))
+		@test occursin("has no parameters", logged(altered; standard = :fitsv4)[2])
+	end
+
+	#  the data unit has a block that the arrays do not reach, which the count is to include
+	@testset "a PCOUNT without a value of a table whose data unit has more blocks than its arrays fill" begin
+		whole = written([HDU(Primary), HDU(Bintable, (x = [Int32[1, 2], Int32[3]],))])
+		bytes = vcat(whole, zeros(UInt8, 2880))
+		at = first(findfirst(codeunits("PCOUNT  ="), bytes))
+		bytes[at:at+79] .= codeunits(card("PCOUNT  ="))
+		for standard in (:cfitsio, :fitsv4, :lenient)
+			hdus, log = logged(bytes; standard)
+			@test occursin("PCOUNT is missing or has no value", log) == (standard !== :lenient)
+			@test hdus[2].data.x == [Int32[1, 2], Int32[3]]
+			@test written(hdus; check = false) == bytes
+		end
+	end
 end
