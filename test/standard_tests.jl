@@ -1800,4 +1800,24 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 		bytes = primary(str("TIMESYS", " UTC"))
 		@test (@test_logs (:warn, r"^TIMESYS") match_mode = :any written(logged(bytes; standard = :fitsv4)[1])) == bytes
 	end
+
+	@testset "the keywords of the coordinates of random groups are checked by :fitsv4" begin
+		bytes = written([HDU(Random, (UU = Int16[1, 2], data = reshape(Int16.(1:8), 2, 2, 2)); standard = :fitsv4)]; standard = :fitsv4)
+		@test isempty(logged(bytes; standard = :fitsv4)[2])
+		for (card, message) in ((val("EPOCH", "2000.0"), "EPOCH is deprecated"), (str("RADECSYS", "FK5"), "RADECSYS is deprecated"),
+				(val("RESTFREQ", "1.0E9"), "RESTFREQ is deprecated"), (str("EQUINOX", "2000"), "EQUINOX must be a floating-point number"),
+				(val("EQUINOX", "-1.0"), "EQUINOX must not be negative"), (val("WCSAXESA", 2), "alternative description"))
+			altered = added(bytes, card, "COMMENT")
+			hdus, log = logged(altered; standard = :fitsv4)
+			@test occursin(message, log) && written(hdus; check = false) == altered
+			for standard in (:cfitsio, :lenient)
+				@test isempty(logged(altered; standard)[2])
+			end
+		end
+		#  a keyword of the time is warned about once
+		for standard in (:cfitsio, :fitsv4)
+			log = logged(added(bytes, str("TIMEUNIT", "x"), "COMMENT"); standard)[2]
+			@test count("TIMEUNIT must be one of", log) == 1
+		end
+	end
 end

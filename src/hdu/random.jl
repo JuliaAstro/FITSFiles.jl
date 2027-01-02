@@ -975,8 +975,15 @@ function verify!(standard::Standard, ::Type{Random}, cards::Cards, mankeys::Abst
     created || verifygroupsize(mankeys)
     verifyparamkeys(reskeys, get(mankeys, "PCOUNT", 0))
     verifyparams(reskeys, get(mankeys, "PCOUNT", 0))
+    verifycoordinates(standard, cards)
     cards
 end
+
+#  :fitsv4 checks the keywords of the coordinates as those of a primary array are, and the other standards only those of the time
+#  (verifywcs verifies the time keywords too)
+verifytime(::Type{Random}, cards) = nothing
+verifycoordinates(::Standard, cards::Cards) = verifytime(cards)
+verifycoordinates(::FITSv4, cards::Cards) = verifywcs(cards)
 
 #  GROUPS, PCOUNT, and GCOUNT are anywhere after the NAXISn, in the order of Table 12
 mandatory(::Type{Random}, mankeys::AbstractDict) = (header = "random groups", section = "Sect. 6.1.1, Table 12",
