@@ -981,7 +981,7 @@ end
 #  GROUPS, PCOUNT, and GCOUNT are anywhere after the NAXISn, in the order of Table 12
 mandatory(::Type{Random}, mankeys::AbstractDict) = (header = "random groups", section = "Sect. 6.1.1, Table 12",
     order = "Sects. 4.4.1.1 and 6.1.1", names = "SIMPLE, BITPIX, NAXIS, NAXIS1 of 0, and the NAXISn",
-    ordered = ("SIMPLE", "BITPIX", "NAXIS", "NAXISn"), others = ("GROUPS", "PCOUNT", "GCOUNT"), sequence = ("GROUPS", "PCOUNT", "GCOUNT"))
+    ordered = ("SIMPLE", "BITPIX", "NAXIS", "NAXISn"), others = ("GROUPS", "PCOUNT", "GCOUNT"))
 
 #  Verify the NAXISn keywords of the shape of the data, which begin at NAXIS2, since NAXIS1 of random groups is 0 (Sect. 6.1.1)
 function verifyaxes(::Type{Random}, mankeys::AbstractDict)

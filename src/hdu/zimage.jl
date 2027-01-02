@@ -116,7 +116,7 @@ end
 
 #  The keywords of a compressed image that are mandatory besides those of its table (Sect. 10.1.1), which are anywhere in the header
 mandatory(::Type{ZImage}, mankeys::AbstractDict) = (header = "a compressed image", section = "Sect. 10.1.1",
-    ordered = (), others = ("ZIMAGE", "ZBITPIX", "ZNAXIS", "ZNAXISn", "ZCMPTYPE"), sequence = ())
+    ordered = (), others = ("ZIMAGE", "ZBITPIX", "ZNAXIS", "ZNAXISn", "ZCMPTYPE"))
 
 #  The types of the values of the parameters of the algorithms (Table 37), ZVALi, which the names ZNAMEi give. A value that is a string is
 #  checked when it is used (see `numeric`)

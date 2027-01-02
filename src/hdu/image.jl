@@ -54,7 +54,7 @@ verifycards!(::Type{Image}, cards::Cards, mankeys::AbstractDict, reskeys::Abstra
 
 #  The mandatory keywords of the header of an IMAGE extension, in the order that they must have (Sect. 7.1.1, Table 13)
 mandatory(::Type{Image}, mankeys::AbstractDict) = (header = "an IMAGE extension", section = "Sect. 7.1.1", order = "Sects. 4.4.1.2 and 7.1.1",
-    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXISn", "PCOUNT" => 0, "GCOUNT" => 1), others = (), sequence = ())
+    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXISn", "PCOUNT" => 0, "GCOUNT" => 1), others = ())
 
 #  (verifywcs verifies the time keywords)
 verifytime(::Type{Image}, cards) = nothing

@@ -732,7 +732,11 @@ blankable = ["PCOUNT", "THEAP", "TNULL1", "TNULL12", "ZTILE1", "ZDITHER0", "ZPCO
         "PZERO", "REFERENC", "TBCOL", "TDIM", "TDISP", "TDMAX", "TDMIN", "TELESCOP", "TFIELDS", "TFORM", "TLMAX",
         "TLMIN", "TNULL", "TSCAL", "TTYPE", "TUNIT", "TZERO", "WCSAXES", "ZBITPIX", "ZBLANK", "ZBLOCKED", "ZCMPTYPE",
         "ZDATASUM", "ZDITHER0", "ZEXTEND", "ZGCOUNT", "ZHECKSUM", "ZIMAGE", "ZMASKCMP", "ZNAME", "ZNAXIS", "ZPCOUNT", "ZQUANTIZ",
-        "ZSIMPLE", "ZTENSION", "ZTHEAP", "ZTILE", "ZVAL", "ZCTYP", "ZFORM", "ZTABLE", "ZTILELEN"]
+        "ZSIMPLE", "ZTENSION", "ZTHEAP", "ZTILE", "ZVAL", "ZCTYP", "ZFORM", "ZTABLE", "ZTILELEN",
+        #  those of the time, the observation, and a phase axis (Sects. 9.2 to 9.6)
+        "BEPOCH", "CPERI", "CZPHS", "JDREF", "JDREFF", "JEPOCH", "MJD-AVG", "MJD-BEG", "MJD-END", "MJD-OBS", "MJDREF", "MJDREFF", "OBSGEO-B", "OBSGEO-H",
+        "OBSGEO-L", "OBSGEO-X", "OBSGEO-Y", "OBSGEO-Z", "OBSORBIT", "PLEPHEM", "TELAPSE", "TIMEDEL", "TIMEOFFS", "TIMEPIXR", "TIMESYS", "TIMEUNIT", "TIMRDER",
+        "TIMSYER", "TRDIR", "TREFDIR", "TREFPOS", "TRPOS", "TSTART", "TSTOP", "XPOSURE"]
         #  the types of HDUs add the roots of their keywords, in their files, to those of the HDUs, which are each once
         @test allunique(FITSFiles.MANDATORYKEYS) && allunique(FITSFiles.RESERVEDKEYS)
         @test sort(FITSFiles.MANDATORYKEYS) == sort(mandatory) && sort(FITSFiles.RESERVEDKEYS) == sort(reserved)

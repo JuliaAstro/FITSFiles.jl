@@ -290,8 +290,7 @@ function verify!(standard::Standard, ::Type{Table}, cards::Cards, mankeys::Abstr
 end
 
 mandatory(::Type{Table}, mankeys::AbstractDict) = (header = "a TABLE extension", section = "Sect. 7.2.1", order = "Sects. 4.4.1.2 and 7.2.1",
-    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT" => 0, "GCOUNT" => 1, "TFIELDS" => (0 => "the table has no fields")), others = ("TFORMn", "TBCOLn"),
-    sequence = ())
+    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT" => 0, "GCOUNT" => 1, "TFIELDS" => (0 => "the table has no fields")), others = ("TFORMn", "TBCOLn"))
 
 #  The keywords that are not in a TABLE extension, and the keywords of the fields (Sects. 7.2.1 and 7.2.2)
 function verifykeys(::Type{Table}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)

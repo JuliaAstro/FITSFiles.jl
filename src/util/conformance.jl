@@ -12,7 +12,15 @@ const VALUEPREFIX = "= "
 const LIMITROOTS = ("TDMIN", "TDMAX", "TLMIN", "TLMAX")
 const FIELDROOTS = ("TTYPE", "TUNIT", "TDISP", "TSCAL", "TZERO", "TNULL", "TDIM", LIMITROOTS...)
 const INDEXDIGITS = "([1-9][0-9]*)"
-const FIELDKEY = Regex("^(" * join(FIELDROOTS, "|") * ")" * INDEXDIGITS * "\$")
+#  The roots of the keywords of a compressed table that have the number of a field (Sect. 10.3.1)
+const COMPRESSEDROOTS = ("ZFORM", "ZCTYP")
+const FIELDKEY = Regex("^(" * join((FIELDROOTS..., COMPRESSEDROOTS...), "|") * ")" * INDEXDIGITS * "\$")
+#  The keywords of the sizes of the data of an extension, those of a table, and those of random groups
+const EXTENSIONSIZES = ("PCOUNT", "GCOUNT")
+const TABLEKEYWORDS = ("TFIELDS", "TFORMn", "TBCOLn", "THEAP", (FIELDROOTS .* "n")...)
+const GROUPKEYWORDS = ("GROUPS", "PTYPEn", "PSCALn", "PZEROn")
+#  The directives of the algorithms of the compression of a table (Sect. 10.3.3)
+const ALGORITHMKEY = Regex("^FZALG(OR|" * INDEXDIGITS * ")\$")
 #  The formats of the fields whose values are not ordered numbers
 const UNORDEREDFORMS = ("A", "L", "X")
 const VARIABLEFORM = r"^ *[0-9]*[PQ]"
@@ -55,7 +63,27 @@ function conform(::FITSv4, type::Type, cards::Cards, mankeys::AbstractDict)
 	verifyreference(cards)
 	verifyindexed(cards, mankeys)
 	verifydates(cards)
+	verifyexcluded(type, cards, mankeys)
 	verifyfields(type, cards, mankeys)
+end
+
+#  The keywords that a type of HDU does not have, and must not, since the keywords that the Standard defines are used only as it does (Sects. 4.4.1 and 4.4.2)
+excluded(::Type) = ()
+excluded(::Type{Primary}) = (EXTENSIONSIZES..., TABLEKEYWORDS..., GROUPKEYWORDS...)
+excluded(::Type{Image}) = (TABLEKEYWORDS..., GROUPKEYWORDS...)
+excluded(::Type{Random}) = TABLEKEYWORDS
+excluded(::Type{Table}) = ("THEAP", "TDIMn", GROUPKEYWORDS...)
+excluded(::Type{Bintable}) = ("TBCOLn", GROUPKEYWORDS...)
+excluded(type::Type, cards::Cards) = excluded(type)
+#  (a primary array whose GROUPS is T is warned about as that, and its counts with it, see `verifygroups`)
+excluded(::Type{Primary}, cards::Cards) = get(cards, "GROUPS", false) === true ? () : excluded(Primary)
+
+function verifyexcluded(type::Type, cards::Cards, mankeys::AbstractDict)
+	names = excluded(type, cards)
+	keys = unique(card.key for card in cards if indexed(card.key) in names)
+	isempty(keys) || @problem "$(listed(keys)) $(length(keys) == 1 ? "is a keyword" : "are keywords") that $(mandatory(type, mankeys).header) does not have " *
+		"(Sects. 4.4.1 and 4.4.2). $(length(keys) == 1 ? "It is read as it is" : "They are read as they are")."
+	nothing
 end
 
 #  The dates of the keywords that the table of types does not have (see `COMMONTYPES`) have the forms of DATE-OBS too
@@ -207,6 +235,21 @@ verifyfields(::Type{<:Union{Primary, Image, Random}}, cards::Cards, mankeys::Abs
 function verifyfields(type::Type{<:Union{Table, Bintable}}, cards::Cards, mankeys::AbstractDict)
 	verifylimits(type, cards, mankeys)
 	verifynamed(type, cards, mankeys)
+	verifydirectives(type, cards)
+end
+
+#  A directive of the compression names an algorithm of a table, and a number of rows (a value of another type is warned about with the types)
+verifydirectives(::Type, cards::Cards) = nothing
+function verifydirectives(::Type{Bintable}, cards::Cards)
+	for card in cards
+		value = card.value
+		occursin(ALGORITHMKEY, card.key) && value isa AbstractString && !(uppercase(strip(value)) in ZTABLEALGORITHMS) &&
+			@problem "$(card.key) is $(repr(value)), but the algorithms of a compressed table are $(listed(ZTABLEALGORITHMS)) (Sects. 10.3.3 and 10.3.5). It is read as it is."
+	end
+	rows = get(cards, "FZTILELN", 1)
+	rows isa Integer && !(rows isa Bool) && rows < 1 &&
+		@problem "FZTILELN is $rows, but it is a number of rows of a tile, which is 1 or more (Sect. 10.3.3). It is read as it is."
+	nothing
 end
 
 #  The heap of the table that was compressed is that of its variable-length arrays, and its offset is kept only if it has one (Sect. 10.3)

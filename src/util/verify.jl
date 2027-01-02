@@ -1091,21 +1091,11 @@ function verifymandatory(type::Type, cards::Cards, mankeys::AbstractDict, reskey
 	names = [endswith(entryname(entry), "n") ? "the $(entryname(entry))" : entryname(entry) for entry in list.ordered]
 	verifyorder(cards, ordered; section = get(list, :order, list.section), names = get(list, :names, join(names, ", ", ", and ")))
 	verifyfixed(cards, [ordered; others])
-	verifysequence(governing(), cards, list)
 	#  INHERIT is immediately after the mandatory keywords of an extension (Sect. 4.4.2.6 and Appendix K)
 	j = Base.findfirst("INHERIT", cards)
 	haskey(mankeys, "XTENSION") && !ismissing(j) && j != length(ordered) + 1 && @problem "INHERIT must be the keyword immediately after " *
 		"the mandatory keywords, keyword $(length(ordered) + 1) of this header (Sect. 4.4.2.6 and Appendix K), but it is keyword $j. " *
 		"It is read as it is."
-	nothing
-end
-
-#  The order of the keywords that are anywhere after those that are first, which only the standard requires
-verifysequence(::Standard, cards::Cards, list) = nothing
-function verifysequence(::FITSv4, cards::Cards, list)
-	places = [j for j in (Base.findfirst(key, cards) for key in list.sequence) if !ismissing(j)]
-	issorted(places) || @problem "$(join(list.sequence, ", ", ", and ")) are not in that order, which $(list.header) has them in " *
-		"($(list.section)). The cards are not reordered."
 	nothing
 end
 

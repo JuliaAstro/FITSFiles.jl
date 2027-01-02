@@ -1686,4 +1686,68 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			@test isempty(log) && length(hdus) == 3 && hdus[2].data.a == x && hdus[3].data == Int16[1, 2]
 		end
 	end
+
+	@testset "a keyword that a type of HDU does not have is warned about by :fitsv4" begin
+		image = written([HDU(Int16[], missing), HDU(Image, Int16[1 2; 3 4])])
+		table = written([HDU(Int16[], missing), HDU(Table, (a = Int32[1, 2],))])
+		bintable = written([HDU(Int16[], missing), HDU(Bintable, (a = Int32[1, 2],))])
+		cases = ((["PCOUNT", "GCOUNT"], primary(val("PCOUNT", 0), val("GCOUNT", 1))), (["TFIELDS"], primary(val("TFIELDS", 1))),
+			(["PTYPE1"], primary(str("PTYPE1", "a"))), (["TFORM1", "THEAP"], added(image, str("TFORM1", "1J"), val("THEAP", 0))),
+			(["GROUPS"], added(image, val("GROUPS", "F"))), (["THEAP", "TDIM1"], added(table, val("THEAP", 0), str("TDIM1", "(1)"))),
+			(["TBCOL1", "GROUPS"], added(bintable, val("TBCOL1", 1), val("GROUPS", "F"))))
+		for (keys, altered) in cases
+			message = join(repr.(keys), ", ") * (length(keys) == 1 ? " is a keyword" : " are keywords")
+			hdus, log = logged(altered; standard = :fitsv4)
+			@test occursin(message, log) && written(hdus; check = false) == altered
+			@test_throws "does not have" written(hdus)
+			for standard in (:cfitsio, :lenient)
+				@test !occursin("does not have", logged(altered; standard)[2])
+			end
+		end
+		#  the keywords of sizes are those of an extension, and of random groups
+		for bytes in (image, table, bintable, written([HDU(Random, (data = Float32[1 2; 3 4], a = [1.0f0, 2.0f0]))]))
+			@test !occursin("does not have", logged(bytes; standard = :fitsv4)[2])
+		end
+	end
+
+	@testset "the keywords of the time are reserved" begin
+		bytes = written([HDU(Int16[], missing), HDU(Image, Int16[1 2; 3 4])])
+		for (key, first_, second) in (("TIMESYS", "U&", "TC"), ("TREFPOS", "TOPO&", "CENTER"), ("TIMEUNIT", "&", "s"), ("TREFDIR", "RA,&", "DEC"),
+				("PLEPHEM", "DE4&", "05"), ("OBSORBIT", "http://a&", "/b"), ("TRPOS1", "TOPO&", "CENTER"), ("TRDIR1", "RA,&", "DEC"))
+			altered = added(bytes, str(key, first_), "CONTINUE  '$second'")
+			hdus, log = logged(altered; standard = :fitsv4)
+			@test occursin("The string of \"$key\" is continued with CONTINUE", log) && written(hdus; check = false) == altered
+			@test !occursin("continued with CONTINUE", logged(altered; standard = :cfitsio)[2])
+			@test isempty(logged(altered; standard = :lenient)[2])
+		end
+		altered = added(bytes, "OBSORBIT  'a'")
+		@test occursin("the record of \"OBSORBIT\" has none", logged(altered; standard = :fitsv4)[2])
+		@test isempty(logged(altered; standard = :cfitsio)[2])
+		@test isempty(logged(altered; standard = :lenient)[2])
+	end
+
+	@testset "a directive of the compression with a value that it does not take is warned about by :fitsv4" begin
+		bytes = written([HDU(Int16[], missing), HDU(Bintable, (a = Int32[1, 2],))])
+		for (image, message) in ((str("FZALGOR", "FOO"), "FZALGOR is \"FOO\""), (str("FZALG1", "PLIO_1"), "FZALG1 is \"PLIO_1\""),
+				(val("FZTILELN", 0), "FZTILELN is 0"), (val("FZTILELN", -5), "FZTILELN is -5"))
+			altered = added(bytes, image)
+			hdus, log = logged(altered; standard = :fitsv4)
+			@test occursin(message, log) && hdus[2].data.a == [1, 2] && written(hdus; check = false) == altered
+			for standard in (:cfitsio, :lenient)
+				@test !occursin(message, logged(altered; standard)[2])
+			end
+		end
+		for name in ("RICE_1", "GZIP_1", "GZIP_2", "NOCOMPRESS", "gzip_1")
+			@test isempty(logged(added(bytes, str("FZALGOR", name), str("FZALG1", name), val("FZTILELN", 1)); standard = :fitsv4)[2])
+		end
+	end
+
+	@testset "a ZFORMn or ZCTYPn beyond TFIELDS is warned about by :fitsv4" begin
+		bytes = written([HDU(Int16[], missing), HDU(ZTable, (a = Int32[1, 2], b = Int16[3, 4]); standard = :fitsv4)]; standard = :fitsv4)
+		altered = added(bytes, str("ZFORM3", "1J"), str("ZCTYP3", "GZIP_1"))
+		hdus, log = logged(altered; standard = :fitsv4)
+		@test occursin("\"ZFORM3\", \"ZCTYP3\" are beyond TFIELDS 2", log) && hdus[2].data.a == [1, 2]
+		@test written(hdus; check = false) == altered
+		@test isempty(logged(altered; standard = :lenient)[2])
+	end
 end

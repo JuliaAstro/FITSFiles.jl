@@ -32,6 +32,8 @@ const WCSTABLEAXISSTEMS = Dict("CTYPE" => ("CTYP", "CTY"), "CUNIT" => ("CUNI", "
     "CNAME" => ("CNA", "CNA"), "CRDER" => ("CRD", "CRD"), "CSYER" => ("CSY", "CSY"), "CZPHS" => ("CZPH", "CZP"), "CPERI" => ("CPER", "CPR"))
 #  The keywords of the reference position and direction of the time of a column, which override the global keywords
 const WCSTABLETIMEKEYS = Dict("TREFPOS" => "TRPOS", "TREFDIR" => "TRDIR")
+#  The keywords of the time, of the observation, and of a phase axis are reserved too (Sects. 9.2 to 9.6)
+union!(RESERVEDKEYS, keys(WCSTIMEKEYWORDS), keys(WCSOBSERVATIONKEYS), values(WCSTABLETIMEKEYS), ("CZPHS", "CPERI"))
 
 #  The keywords of the description that are shared by the two forms, since the name of a keyword is the same
 tableglobal(key::AbstractString, index::Integer) = begin

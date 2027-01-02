@@ -76,7 +76,7 @@ end
 
 #  The keywords of a compressed table that are mandatory besides those of its binary table (Sect. 10.3.1), which are anywhere in the header
 mandatory(::Type{ZTable}, mankeys::AbstractDict) = (header = "a compressed table", section = "Sect. 10.3.1",
-    ordered = (), others = ("ZTABLE", "ZNAXIS1", "ZNAXIS2", "ZTILELEN", "ZFORMn"), sequence = (), fixed = ("ZPCOUNT", "ZCTYPn"))
+    ordered = (), others = ("ZTABLE", "ZNAXIS1", "ZNAXIS2", "ZTILELEN", "ZFORMn"), fixed = ("ZPCOUNT", "ZCTYPn"))
 
 #  ZPCOUNT, the size of the heap of the table, which a table that has columns of arrays cannot be read without, is mandatory too (Sect. 10.3.1)
 function verifycompressed(cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)

@@ -34,7 +34,6 @@ table that are not changed are written as the bytes that they were read from.
 | HIERARCH keyword with lower case or dots | is read | is a warning, and is not written without `check = false` |
 | Mandatory keyword that is repeated (the first is used), index with a leading zero (`CRVAL01`) | is a warning | is a warning |
 | Another keyword with a value that is repeated, e.g., `OBJECT` | is read | is a warning |
-| `GROUPS`, `PCOUNT`, and `GCOUNT` of random groups not in the order of Table 12 | is read | is a warning |
 | `EXTVER`, `EXTLEVEL`, or `WCSAXES` that is not an integer, e.g., `1.0` or `'1'` | is that integer, with a warning | is that integer, with a warning |
 | `BLANK`, `DATAMIN`, or `DATAMAX` that is a word | is a warning, and is not used | is a warning, and is not used |
 | Integer of a header that an `Int64` does not hold, other than `BZERO`, `TZEROn`, and `PZEROn` | is a warning | is a warning |
@@ -95,6 +94,10 @@ table that are not changed are written as the bytes that they were read from.
 | `ZCTYPn = 'GZIP_2'`, which shuffles bytes, of a logical, bit, or character column | is read | is a warning |
 | Keyword such as `DATE-MAP` whose value has a date of another form than that of `DATE-OBS` | is read | is a warning |
 | `ZTENSION` other than `IMAGE` or `IUEIMAGE`, `ZSIMPLE = F` | is read | is a warning |
+| Keyword that a type of HDU does not have, e.g., `PCOUNT` in a primary header, or `TFIELDS` in an image | is read | is a warning |
+| `CONTINUE` after a keyword of the time, e.g., `TIMESYS` or `OBSORBIT` | is read | is a warning |
+| `FZALGOR` or `FZALGn` that is not an algorithm of a compressed table, `FZTILELN` less than 1 | is read | is a warning |
+| `ZFORMn` or `ZCTYPn` beyond `TFIELDS` | is read | is a warning |
 
 The mandatory keywords of each HDU must all be present, in order, and in fixed format (Sects. 4.4 and 7). A header without one that the data cannot be
 read without is an error. Other departures are warnings, and errors when written, unless `check = false`. The values of the columns of a table that are

@@ -413,7 +413,7 @@ verifycards!(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::Abs
     verifycommon(Bintable, cards, mankeys, reskeys)
 
 mandatory(::Type{Bintable}, mankeys::AbstractDict) = (header = "a BINTABLE extension", section = "Sect. 7.3.1", order = "Sects. 4.4.1.2 and 7.3.1",
-    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT" => 0, "GCOUNT" => 1, "TFIELDS" => (0 => "the table has no fields")), others = ("TFORMn",), sequence = ())
+    ordered = ("XTENSION", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT" => 0, "GCOUNT" => 1, "TFIELDS" => (0 => "the table has no fields")), others = ("TFORMn",))
 
 #  The keywords that are not in a BINTABLE extension, and the keywords of the fields (Sects. 7.3.1 and 7.3.2)
 function verifykeys(::Type{Bintable}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict)
