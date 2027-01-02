@@ -27,9 +27,9 @@ image (zfl), compressed table (ztab), and random groups (ran).
 
 | | CFITSIO | `:cfitsio` | `:fitsv4` | `:lenient` |
 |:--|--:|--:|--:|--:|
-| Reads the values as written | 545 | 594 | 1339 | 1339 |
+| Reads the values as written | 545 | 596 | 1341 | 1341 |
 | Reads other values | 116 | 46 | 76 | 76 |
-| Does not read | 1065 | 1086 | 311 | 311 |
+| Does not read | 1065 | 1084 | 309 | 309 |
 
 CFITSIO and all three standards agree on 838 of the 1726 files. The three tables that follow have the others.
 
@@ -83,8 +83,8 @@ CFITSIO and all three standards agree on 838 of the 1726 files. The three tables
 
 | The record | Keywords (HDU types) | CFITSIO | `:cfitsio` | `:fitsv4` | `:lenient` |
 |:--|:--|:--|:--|:--|:--|
-| `= ` with no value | `GCOUNT`, `PCOUNT` (ran); `NAXIS` (pri img); `NAXISn` (pri img tab bin heap ran); `TFIELDS` (tab); `TTYPEn` (zfl) | **other** | fails | fails | fails |
-| `= ` with no value | `BSCALE` (pri img ran); `THEAP` (zim); `TSCALn` (tab bin ztab) | **other** | reads ⚠ | reads ⚠ | reads |
+| `= ` with no value | `NAXIS` (pri img); `NAXISn` (pri img tab bin heap ran); `TFIELDS` (tab); `TTYPEn` (zfl) | **other** | fails | fails | fails |
+| `= ` with no value | `BSCALE` (pri img ran); `GCOUNT`, `PCOUNT` (ran); `THEAP` (zim); `TSCALn` (tab bin ztab) | **other** | reads ⚠ | reads ⚠ | reads |
 | `= ` with no value | `ZDITHER0` (zfl) | **other** | as CFITSIO ⚠ | **other** ⚠ | as CFITSIO |
 | no `= ` | `NAXIS` (pri img); `NAXISn` (pri img tab bin heap ran); `TTYPEn` (zfl) | **other** | fails | reads ⚠ | reads |
 | no `= ` | `TFIELDS` (tab) | **other** | **other** ⚠ | reads ⚠ | reads |

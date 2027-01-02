@@ -1,3 +1,5 @@
+using Logging: with_logger, NullLogger
+
 @testset "Random HDU" begin
 
     #  test Random (specific HDU) type
