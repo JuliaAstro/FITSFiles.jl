@@ -117,6 +117,8 @@ With `:cfitsio`, a file that CFITSIO does not open is an error when it is read, 
 
 Some keywords that are missing are read from what the file has, with a warning (`:lenient` gives none). Writing is then an error unless `check = false`.
 
+A `PCOUNT` or `GCOUNT` of random groups that has no value is found as a missing one is. CFITSIO reads it as 0. With neither count, `PCOUNT` is the number of the last `PTYPEn`, and `GCOUNT` is then found as below. With no `PTYPEn`, they are 0 and 1.
+
 - `PCOUNT` of random groups is the number that the size of the data fits, if only one does, or else the number of the last `PTYPEn` or 0, if the size fits it. Since the data are filled to 2880 bytes, the size says the number only if a parameter of all the groups is 2880 bytes or more. A small file that has parameters without `PTYPEn` is read with none, and its values are those of other places.
 - `GCOUNT` of random groups is the number that the size of the data fits, if only one does, or else the number of the groups up to the last byte that is not zero, so trailing groups that are all zero are not read.
 - With neither, `PCOUNT` is the number of the last `PTYPEn` or 0, and `GCOUNT` is 1.

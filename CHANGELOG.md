@@ -24,7 +24,9 @@
 - Of a `PCOUNT` or `GCOUNT` that random groups have twice with other values, that which the size of the data fits is read, or else that of the `PTYPEn`, and otherwise the first, with a warning. The first was read.
 - A blank value of a keyword that does not size the data, e.g., `PCOUNT`, `ZTILEn`, `PSCALn`, `ZBLANK`, or `THEAP`, is read with a warning as if the keyword were not there, and the `PCOUNT` of a table with a heap is that of its array descriptors. It was an error. With `:cfitsio`, a `ZTILELEN` that is a floating-point number or a string is read as CFITSIO reads it.
 - With `:fitsv4`, a mandatory keyword, or one of a compression, whose record is not of the standard, e.g., with a tab, is read with a warning. With `:fitsv4` and `:lenient`, a required integer that is a whole floating-point number or a string is read as the integer. These were errors.
-- A `PCOUNT` or `GCOUNT` that random groups do not have is found from the size of the data, the `PTYPEn`, or the last byte of the data, and a `ZNAMEi` of a parameter of `RICE_1` or `HCOMPRESS_1` is that of its place, with a warning. These were errors, or lost the parameter.
+- A `PCOUNT` or `GCOUNT` that random groups do not have, or that has no value (which CFITSIO reads as 0), is found from the size of the data, the `PTYPEn`, or the last byte of the data, and a `ZNAMEi` of a parameter of `RICE_1` or `HCOMPRESS_1` is that of its place, with a warning. These were errors, or lost the parameter.
+- With neither `PCOUNT` nor `GCOUNT`, the parameters of random groups are those of the `PTYPEn`, and the groups are then found from the size of the data. One group was read.
+- A `PCOUNT` or `GCOUNT` without a value in the cards that an HDU is made with is that of the data. It was an error.
 - A compressed table without a `ZCTYPn` is read, with a warning, and so are the other HDUs of its file. Its data are an error. The file was an error.
 - With `:cfitsio`, a compressed table without `ZPCOUNT`, and a compressed image of `RICE_1` or `HCOMPRESS_1` without `ZVAL1`, are errors, as CFITSIO has it. They were read.
 - With `:cfitsio`, an `IMAGE` extension with a `GCOUNT` of more than 1 is read as the image of its first group, with a warning, and a file whose last block is short is a warning.
@@ -145,7 +147,7 @@
 - A `TDIMn` of one dimension that has more elements than `TFORMn`, or than a variable-length array of its field, is a warning (Sect. 7.3.2), and the first is an error when written unless `check = false`. Only those of two or more dimensions were checked.
 - Compressed data of more bytes than the memory of the machine, and data of more bytes than a file can have, are an `ArgumentError`. A large `ZNAXISn` allocated the memory, and `NAXIS2 = 9223372036854775807` was an `InexactError`.
 - A `THEAP` that is not an integer is a warning, and is not used, if `PCOUNT` is 0, since there is no heap. The file could not be read.
-- A `PCOUNT`, `GCOUNT`, or `NAXIS1` without a value is an error that names it. It was a `TypeError`. A `THEAP` in random groups, an image, or a conforming extension, which have no heap, is not used. It could be an error.
+- A `PCOUNT`, `GCOUNT`, or `NAXIS1` without a value, which cannot be found from the data, is an error that names it. It was a `TypeError`. A `THEAP` in random groups, an image, or a conforming extension, which have no heap, is not used. It could be an error.
 - An `XTENSION`, `ZIMAGE`, `ZTABLE`, `ZSIMPLE`, `ZEXTEND`, `ZBLOCKED`, `ZTENSION`, `ZHECKSUM`, `ZDATASUM`, or `INHERIT` of a table that has another type than the standard gives it is a warning. It was not checked.
 - A header whose `END` keyword is followed by text is read, with a warning, as CFITSIO reads it. It had no `END`.
 - A `BLANK` that is not a value of the type of `BITPIX` is a warning. An HDU that has missing values and such a `BLANK` is an error that names it.

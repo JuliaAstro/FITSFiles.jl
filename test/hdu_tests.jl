@@ -903,4 +903,19 @@ blankable = ["PCOUNT", "THEAP", "TNULL1", "TNULL12", "ZTILE1", "ZDITHER0", "ZPCO
         @test length(take!(plain)) == 2880 && length(take!(summed)) == 2880
     end
 
+    @testset "a PCOUNT or GCOUNT without a value in the cards of an HDU that is made is that of the data" begin
+        written(hdu) = (io = IOBuffer(); write(io, [HDU(Primary), hdu]); take!(io))
+        counts = [Card("PCOUNT", missing), Card("GCOUNT", missing)]
+        for (type, data) in ((Image, Int16[1 2; 3 4]), (Bintable, (a = Int32[1, 2],)), (Bintable, (a = [Int32[1, 2], Int32[3]],)),
+                (Table, (a = Int32[1, 2],)))
+            for given in (counts[1:1], counts[2:2], counts)
+                @test written(HDU(type, data, given)) == written(HDU(type, data)) && ismissing(given[1].value)
+            end
+            @test written(HDU(data, [Card("XTENSION", String(rstrip(String(written(HDU(type, data))[2892:2899])))); counts])) ==
+                written(HDU(type, data))
+        end
+        @test HDU(Primary, Int16[1 2], counts).cards == HDU(Primary, Int16[1 2]).cards
+        @test HDU(Bintable, missing, counts).cards["GCOUNT"] == 1
+    end
+
 end

@@ -142,7 +142,7 @@ const SIZEFITS = "the number that the size of the data fits"
 const LASTNAMED = "the number of the last PTYPEn"
 const UNNAMED = "since there are no PTYPEn"
 const LASTFILLED = "the number of the groups up to the last byte of the data that is not zero"
-const ASCFITSIO = "as cfitsio reads it"
+const ASCFITSIO = "as cfitsio reads it when it is missing"
 
 #  The bytes of an element, and the elements of the array of a group, or nothing if BITPIX or the NAXISn do not say them
 function groupshape(mankeys::AbstractDict)
@@ -191,13 +191,16 @@ lastnamed(reskeys::AbstractDict) = min(maximum((something(tryparse(Int, m[1]), 0
     if !isnothing(m)); init = 0), MAXPTYPES)
 
 function supply!(mankeys::AbstractDict, key::AbstractString, count::Integer, reason::AbstractString)
-    @problem "$key is missing, but it is a mandatory keyword of random groups (Sect. 6.1.1, Table 12). It is read as $count, $reason."
+    @problem "$key is missing or has no value, but it is a mandatory keyword of random groups (Sect. 6.1.1, Table 12). It is read as $count, $reason."
     mankeys[key] = Int(count)
     true
 end
 
-#  The count of a header: nothing if the header does not have it, and missing if it is not a whole number
-headercount(mankeys::AbstractDict, key) = haskey(mankeys, key) ? something(wholenumber(mankeys[key]), missing) : nothing
+#  A count that has no value is as if it were not there, though cfitsio reads it as 0, with which the groups cannot be read
+uncounted(mankeys::AbstractDict, key) = ismissing(get(mankeys, key, missing))
+
+#  The count of a header: nothing if the header does not give it, and missing if it is not a whole number
+headercount(mankeys::AbstractDict, key) = uncounted(mankeys, key) ? nothing : something(wholenumber(mankeys[key]), missing)
 
 #  (a count that is not supplied is reported as missing by the verification of the mandatory keywords)
 function infer!(::Type{Random}, mankeys::AbstractDict, reskeys::AbstractDict, io::IO)
@@ -229,11 +232,12 @@ function groupsof(counts::AbstractUnitRange, size, blocks, io::IO)
     (clamp(cld(filledbytes(io, blocks), size), first(counts), last(counts)), LASTFILLED)
 end
 
-#  Neither count can be found from the other, so the parameters are those that are named, and there is one group
+#  Neither count is there, so the parameters are those that are named, and the groups are found as they are with that number of parameters. With no
+#  parameters that are named, there is one group
 function infer!(mankeys::AbstractDict, ::Nothing, ::Nothing, reskeys, shape, io::IO)
     named = lastnamed(reskeys)
     supply!(mankeys, "PCOUNT", named, named > 0 ? LASTNAMED : UNNAMED)
-    supply!(mankeys, "GCOUNT", 1, ASCFITSIO)
+    named > 0 ? infer!(mankeys, named, nothing, reskeys, shape, io) : supply!(mankeys, "GCOUNT", 1, ASCFITSIO)
 end
 
 #  The counts of the data that are written, which are those of the bytes that were read, or of the values in memory
@@ -275,20 +279,24 @@ end
 recall!(cards::Cards, mankeys::AbstractDict, source::LazyArray) = recall!(cards, mankeys, source.format)
 recall!(cards::Cards, mankeys::AbstractDict, ::Nothing) = mankeys
 
+#  The card of a count that has no value, which is given that of the data when they are written
+supply(card::Card, counts::AbstractDict) = countless(card) ? Card(card.key, counts[card.key], card.comment) : card
+
 #  The copy of a count that the data were not read with is left out
 function recounted(::Type{Random}, cards::Cards, format::DataFormat)
-    counts = Dict(key => count for (key, count) in zip(GROUPCOUNTS, (format.param, format.group)) if count in countcopies(cards, key))
-    Card{<:Any}[card for card in cards
-        if !haskey(counts, card.key) || commentary(card) || isequal(wholenumber(card.value), counts[card.key])]
+    counts = Dict(zip(GROUPCOUNTS, (format.param, format.group)))
+    copied = filter(((key, count),) -> count in countcopies(cards, key), counts)
+    Card{<:Any}[supply(card, counts) for card in cards
+        if !haskey(copied, card.key) || commentary(card) || isequal(wholenumber(card.value), copied[card.key])]
 end
 
 function recount!(::Type{Random}, cards::Cards, mankeys::AbstractDict, reskeys::AbstractDict, data)
     recall!(cards, mankeys, lazysource(data))
-    all(key -> haskey(mankeys, key), GROUPCOUNTS) && return nothing
+    any(key -> uncounted(mankeys, key), GROUPCOUNTS) || return nothing
     format = countformat(lazysource(data), data, mankeys, reskeys)
     for (key, count) in zip(GROUPCOUNTS, (format.param, format.group))
-        haskey(mankeys, key) && continue
-        @problem "$key is missing, but it is a mandatory keyword of random groups (Sect. 6.1.1, Table 12)."
+        uncounted(mankeys, key) || continue
+        @problem "$key is missing or has no value, but it is a mandatory keyword of random groups (Sect. 6.1.1, Table 12)."
         mankeys[key] = count
     end
 end
@@ -1044,7 +1052,7 @@ is the number of groups, `(GCOUNT,)`.
 function Base.size(hdu::HDU{Random})
     cards, groups = getfield(hdu, :cards), tally(getfield(hdu, :data))
     #  (a GCOUNT that is given twice is that of the data)
-    (groups in countcopies(cards, "GCOUNT") ? groups : keyvalue(cards, "GCOUNT", groups), datasize(cards, 2)...)
+    (groups in countcopies(cards, "GCOUNT") ? groups : coalesce(keyvalue(cards, "GCOUNT", groups), groups), datasize(cards, 2)...)
 end
 
 #  The random groups that are read from a file, memory-mapped (see `mapdata`), whose data are a named tuple of the parameters and the array of a

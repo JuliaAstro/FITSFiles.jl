@@ -198,10 +198,13 @@ end
 
 HDU(cards::Cards; kwds...) = HDU(missing, cards; kwds...)
 
-#  A copy of the cards that are given, as a list that cards of any type can be put in
+#  Whether the card is a PCOUNT or a GCOUNT that has no value
+countless(card::Card) = card.key in EXTENSIONSIZES && !commentary(card) && ismissing(card.value)
+
+#  A copy of the cards that are given, as a list that cards of any type can be put in, without a count that has no value, which is that of the data
 cardlist(::Missing) = Card[]
-cardlist(card::Card) = Card[card]
-cardlist(cards::Cards) = Vector{Card}(cards)
+cardlist(card::Card) = cardlist(Card[card])
+cardlist(cards::Cards) = filter!(!countless, Vector{Card}(cards))
 
 function HDU(type::Type, ::Missing = missing, cards::C = missing; wcs = nothing, kwds...) where
 	C <: Union{Card, Vector{<:Card{<:Any}}, Missing}

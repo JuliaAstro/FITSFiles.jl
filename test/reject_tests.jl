@@ -225,11 +225,16 @@ using Logging: with_logger, NullLogger
     end
 
     @testset "random groups without PCOUNT and GCOUNT" begin
-        #  neither count says the other, so the parameters are those of the PTYPEn, and there is one group, as CFITSIO reads it
+        #  the parameters are those of the PTYPEn, and the groups are then found from the size of the data
         file = groups(3, 2, 3; missing_ = ("PCOUNT", "GCOUNT"))
         hdus = @test_logs (:warn, r"PCOUNT is missing") (:warn, r"GCOUNT is missing") match_mode = :any fits(IOBuffer(file))
-        @test size(hdus[1]) == (1, 3) && hdus[1].data == reading(groups(1, 2, 3))[1].data
+        @test size(hdus[1]) == (3, 3) && hdus[1].data == reading(groups(3, 2, 3))[1].data
         @test rewritten(hdus; check = false) == file
+        #  with no PTYPEn, there are no parameters and one group, as CFITSIO reads it
+        unnamed = groups(3, 2, 3; named = false, missing_ = ("PCOUNT", "GCOUNT"))
+        hdus = @test_logs (:warn, r"PCOUNT is missing") (:warn, r"It is read as 1, as cfitsio reads it") match_mode = :any fits(IOBuffer(unnamed))
+        @test size(hdus[1]) == (1, 3)
+        @test rewritten(hdus; check = false) == unnamed
         #  data that do not fit the size, and no count that does
         @test_throws "PCOUNT is missing" reading(groups(1440, 2, 3; missing_ = ("PCOUNT",))[1:2880+2880])
     end
