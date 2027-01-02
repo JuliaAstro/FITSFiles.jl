@@ -98,6 +98,7 @@ table that are not changed are written as the bytes that they were read from.
 | `CONTINUE` after a keyword of the time, e.g., `TIMESYS` or `OBSORBIT` | is read | is a warning |
 | `FZALGOR` or `FZALGn` that is not an algorithm of a compressed table, `FZTILELN` less than 1 | is read | is a warning |
 | `ZFORMn` or `ZCTYPn` beyond `TFIELDS` | is read | is a warning |
+| Leading space in a date, `TREFPOS`, `TREFDIR`, `TIMEUNIT`, or `TIMESYS` | is read | is a warning |
 | Column `ZSCALE` or `ZZERO` of another format than one `E` or `D`, `ZBLANK` than one integer, `NULL_PIXEL_MASK` than arrays of integers | is read | is a warning |
 
 The mandatory keywords of each HDU must all be present, in order, and in fixed format (Sects. 4.4 and 7). A header without one that the data cannot be

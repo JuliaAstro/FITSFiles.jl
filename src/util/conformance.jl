@@ -53,6 +53,8 @@ const IMAGENAMES = ("IMAGE", "IUEIMAGE")
 
 #  A keyword that begins with DATE, and a value that has a date in it (Sect. 4.4.2.2)
 const DATEPREFIX = "DATE"
+#  The keywords of the time, besides TIMESYS and the dates, whose values have a form or are of a list (Sect. 9)
+const TIMEFORMKEYS = ("TREFPOS", "TREFDIR", "TIMEUNIT")
 const DATENUMBER = "[0-9]+"
 const DATEMARK = "[-/]"
 const DATELIKE = Regex(join((DATENUMBER, DATENUMBER, DATENUMBER), DATEMARK))
@@ -79,6 +81,7 @@ function conform(::FITSv4, type::Type, cards::Cards, mankeys::AbstractDict)
 	verifyreference(cards)
 	verifyindexed(cards, mankeys)
 	verifydates(cards)
+	verifyspaces(cards)
 	verifyexcluded(type, cards, mankeys)
 	verifyfields(type, cards, mankeys)
 end
@@ -100,6 +103,16 @@ function verifyexcluded(type::Type, cards::Cards, mankeys::AbstractDict)
 	isempty(keys) || @problem "$(listed(keys)) $(length(keys) == 1 ? "is a keyword" : "are keywords") that $(mandatory(type, mankeys).header) does not have " *
 		"(Sects. 4.4.1 and 4.4.2). $(length(keys) == 1 ? "It is read as it is" : "They are read as they are")."
 	nothing
+end
+
+#  A leading space is significant (Sect. 4.2.1), so a date, or a value of the time, that begins with one does not have the form of its keyword
+function verifyspaces(cards::Cards)
+	for card in cards
+		value = card.value
+		value isa AbstractString && startswith(value, ' ') &&
+			(card.key in TIMEFORMKEYS || startswith(card.key, DATEPREFIX) && occursin(DATELIKE, value)) || continue
+		@problem "$(card.key) is $(repr(value)), which begins with a space, and leading spaces are significant (Sect. 4.2.1). It is read as it is."
+	end
 end
 
 #  The dates of the keywords that the table of types does not have (see `COMMONTYPES`) have the forms of DATE-OBS too
@@ -163,8 +176,8 @@ end
 #  The time scale is one of Table 30, and the barycenter is used with TDB or TCB (Sects. 9.2.1 and 9.2.3)
 function verifyscale(cards::Cards)
 	given = stringcard(cards, "TIMESYS")
-	isnothing(given) || !isnothing(timescale(given)) ||
-		@warn "TIMESYS is $(repr(given)), which is not a time scale of Table 30, as that of a header should be (Sect. 9.2.1). It is read as it is."
+	isnothing(given) || !isnothing(timescale(given)) && !startswith(cards["TIMESYS"], ' ') ||
+		@warn "TIMESYS is $(repr(cards["TIMESYS"])), which is not a time scale of Table 30, as that of a header should be (Sect. 9.2.1). It is read as it is."
 	position = stringcard(cards, "TREFPOS")
 	scale = something(timescale(something(given, "UTC")), "UTC")
 	!isnothing(position) && startswith(position, BARYCENTRE) && !(scale in BARYCENTRESCALES) &&

@@ -1778,4 +1778,26 @@ written(hdus; kwds...) = (io = IOBuffer(); write(io, hdus; kwds...); take!(io))
 			end
 		end
 	end
+
+	@testset "a leading space in a date or a value of the time is warned about by :fitsv4" begin
+		for (key, value, message) in (("DATE", " 2020-01-01", "begins with a space"), ("DATE-OBS", " 2020-01-01T12:00:00", "begins with a space"),
+				("DATE-END", " 31/12/99", "begins with a space"), ("DATEREF", " 2020-01-01", "begins with a space"), ("DATEXYZ", " 2020-01-01", "begins with a space"),
+				("TREFPOS", " TOPOCENTER", "begins with a space"), ("TREFDIR", " RA,DEC", "begins with a space"), ("TIMEUNIT", " s", "begins with a space"),
+				("TIMESYS", " UTC", "is not a time scale"))
+			bytes = primary(str(key, value))
+			hdus, log = logged(bytes; standard = :fitsv4)
+			@test occursin("$key is \"$value\", which $message", log)
+			@test written(hdus; check = false) == bytes
+			for standard in (:cfitsio, :lenient)
+				@test isempty(logged(bytes; standard)[2])
+			end
+			@test isempty(logged(primary(str(key, lstrip(value))); standard = :fitsv4)[2])
+		end
+		#  a text that has no date in it may begin with a space, and so may other strings
+		@test isempty(logged(primary(str("DATEXYZ", " none"), str("OBJECT", " M31")); standard = :fitsv4)[2])
+		#  TIMESYS, which only should be a time scale of Table 30, does not stop a write
+		@test_throws "begins with a space" written(logged(primary(str("DATE", " 2020-01-01")); standard = :fitsv4)[1])
+		bytes = primary(str("TIMESYS", " UTC"))
+		@test (@test_logs (:warn, r"^TIMESYS") match_mode = :any written(logged(bytes; standard = :fitsv4)[1])) == bytes
+	end
 end
