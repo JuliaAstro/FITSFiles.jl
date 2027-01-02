@@ -226,8 +226,8 @@
         rpad(join(rpad.(vcat(cards, ["END"]), 80)), 2880) * String(vcat(data, zeros(UInt8, nfill)))
     end
     reading(bytes; kwds...) = read(IOBuffer(bytes), HDU; scale = false, kwds...)
-    #  the files that are read are not all standard, so the HDUs are written with the check turned off, as they are read (see `problem`)
-    written(hdu; check = false) = (buffer = IOBuffer(); write(buffer, hdu; check); take!(buffer))
+    #  the files that are read are not all standard, so the HDUs are written with strict = false, as they are read (see `problem`)
+    written(hdu; strict = false) = (buffer = IOBuffer(); write(buffer, hdu; strict); take!(buffer))
 
     ####    Test the verification of the header of a primary HDU (Sects. 3.3, 4.4.1, and 4.4.1.1)    ####
 
@@ -289,7 +289,7 @@
         @test ismissing(reading(filebytes(nogroups, UInt8[])).data)
 
         #  the mandatory keywords of an extension are the first keywords, in order and in fixed format (Sect. 4.4.1.2), and a PCOUNT or GCOUNT that is missing
-        #  is read as 0 or 1, which is an error when the HDU is written, unless the check is turned off
+        #  is read as 0 or 1, which is an error when the HDU is written, unless strict is false
         xtension, pcount, gcount = "XTENSION= 'FOREIGN '", kw("PCOUNT", 0), kw("GCOUNT", 1)
         ordered = [xtension, kw("BITPIX", 16), kw("NAXIS", 0), pcount, gcount]
         @test_logs written(reading(filebytes(ordered, UInt8[])))
@@ -302,7 +302,7 @@
             bytes = filebytes(cards, UInt8[])
             hdu = @test_logs (:warn, pattern) reading(bytes; standard = :fitsv4)
             @test hdu isa HDU{Conform}
-            @testthrows ArgumentError pattern written(hdu; check = true)
+            @testthrows ArgumentError pattern written(hdu; strict = true)
             @test @test_logs((:warn, pattern), written(hdu)) == codeunits(bytes)
         end
 
@@ -730,14 +730,14 @@ end
         @test scaledreading(written(hdu); scale = false).data == Int16[0, 1, -8]
         hdu.data .= Float32[11.2, 11.3, -10.0]
         @test_throws ArgumentError("The value 11.2 cannot be stored as Int16 data with BSCALE 2.5 and BZERO 10.0: the " *
-            "nearest stored value, 0, is the value 10.0. Use check = false to write the stored value.") written(hdu; check = true)
-        @test_throws ArgumentError writtenwith(hdu; check = true)
-        #  the nearest stored values are written if the check is bypassed
-        @test scaledreading(writtenwith(hdu; check = false)).data == Float32[10, 12.5, -10]
-        @test scaledreading(writtenwith(hdu; check = false); scale = false).data == Int16[0, 1, -8]
-        #  the check does not change the data that are read, or the undefined values
+            "nearest stored value, 0, is the value 10.0. Use strict = false to write the stored value.") written(hdu; strict = true)
+        @test_throws ArgumentError writtenwith(hdu; strict = true)
+        #  the nearest stored values are written if strict is false
+        @test scaledreading(writtenwith(hdu; strict = false)).data == Float32[10, 12.5, -10]
+        @test scaledreading(writtenwith(hdu; strict = false); scale = false).data == Int16[0, 1, -8]
+        #  a strict write does not change the data that are read, or the undefined values
         for (name, (bytes, type)) in cases
-            @test writtenwith(scaledreading(bytes); check = false) == writtenwith(scaledreading(bytes))
+            @test writtenwith(scaledreading(bytes); strict = false) == writtenwith(scaledreading(bytes))
         end
         #  floating-point data of another type are checked to the precision of the type of the HDU
         header = scaledreading(filebytes(simple(-32), bytesof(Float32[1.5, 2, 3])))
@@ -745,8 +745,8 @@ end
         values = HDU{Primary}(cards, Float64[1.1, 2.0, 3.5])
         @test scaledreading(written(values); scale = false).data == Float32[1.1, 2.0, 3.5]
         values = HDU{Primary}(cards, Float64[1.1, 1e300, 3.5])
-        @test_throws r"The value 1.0e300 cannot be stored as Float32 data with BSCALE 1.0 and BZERO 0.0" written(values; check = true)
-        @test scaledreading(writtenwith(values; check = false); scale = false).data == Float32[1.1, Inf, 3.5]
+        @test_throws r"The value 1.0e300 cannot be stored as Float32 data with BSCALE 1.0 and BZERO 0.0" written(values; strict = true)
+        @test scaledreading(writtenwith(values; strict = false); scale = false).data == Float32[1.1, Inf, 3.5]
 
         #  the undefined values are the BLANK, and are written as it
         bytes = filebytes([primary; kw("BSCALE", 2.5); kw("BLANK", -32768)], bytesof(Int16[-5, -32768, 300]))
@@ -768,8 +768,8 @@ end
         #  a value that is not undefined is not the stored value of BLANK, which is read as missing, so the value would be lost (Sect. 4.4.2.5)
         hdu = HDU(Primary, Union{Int16, Missing}[1, missing, 5], Card{<:Any}[Card("BLANK", 5)])
         @test_throws ArgumentError("The value 5 is the undefined value (BLANK 5), so it would be read as missing. Use missing for an undefined " *
-            "value, or check = false to write the value.") written(hdu; check = true)
-        @test isequal(scaledreading(written(hdu; check = false)).data, Union{Int16, Missing}[1, missing, missing])
+            "value, or strict = false to write the value.") written(hdu; strict = true)
+        @test isequal(scaledreading(written(hdu; strict = false)).data, Union{Int16, Missing}[1, missing, missing])
 
         #  a value that does not have a stored value is an error
         hdu = scaledreading(withcards(kw("BSCALE", 2.5), kw("BZERO", 10)))

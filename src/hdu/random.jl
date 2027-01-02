@@ -629,7 +629,7 @@ function Base.write(io::IO, ::Type{Random}, data::Missing, format::DataFormat, f
 end
 
 function Base.write(io::IO, ::Type{Random}, data::Union{AbstractArray, NamedTuple},
-    format::DataFormat, fields::Vector{RandomField}; check::Bool = true, blocks::Bool = true, kwds...)
+    format::DataFormat, fields::Vector{RandomField}; strict::Bool = true, blocks::Bool = true, kwds...)
 
     #  Write data array
     N = format.group
@@ -650,11 +650,11 @@ function Base.write(io::IO, ::Type{Random}, data::Union{AbstractArray, NamedTupl
         scaled = .!isnothing.(scaled)
         #  The groups are written a block at a time if the stored values of all of the fields are known from their types (`blocks` is false to write
         #  them a group at a time, which is the same file)
-        stores = blocks ? groupstores(data, fields, positions, scaled, format, check) : nothing
+        stores = blocks ? groupstores(data, fields, positions, scaled, format, strict) : nothing
         if isnothing(stores)
-            writegroups!(io, data, fields, positions, format, scaled, check, 1:N)
+            writegroups!(io, data, fields, positions, format, scaled, strict, 1:N)
         else
-            writegroups(io, data, fields, positions, format, stores, scaled, check)
+            writegroups(io, data, fields, positions, format, stores, scaled, strict)
         end
         #  Pad last block with zeros
         padblock(io, format)
@@ -662,13 +662,13 @@ function Base.write(io::IO, ::Type{Random}, data::Union{AbstractArray, NamedTupl
 end
 
 #  The groups `groups` are written a group at a time: the stored values of each parameter, and then those of the array
-function writegroups!(io::IO, data, fields, positions, format::DataFormat, scaled, check::Bool, groups)
+function writegroups!(io::IO, data, fields, positions, format::DataFormat, scaled, strict::Bool, groups)
     for j in groups
         for (k, field) in enumerate(fields[1:format.param])
-            write(io, hton(storedparam(getparam(data, field, j, positions[k]), field, k, j; check,
+            write(io, hton(storedparam(getparam(data, field, j, positions[k]), field, k, j; strict,
                 scaled = scaled[k])))
         end
-        stored = storedgroup(getgroup(data, fields[end], j, format), fields[end], j; check,
+        stored = storedgroup(getgroup(data, fields[end], j, format), fields[end], j; strict,
             scaled = scaled[end])
         #  The undefined values are written as BLANK, or NaN for floating-point data
         write(io, hton.(unsetmissing(stored, fields[end].miss, fields[end].type)))
@@ -683,17 +683,17 @@ struct Storing{K, T, S, Z, M}
     scale::S
     zero::Z
     miss::M
-    check::Bool
+    strict::Bool
     keys::Tuple{String, String}
 end
-Storing{K}(::Type{T}, field::RandomField, check::Bool, keys = ("BSCALE", "BZERO")) where {K, T} =
-    Storing{K, T, typeof(field.scale), typeof(field.zero), typeof(field.miss)}(field.scale, field.zero, field.miss, check, keys)
+Storing{K}(::Type{T}, field::RandomField, strict::Bool, keys = ("BSCALE", "BZERO")) where {K, T} =
+    Storing{K, T, typeof(field.scale), typeof(field.zero), typeof(field.miss)}(field.scale, field.zero, field.miss, strict, keys)
 
 #  The stored value of the value of a parameter, which cannot be missing (see `storedparam`)
 storeparamvalue(::Storing{:direct}, x) = x
 storeparamvalue(::Storing{:offset, T}, x) where T = offsetvalue(x, T)
 function storeparamvalue(store::Storing{:convert, T}, x) where T
-    value = storedvalue(x, T, store.scale, store.zero, store.miss, store.check; keys = store.keys)
+    value = storedvalue(x, T, store.scale, store.zero, store.miss, store.strict; keys = store.keys)
     value isa Missing ? throw(ArgumentError("A parameter that is missing cannot be written.")) : value
 end
 
@@ -701,53 +701,53 @@ end
 storearrayvalue(::Storing{:direct}, x) = x
 function storearrayvalue(store::Storing{:blank, T}, x) where T
     x isa Missing && return undefinedvalue(T, store.miss)
-    store.check && store.miss isa Integer && x == store.miss && throw(blankerror(x, x, store.miss, "BLANK"))
+    store.strict && store.miss isa Integer && x == store.miss && throw(blankerror(x, x, store.miss, "BLANK"))
     x
 end
 function storearrayvalue(store::Storing{:offset, T}, x) where T
     value = offsetvalue(x, T)
     value isa Missing && return undefinedvalue(T, store.miss)
-    store.check && store.miss isa Integer && value isa Integer && value == store.miss && throw(blankerror(x, value, store.miss, "BLANK"))
+    store.strict && store.miss isa Integer && value isa Integer && value == store.miss && throw(blankerror(x, value, store.miss, "BLANK"))
     value
 end
 function storearrayvalue(store::Storing{:convert, T}, x) where T
-    value = storedvalue(x, T, store.scale, store.zero, store.miss, store.check)
+    value = storedvalue(x, T, store.scale, store.zero, store.miss, store.strict)
     value isa Missing ? undefinedvalue(T, store.miss) : value
 end
 
 #  The stores of the parameters and the array of the groups, or nothing if the values of a field are not of the types that give them
-function groupstores(data, fields, positions, scaled, format::DataFormat, check::Bool)
+function groupstores(data, fields, positions, scaled, format::DataFormat, strict::Bool)
     P = format.param
     types = grouptypes(data, fields, positions, format)
     isnothing(types) && return nothing
-    params = Any[paramstoring(types[k], fields[k], k, scaled[k], check) for k = 1:P]
-    array = arraystoring(types[end], fields[end], scaled[end], check)
+    params = Any[paramstoring(types[k], fields[k], k, scaled[k], strict) for k = 1:P]
+    array = arraystoring(types[end], fields[end], scaled[end], strict)
     (any(isnothing, params) || isnothing(array)) ? nothing : (params, array)
 end
 
 #  The kind of the store of a parameter of values of the type `V`, which are those of the type of BITPIX (not scaled), or those of the offset convention, or the
 #  physical values of the scale and the zero, which are not missing (see `storedparam`)
-function paramstoring(::Type{V}, field::RandomField, k::Integer, scaled::Bool, check::Bool) where V
+function paramstoring(::Type{V}, field::RandomField, k::Integer, scaled::Bool, strict::Bool) where V
     T = field.type
-    V === T && !scaled && return Storing{:direct}(T, field, check)
-    V === offsettype(T, field.scale, field.zero) && return Storing{:offset}(T, field, check)
-    (V <: Real && field.scale != 0) ? Storing{:convert}(T, field, check, ("PSCAL$k", "PZERO$k")) : nothing
+    V === T && !scaled && return Storing{:direct}(T, field, strict)
+    V === offsettype(T, field.scale, field.zero) && return Storing{:offset}(T, field, strict)
+    (V <: Real && field.scale != 0) ? Storing{:convert}(T, field, strict, ("PSCAL$k", "PZERO$k")) : nothing
 end
 
 #  The kind of the store of the array of values of the type `V` (see `storedvalues`)
-function arraystoring(::Type{V}, field::RandomField, scaled::Bool, check::Bool) where V
+function arraystoring(::Type{V}, field::RandomField, scaled::Bool, strict::Bool) where V
     T = field.type
     kind = nonmissingtype(V)
     kind <: Real || return nothing
     offset = offsettype(T, field.scale, field.zero)
     if !isnothing(offset) && kind == offset
-        Storing{:offset}(T, field, check)
+        Storing{:offset}(T, field, strict)
     elseif scaled || kind != T
-        Storing{:convert}(T, field, check)
+        Storing{:convert}(T, field, strict)
     elseif Missing <: V
-        Storing{:blank}(T, field, check)
+        Storing{:blank}(T, field, strict)
     else
-        Storing{:direct}(T, field, check)
+        Storing{:direct}(T, field, strict)
     end
 end
 
@@ -799,7 +799,7 @@ end
 #  The groups are written `block` bytes at a time: the values of the parameters and the array of each group are put in a block, in the order of the
 #  file (Sect. 6.2), which is the inverse of `readgroups`. The groups of a block that has a value that cannot be stored are written a group at a time, which
 #  is the error, or the file, of the groups that are not written in blocks.
-function writegroups(io::IO, data, fields, positions, format::DataFormat, stores, scaled, check::Bool; block::Integer = GROUPBLOCKBYTES)
+function writegroups(io::IO, data, fields, positions, format::DataFormat, stores, scaled, strict::Bool; block::Integer = GROUPBLOCKBYTES)
     P, G, shape = format.param, format.group, format.shape
     T = fields[end].type
     L = P + prod(shape)
@@ -815,7 +815,7 @@ function writegroups(io::IO, data, fields, positions, format::DataFormat, stores
             e isa Union{ArgumentError, MethodError, InexactError, OverflowError, DomainError} || rethrow()
             false
         end
-        filled ? write(io, buffer) : writegroups!(io, data, fields, positions, format, scaled, check, first:first + m - 1)
+        filled ? write(io, buffer) : writegroups!(io, data, fields, positions, format, scaled, strict, first:first + m - 1)
     end
 end
 
@@ -828,7 +828,7 @@ function fillgroups!(buffer::Matrix, data::NamedTuple, fields, positions, format
         storeparam!(buffer, k, column isa ScaledArray ? parent(column) : column, ndims(column) > 1 ? fields[k].index : 1, first, params[k])
     end
     values = data[end] isa ScaledArray ? parent(data[end]) : data[end]
-    array isa Storing{:convert} && warninexact(fields[end].type, array.scale, array.zero; check = array.check)
+    array isa Storing{:convert} && warninexact(fields[end].type, array.scale, array.zero; strict = array.strict)
     storearray!(buffer, reshape(values, G, :), P, first, array)
 end
 function fillgroups!(buffer::Matrix, data::AbstractVector{<:Union{Tuple, NamedTuple}}, fields, positions, format::DataFormat, stores, first::Integer)
@@ -837,7 +837,7 @@ function fillgroups!(buffer::Matrix, data::AbstractVector{<:Union{Tuple, NamedTu
     for k = 1:P
         storeparam!(buffer, k, data, first, Val(positions[k]), fields[k].index, params[k])
     end
-    array isa Storing{:convert} && warninexact(fields[end].type, array.scale, array.zero; check = array.check)
+    array isa Storing{:convert} && warninexact(fields[end].type, array.scale, array.zero; strict = array.strict)
     for i = 1:size(buffer, 2)
         storearray!(buffer, i, last(data[first + i - 1]), P, array)
     end
@@ -907,7 +907,7 @@ end
 
 #  The stored value of the value of a parameter, which is the value as it is if it is of the type of BITPIX, and
 #  otherwise is the value without PZEROn and PSCALn (see `storedvalue`), or the value of the offset convention.
-function storedparam(value, field::RandomField, k::Integer, j::Integer; check::Bool = true,
+function storedparam(value, field::RandomField, k::Integer, j::Integer; strict::Bool = true,
     scaled::Bool = false)
 
     typeof(value) == field.type && !scaled && return value
@@ -916,19 +916,19 @@ function storedparam(value, field::RandomField, k::Integer, j::Integer; check::B
     field.scale == 0 && throw(ArgumentError(
         "The parameter $(field.name) of group $j cannot be written as a stored value, since its PSCAL$k is 0."))
     try
-        storedvalue(value, field.type, field.scale, field.zero, field.miss, check; keys = ("PSCAL$k", "PZERO$k"))
+        storedvalue(value, field.type, field.scale, field.zero, field.miss, strict; keys = ("PSCAL$k", "PZERO$k"))
     catch e
         e isa ArgumentError ? throw(storeerror(e, field, j)) : rethrow()
     end
 end
 
 #  The stored values of the values of the array of a group (see `storedvalues`).
-function storedgroup(values::AbstractArray, field::RandomField, j::Integer; check::Bool = true,
+function storedgroup(values::AbstractArray, field::RandomField, j::Integer; strict::Bool = true,
     scaled::Bool = false)
 
     try
         storedvalues(scaled ? ScaledArray(values, field.scale, field.zero) : values, field.type, field.scale, field.zero,
-            field.miss; check)
+            field.miss; strict)
     catch e
         e isa ArgumentError ? throw(storeerror(e, field, j)) : rethrow()
     end

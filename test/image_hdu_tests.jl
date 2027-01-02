@@ -321,8 +321,8 @@
             rpad(join(rpad.(vcat(cards, ["END"]), 80)), 2880) * String(vcat(data, zeros(UInt8, nfill)))
         end
         reading(bytes; kwds...) = read(IOBuffer(bytes), HDU; scale = false, kwds...)
-        #  the files that are read are not all standard, so the HDUs are written with the check turned off, as they are read (see `problem`)
-        written(hdu; check = false) = (buffer = IOBuffer(); write(buffer, hdu; check); take!(buffer))
+        #  the files that are read are not all standard, so the HDUs are written with strict = false, as they are read (see `problem`)
+        written(hdu; strict = false) = (buffer = IOBuffer(); write(buffer, hdu; strict); take!(buffer))
 
         xtension, bitpix, naxis, naxis1 = "XTENSION= 'IMAGE   '", kw("BITPIX", 16), kw("NAXIS", 1), kw("NAXIS1", 3)
         pcount, gcount = kw("PCOUNT", 0), kw("GCOUNT", 1)
@@ -382,7 +382,7 @@
             hdu = @test_logs (:warn, message) reading(bytes; standard = :fitsv4)
             @test hdu isa HDU{Conform} && hdu.data == Int16.(1:n)
             @test @test_logs((:warn, message), written(hdu)) == codeunits(bytes)
-            @testthrows ArgumentError "an IMAGE extension has PCOUNT 0 and GCOUNT 1" written(hdu; check = true)
+            @testthrows ArgumentError "an IMAGE extension has PCOUNT 0 and GCOUNT 1" written(hdu; strict = true)
         end
         #  and an HDU that is made as an IMAGE extension has the PCOUNT and the GCOUNT of one
         @test_throws ArgumentError("PCOUNT must be the integer 0, but its value is 4.") HDU(Image, Int16[1 2], Card{<:Any}[Card("PCOUNT", 4)])
@@ -472,7 +472,7 @@ end
         bytesof(values) = collect(reinterpret(UInt8, hton.(values)))
         #  an HDU that is read, which has the data scaled unless scale is false, and the bytes of an HDU that is written
         reading(bytes; kwds...) = read(IOBuffer(bytes), HDU; kwds...)
-        written(hdu; check = false, kwds...) = (buffer = IOBuffer(); write(buffer, hdu; check, kwds...); take!(buffer))
+        written(hdu; strict = false, kwds...) = (buffer = IOBuffer(); write(buffer, hdu; strict, kwds...); take!(buffer))
         #  the cards of the header of an IMAGE extension of an array of one axis, and the cards that follow them
         header(bitpix = 16, n = 3, extra...) = ["XTENSION= 'IMAGE   '", kw("BITPIX", bitpix), kw("NAXIS", 1), kw("NAXIS1", n),
             kw("PCOUNT", 0), kw("GCOUNT", 1), extra...]
@@ -629,8 +629,8 @@ end
         @test reading(written(hdu); scale = false).data == Int16[0, 1, -8]
         hdu.data .= Float32[11.2, 11.3, -10.0]
         @test_throws ArgumentError("The value 11.2 cannot be stored as Int16 data with BSCALE 2.5 and BZERO 10.0: the " *
-            "nearest stored value, 0, is the value 10.0. Use check = false to write the stored value.") written(hdu; check = true)
-        @test reading(written(hdu; check = false); scale = false).data == Int16[0, 1, -8]
+            "nearest stored value, 0, is the value 10.0. Use strict = false to write the stored value.") written(hdu; strict = true)
+        @test reading(written(hdu; strict = false); scale = false).data == Int16[0, 1, -8]
         #  NaN is undefined if the data have a BLANK, a value is in the range of the type, and BSCALE is not 0
         hdu = reading(filebytes(header(16, 3, kw("BSCALE", 2.5), kw("BLANK", -32768)), bytesof(Int16[-5, -32768, 300])))
         @test isequal(hdu.data, Union{Float32, Missing}[-12.5, missing, 750])
@@ -654,41 +654,41 @@ end
         inexact = r"The stored values of 64-bit data are computed from the physical values, \(value - zero\)/scale, which are rounded, so the stored values .* in the last bits\. Read the data with scale = false"
         for (bitpix, stored) in ((-64, Float64[0.1, 1.7, -3.1]), (64, Int64[2^60 + 1, 5, -7]))
             hdu = HDU(Image, stored, Card{<:Any}[Card("BSCALE", 0.1), Card("BZERO", 3.3)])
-            bytes = @test_logs written(hdu; check = true)
+            bytes = @test_logs written(hdu; strict = true)
             read_ = read(IOBuffer(bytes), HDU)
             #  (data that are not changed are written as they were read)
-            @test @test_logs(written(read_; check = true)) == bytes
+            @test @test_logs(written(read_; strict = true)) == bytes
             read_.data[1] = read_.data[2]
-            @test_logs (:warn, inexact) written(read_; check = true)
-            @test_logs written(read_; check = false)
+            @test_logs (:warn, inexact) written(read_; strict = true)
+            @test_logs written(read_; strict = false)
         end
         hdu = read(IOBuffer(written(HDU(Image, Float32[0.1, 1.7], Card{<:Any}[Card("BSCALE", 0.1f0), Card("BZERO", 3.3f0)]))), HDU)
-        @test_logs written(hdu; check = true)
+        @test_logs written(hdu; strict = true)
         hdu = read(IOBuffer(written(HDU(Image, Int32[1, 17], Card{<:Any}[Card("BSCALE", 0.1), Card("BZERO", 3.3)]))), HDU)
-        @test_logs written(hdu; check = true)
+        @test_logs written(hdu; strict = true)
         hdu = read(IOBuffer(written(HDU(Image, UInt64[1, typemax(UInt64)]))), HDU)
         @test hdu.data == UInt64[1, typemax(UInt64)]
-        @test_logs written(hdu; check = true)
+        @test_logs written(hdu; strict = true)
         hdu = read(IOBuffer(written(HDU(Image, Float64[0.1, 1.7], Card{<:Any}[Card("BSCALE", 0.1), Card("BZERO", 3.3)]))), HDU; scale = false)
-        @test_logs written(hdu; check = true)
+        @test_logs written(hdu; strict = true)
 
         #  a value that is not undefined is not the stored value of BLANK, which is read as missing, so the value would be lost (Sect. 4.4.2.5)
         blank = Card{<:Any}[Card("BLANK", 0)]
         hdu = HDU(Image, Union{UInt8, Missing}[1, missing, 0], blank)
         @test_throws ArgumentError("The value 0 is the undefined value (BLANK 0), so it would be read as missing. Use missing for an undefined " *
-            "value, or check = false to write the value.") written(hdu; check = true)
-        @test isequal(reading(written(hdu; check = false)).data, Union{UInt8, Missing}[1, missing, missing])
+            "value, or strict = false to write the value.") written(hdu; strict = true)
+        @test isequal(reading(written(hdu; strict = false)).data, Union{UInt8, Missing}[1, missing, missing])
         #  whether the value is stored with an offset, or is scaled
         @test_throws ArgumentError("The value -128 is stored as 0, which is the undefined value (BLANK 0), so it would be read as missing. Use " *
-            "missing for an undefined value, or check = false to write the value.") written(HDU(Image, Int8[1, -128], blank); check = true)
+            "missing for an undefined value, or strict = false to write the value.") written(HDU(Image, Int8[1, -128], blank); strict = true)
         @test_throws r"The value 0 is stored as -32768, which is the undefined value \(BLANK -32768\)" written(
-            HDU(Image, UInt16[1 0], Card{<:Any}[Card("BLANK", -32768)]); check = true)
+            HDU(Image, UInt16[1 0], Card{<:Any}[Card("BLANK", -32768)]); strict = true)
         hdu = reading(filebytes(header(16, 3, kw("BSCALE", 2.5), kw("BLANK", -32768)), bytesof(Int16[-5, 6, 300])))
         hdu.data[2] = -81920
-        @test_throws r"The value -81920.0 is stored as -32768, which is the undefined value \(BLANK -32768\)" written(hdu; check = true)
+        @test_throws r"The value -81920.0 is stored as -32768, which is the undefined value \(BLANK -32768\)" written(hdu; strict = true)
         #  but the undefined values are missing, and the values of data that do not have missing are the stored values
-        @test written(HDU(Image, Union{UInt8, Missing}[1, missing, 5], blank); check = true) == written(HDU(Image, Union{UInt8, Missing}[1, missing, 5], blank))
-        @test isequal(reading(written(HDU(Image, Int16[1, -32768], Card{<:Any}[Card("BLANK", -32768)]); check = true)).data, Union{Int16, Missing}[1, missing])
+        @test written(HDU(Image, Union{UInt8, Missing}[1, missing, 5], blank); strict = true) == written(HDU(Image, Union{UInt8, Missing}[1, missing, 5], blank))
+        @test isequal(reading(written(HDU(Image, Int16[1, -32768], Card{<:Any}[Card("BLANK", -32768)]); strict = true)).data, Union{Int16, Missing}[1, missing])
         #  an HDU that is created from data has the type of the data, and is not changed
         for data in (Int16[1 2; 3 4], Float32[1.5 2.5; -1 7], UInt16[0 40000; 5 65535], UInt8[1 2; 3 4], Float64[1 2; 3 4])
             @test @test_logs(reading(written(HDU(Image, data)))).data == data

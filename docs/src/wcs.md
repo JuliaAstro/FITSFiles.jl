@@ -38,7 +38,7 @@ The header is always read: a value that is not of its type is a warning, and the
 default value, and a value that does not satisfy the standard is a warning, and is read as it is.
 A version that cannot be made, e.g., a projection that has no parameter, is a warning, and is not
 in `hdu.wcs`. The same checks are made when an HDU is written, where a problem is an error, unless
-the keyword `check` of `write` is `false`. The WCSs are made from the cards of the HDU when the HDU
+the keyword `strict` of `write` is `false`. The WCSs are made from the cards of the HDU when the HDU
 is made, and they are not made again if the cards are changed afterward.
 
 ## The transformation
@@ -79,6 +79,8 @@ keywords, and given to an HDU with the keyword `wcs`. Its cards (see [`wcscards`
 when the HDU is written, and they are not in the cards of the HDU.
 
 ```julia
+julia> using FITSFiles: Image
+
 julia> w = WCS(ctype = ["RA---TAN", "DEC--TAN"], crpix = [256.0, 257.0],
                cdelt = [-0.003, 0.003], crval = [45.83, 63.57], lonpole = 180.0);
 
@@ -94,7 +96,7 @@ A version that is given replaces the cards of that version of the header, at the
 first of them, and the cards of the other versions stay. A version that an HDU has from its cards
 is written with them, as they are, if they describe the same keywords as its `WCS`, so a file that is
 read is written as it is. The cards that are made are checked as the cards of a header are, which is an
-error unless the keyword `check` of `write` is `false`. The deprecated CROTAi is not written.
+error unless the keyword `strict` of `write` is `false`. The deprecated CROTAi is not written.
 
 The linear transformation of the pixel to the intermediate world coordinates is made from CRPIX,
 CDELT, and the PC or CD matrix, or the CROTA of an old header, the world coordinates of a linear axis
@@ -186,7 +188,7 @@ reframed WCS cannot be given to an HDU.
 
 A time axis (Sect. 9 of the standard, and Paper VII) is an axis whose `CTYPE` is `TIME`, or one of the time scales of Table 30 (`TAI`, `TT`, `TDT`, `ET`, `IAT`, `UT1`, `UTC`, `GMT`, `GPS`,
 `TCG`, `TCB`, `TDB`, and `LOCAL`), which may have a realization, e.g., `TT(TAI)`; an image has at most one of them in a description, and the descriptions of an image cannot have both a time scale of `TDB` or `TCB` and one of the others (`TAI`, `TT`, `UT1`, `UTC`,
-`GPS`, and their synonyms, and `TCG`), nor `LOCAL` with any other (Sect. 9.8.2), which is a warning when the header is read, and an error when it is written, unless `check = false`. The axis is linear: its world coordinate is the
+`GPS`, and their synonyms, and `TCG`), nor `LOCAL` with any other (Sect. 9.8.2), which is a warning when the header is read, and an error when it is written, unless `strict = false`. The axis is linear: its world coordinate is the
 elapsed time since the reference time, in `CUNIT` or, if the header has none, `TIMEUNIT` (default `s`), so `CRVAL` is not an ISO-8601 time, even if the reference time is `DATEREF`.
 [`timeaxes`](@ref) gives the time axes of a WCS. The coordinates `PHASE`, `TIMELAG`, and `FREQUENCY` (Sect. 9.6) are linear as well, and a phase axis has its zero point `CZPHSia` and its period
 `CPERIia` in the `phase` of the WCS.
@@ -290,6 +292,8 @@ value in a table, so two WCSs that differ in one are an error. `wcscards(w; form
 gives the key of a keyword, `FITSFiles.key(form, "CTYPE", 1, 0, 'A')`, and reads the keyword of a key, `parse(form, "1CTY2A")`, which is `nothing` if the key is not a keyword of the form.
 
 ```julia
+julia> using FITSFiles: Bintable
+
 julia> w = WCS(; columns = [3, 5], ctype = ["RA---TAN", "DEC--TAN"], crpix = [100.0, 100.0], crval = [80.0, -14.0], cdelt = [-0.001, 0.001]);
 
 julia> hdu = HDU(Bintable, (a = [1], b = [2], x = [3.0], c = [4], y = [5.0]); wcs = w);    # TCTYP3 = 'RA---TAN', TCTYP5 = 'DEC--TAN', TCRPX3 = 100, ...
@@ -335,6 +339,8 @@ written with the HDU (see Writing), while the table is an HDU of the file that t
 `1S2_0 = 'WCS-TAB'`, `1S2_1 = 'WAVELENGTH'`) or of a pixel list (`TCTYP3`, `TS3_0`, `TS3_1`), are made the same way (see Table columns).
 
 ```julia
+julia> using FITSFiles: Primary, Image, Bintable
+
 julia> table = HDU(Bintable, (WAVELENGTH = [reshape([4000.0, 4010.0, 4025.0, 4045.0], 1, :)],), Card[Card("EXTNAME", "WCS-TAB")]);
 
 julia> w = WCS(; ctype = ["WAVE-TAB"], cunit = ["Angstrom"], crpix = [1.0], crval = [1.0],

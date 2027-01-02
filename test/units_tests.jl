@@ -459,7 +459,7 @@
             cards = Card{<:Any}[Card("BUNIT", "DEGREES")]
             hdu = @test_logs (:warn, r"BUNIT must be a units string") HDU(Primary, Float32[1], cards; standard = :fitsv4)
             @test_throws ArgumentError write(IOBuffer(), hdu)
-            @test_logs (:warn, r"BUNIT must be a units string") match_mode = :any write(IOBuffer(), hdu; check = false)
+            @test_logs (:warn, r"BUNIT must be a units string") match_mode = :any write(IOBuffer(), hdu; strict = false)
 
             #  a unit of the Standard, and another meaning of a name, are errors, and none of the names is registered
             for pair in ("S" => "s", "m" => "km", "log" => "m", "" => "s", "FOO" => "BAR", "DEGREES" => "rad")
@@ -516,7 +516,7 @@ end
         #  the Standard does not have the unit
         @testthrows ArgumentError "$key must be a units string" bytes(hdus; standard = :fitsv4)
         @test_logs (:warn, Regex("$key must be a units string")) match_mode = :any reread(data; standard = :fitsv4)
-        @test_logs (:warn, Regex("$key must be a units string")) match_mode = :any bytes(hdus; standard = :fitsv4, check = false)
+        @test_logs (:warn, Regex("$key must be a units string")) match_mode = :any bytes(hdus; standard = :fitsv4, strict = false)
     end
 
     #  an HDU that is made for the Standard is written for it
@@ -529,10 +529,10 @@ end
         cards = Card{<:Any}[Card("BUNIT", value)]
         hdu = @test_logs (:warn, Regex(message)) HDU(ZImage, Int16[1 2; 3 4], cards)
         @testthrows ArgumentError message bytes([primary, hdu])
-        data = @test_logs (:warn, Regex(message)) match_mode = :any bytes([primary, hdu]; check = false)
+        data = @test_logs (:warn, Regex(message)) match_mode = :any bytes([primary, hdu]; strict = false)
         read_ = @test_logs (:warn, Regex(message)) match_mode = :any reread(data)
         @testthrows ArgumentError message bytes(read_)
-        @test @test_logs((:warn, Regex(message)), match_mode = :any, bytes(read_; check = false)) == data
+        @test @test_logs((:warn, Regex(message)), match_mode = :any, bytes(read_; strict = false)) == data
     end
 
     #  random groups that are made from their data take the keyword too

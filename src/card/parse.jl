@@ -17,7 +17,7 @@ with a warning, and so is one that is commentary text to the FITS Standard but a
 `units` is false or the keyword is mandatory.
 
 The key of a HIERARCH card is any printable ASCII characters but the equals sign, e.g., `key.subkey` or `eso det gain`, and is kept as it is read, with its case, whatever
-`standard` is, although the convention has only the characters of a keyword, so, with `:fitsv4`, the HDU that has such a card is not written unless `check = false` is given to `write`.
+`standard` is, although the convention has only the characters of a keyword, so, with `:fitsv4`, the HDU that has such a card is not written unless `strict = false` is given to `write`.
 
 A card that is not changed is written as it is read, including the form of its numbers, e.g., `.5`
 or `56.53E+13`, the case of its keyword, and its tabs. A changed card is written in the standard form.

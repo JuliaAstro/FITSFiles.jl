@@ -150,7 +150,7 @@ The keywords of the HDU that is made are:
 - `dither = 1`: the dither of the quantization, 0 for none, 1 for the first subtractive dither (`SUBTRACTIVE_DITHER_1`), and 2 for the second, which keeps the pixels of 0.0 (not for `HCompress`, whose lossy compression would change them, and which cfitsio does not allow at all).
 - `seed = nothing`: the seed of the dither, from 1 to 10000, which is `ZDITHER0`. If it is `nothing` it is made from the bytes of the values of the image, so that an image is written the same each time,
   and different images have different dithers, as Sect. 10.2.1 asks (images that are subtracted or added should not have the same one). A dithered image that is read without `ZDITHER0`, or with one that is
-  not from 1 to 10000, is a warning, and writing it is an error unless `check = false`; a missing seed is read as 1.
+  not from 1 to 10000, is a warning, and writing it is an error unless `strict = false`; a missing seed is read as 1.
 - `standard`: `:cfitsio` or `:fitsv4`, which the header records in `STANDARD` (see [CFITSIO and the FITS Standard](@ref)).
 - `mask = "PLIO_1"`: the algorithm of the masks of the undefined pixels (`missing` or `NaN`) of a lossy `HCompress` (a `scale` or a `divisor` that is not 0), `"PLIO_1"` or `"GZIP_1"`, which is `ZMASKCMP`; `nothing` writes no masks,
   and then the compression changes the undefined pixels. A tile that has no undefined pixels has an empty mask, and an image that has none has no column `NULL_PIXEL_MASK` and no `ZMASKCMP`. The pixels of a mask
@@ -162,7 +162,7 @@ An HDU that was read, and whose data were not changed, is written by copying its
 are written are read by cfitsio, which gives the same pixels as this package does.
 
 A file that has a compressed image of an algorithm that is not one of Table 36 (`ZCMPTYPE`) is read, with a warning, and so are its other HDUs. The pixels of that image cannot be read, and writing it, as it is in
-the file, is an error unless `check = false`. The same holds for an image whose quantized values or masks cannot be read, since its `ZQUANTIZ` or `ZMASKCMP` is not known. A header that has `ZSIMPLE`, `ZEXTEND`,
+the file, is an error unless `strict = false`. The same holds for an image whose quantized values or masks cannot be read, since its `ZQUANTIZ` or `ZMASKCMP` is not known. A header that has `ZSIMPLE`, `ZEXTEND`,
 or `ZBLOCKED` of a primary array and `ZTENSION`, `ZPCOUNT`, or `ZGCOUNT` of an IMAGE extension is a warning when it is read, and an error when it is written (Sect. 10.1.2).
 
 ## Tile-compressed tables
@@ -175,7 +175,7 @@ of a `Bintable` (a named tuple of columns, or the records if the HDU is read wit
 empty vector of records.
 
 A file that has a compressed table with a column of an algorithm that is not one of these (`ZCTYPn`) is read, with a warning, and so are its other HDUs. That table cannot be read, unless it has no rows, and
-writing it, as it is in the file, is an error unless `check = false`.
+writing it, as it is in the file, is an error unless `strict = false`.
 
 The values of a column of a tile that has fixed-size cells are the bytes of its rows in order. `GZIP_2` shuffles the bytes of each number, and `RICE_1` compresses the 1, 2, 4, or 8-byte integers. The cells of
 a variable-length column are compressed one by one, and those of a tile are described by the gzip-compressed array of the descriptors of the table that was compressed and those of the arrays that were
@@ -226,7 +226,7 @@ was compressed is made again from a compressed table with `HDU(hdu)` (or `HDU(Bi
 (`ZTABLE`, `ZTILELEN`, `ZCTYPn`) are not there. The keywords of cfitsio that steer the compression (`FZTILELN`, `FZALGOR`, `FZALGn`) are kept, since they are keywords of the header that was compressed.
 The columns of strings have the widths of `ZFORMn`, though the strings are read without their fill. A compressed table that has not changed is restored from its bytes, so it is the table that was compressed.
 
-The rows of a table are those of its tiles. A compressed table that has more rows than its tiles is read with a warning, and writing it is an error unless `check = false`. cfitsio keeps the `THEAP` of a
+The rows of a table are those of its tiles. A compressed table that has more rows than its tiles is read with a warning, and writing it is an error unless `strict = false`. cfitsio keeps the `THEAP` of a
 table that it compresses in the header of the compressed table, without counting the gap before the heap in `PCOUNT`; such a file is read with a warning (with `standard = :cfitsio`), and its `THEAP`
 is `ZTHEAP` when it is written again from its data.
 
@@ -303,6 +303,8 @@ is often an error, but not always: the pixels of a dithered image and the values
 column `UNCOMPRESSED_DATA`, and `ZQUANTIZ = 'NONE'`, is read by `:lenient` even if the header records `fitsv4`.
 
 ```julia
+julia> using FITSFiles: ZTable
+
 julia> write("standard.fits", [HDU(Int16[], missing), HDU(ZTable, (flux = [1.0 + 2.0im],); standard = :fitsv4)])
 
 julia> hdu = fits("standard.fits")[2];

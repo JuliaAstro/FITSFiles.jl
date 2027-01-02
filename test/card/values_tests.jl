@@ -403,7 +403,7 @@
         hdus = Base.CoreLogging.with_logger(() -> fits(IOBuffer(bytes); standard = :fitsv4), Base.CoreLogging.NullLogger())
         hdus[1].cards["OBJECT"] = "m33"
         buffer = IOBuffer()
-        Base.CoreLogging.with_logger(() -> write(buffer, hdus; check = false), Base.CoreLogging.NullLogger())
+        Base.CoreLogging.with_logger(() -> write(buffer, hdus; strict = false), Base.CoreLogging.NullLogger())
         written = String(take!(buffer))
         @test ncodeunits(written) == 2880
         @test written[241:320] == record("OBJECT  = 'm33'") && written[321:400] == records[5]

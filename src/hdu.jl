@@ -37,6 +37,8 @@ Conform HDU, the HDU of a header that no other type has, are given: `SIMPLE = F`
 an `XTENSION` that is not one of the Standard, since a header with neither is read as
 another type, so `HDU(Conform)` is an error.
 
+The types are public but not exported, so import those that you use, e.g., `using FITSFiles: Primary, Bintable`.
+
 # Arguments
 
 - `data::U=missing`: the binary or ASCII data, where `U <: Union{AbstractArray,
@@ -428,7 +430,7 @@ Briefly describe the header-data unit.
 function info(hdu::HDU, n::Integer = 0)
 	cards = getfield(hdu, :cards)
 	N = datadims(cards)
-	typ = rpad(typeofhdu(hdu), INFOTYPELEN)
+	typ = rpad(nameof(typeofhdu(hdu)), INFOTYPELEN)
 	nam = rpad(extname(hdu), INFONAMELEN)
 	ver = lpad(extver(hdu), INFOVERSLEN)
 	crd = lpad(length(cards), INFOCARDLEN)
@@ -447,7 +449,7 @@ and ZTable) is followed by the names, the units, and the first rows of its field
 function Base.show(io::IO, ::MIME"text/plain", hdu::HDU)
 	cards = getfield(hdu, :cards)
 	N = datadims(cards)
-	typ = rpad(typeofhdu(hdu), INFOTYPELEN)
+	typ = rpad(nameof(typeofhdu(hdu)), INFOTYPELEN)
 	nam = rpad(extname(hdu), INFONAMELEN)
 	ver = lpad(extver(hdu), INFOVERSLEN)
 	crd = lpad(length(cards), INFOCARDLEN)
@@ -738,7 +740,7 @@ function writedata(io::IO, type::Type{<:AbstractHDU}, data, format::DataFormat, 
 end
 
 #  A problem of the header, or of the file, that does not satisfy the standard is a warning when it is read, so that a file is always read, and an error when
-#  it is written, so that the files that are written satisfy the standard, unless the check is turned off (`check = false`), where it is a warning and the
+#  it is written, so that the files that are written satisfy the standard, unless `strict` is false, where it is a warning and the
 #  HDU is written as it is. A write sets `STRICTWRITE` for the time of the write: `:eager` if the data are written from memory, `:raw` if they are copied as
 #  they are from their file, and `:file` for the HDUs of a file. A problem that writes less than the header says, e.g., the bytes of a row that no field has,
 #  which are zeros in the data that are written from memory, says what is lost (`lost`), unless the data are copied.
@@ -759,7 +761,7 @@ function problem(message::AbstractString; consequence::AbstractString = "", lost
 		@warn isempty(consequence) ? message : message * " " * consequence
 	else
 		how = mode == :eager && !isnothing(lost) ? ", where $lost" : " as it is"
-		throw(ArgumentError("$message Use check = false to write it$how."))
+		throw(ArgumentError("$message Use strict = false to write it$how."))
 	end
 	nothing
 end
@@ -809,7 +811,7 @@ physical values of floating-point stored values that were read with a BSCALE and
 with that scale and zero, and the stored values, `(value - BZERO)/BSCALE`, are written. The BSCALE and BZERO of the header of an HDU that
 is made from such data are those of the data.
 
-The data have the size that the header says, so it is an `ArgumentError`, whatever `check` is, to write an HDU whose array, or the columns
+The data have the size that the header says, so it is an `ArgumentError`, whatever `strict` is, to write an HDU whose array, or the columns
 of whose table, were resized; make an HDU of the data to change their size. (A compressed table is compressed from its columns, with the rows that
 they have.)
 
@@ -825,19 +827,19 @@ is what the changed data are compared with.
 
 # Keywords
 
-- `check::Bool=true`: the HDU is written strictly: a header that does not satisfy the standard, e.g., keywords that are not in order, a value that is not
+- `strict::Bool=true`: the HDU is written strictly: a header that does not satisfy the standard, e.g., keywords that are not in order, a value that is not
   in fixed format, a value of a reserved keyword that is not of its type, a TNULLn that is not a value of its field, a NAXIS1 that is more than the bytes of
   the fields (whose bytes after them are zeros in the data that are written from memory), is an error, and so is an HDU in a vector that is not in the order of
   the standard, since a file is read leniently, with a warning, so that it is always read. If false, they
-  are warnings, and the HDU is written as it is. The check also says that the stored value of each value of the data gives the value again when BSCALE and BZERO
+  are warnings, and the HDU is written as it is. A strict write also requires that the stored value of each value of the data gives the value again when BSCALE and BZERO
   are applied to it, and raise an error if it does not, e.g., a value of 11.2 for integer data with a BSCALE of 2.5 and a
   BZERO of 10, whose nearest stored value is 0 and gives 10.0; if false, the nearest stored value is written. The characters of the strings
   of a binary table and the characters of an ASCII table are the ASCII text characters (Sects. 7.2.5 and 7.3.3.1), and a string that has others,
-  e.g., one that was read with a warning, is an error unless `check` is false, where its bytes are written as they are. A value that is not `missing` and
-  is stored as the BLANK or the TNULLn, which is read as `missing` (Sects. 4.4.2.5 and 7.3.2), is an error too, unless `check` is false, where it is written
+  e.g., one that was read with a warning, is an error unless `strict` is false, where its bytes are written as they are. A value that is not `missing` and
+  is stored as the BLANK or the TNULLn, which is read as `missing` (Sects. 4.4.2.5 and 7.3.2), is an error too, unless `strict` is false, where it is written
   and is read as `missing`. The stored values of 64-bit data that are scaled (BSCALE and BZERO, TSCALn and TZEROn, or PSCALn and PZEROn) are computed from
   the physical values, which are rounded, so the HDU that is written from the data that were read may have other stored values in the last bits, and a warning says
-  so, once, unless `check` is false. Read the data with `scale = false` to write the stored values as they are
+  so, once, unless `strict` is false. Read the data with `scale = false` to write the stored values as they are
 - `checksum::Bool=false`: set the DATASUM and CHECKSUM keywords to the checksums of the data and of the HDU
   (Sect. 4.4.2.7 of the standard), which replace the keywords of the header, if it has them
 - `standard::Symbol`: the standard that a compressed image or table is written with, which is that of the HDU (the keyword that it was made or read with) if it is not given, and which the header
@@ -856,8 +858,8 @@ function Base.write(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, kwd
 	#  (the checksums of data that were changed are made of the data that are written)
 	source, hdu = hdu, changeddata(hdu)
 	checksum |= hdu !== source && any(key -> haskey(getfield(source, :cards), key), CHECKSUMKEYS)
-	check = get(kwds, :check, true)
-	mode = check ? (isnothing(lazysource(getfield(hdu, :data))) ? :eager : :raw) : nothing
+	strict = get(kwds, :strict, true)
+	mode = strict ? (isnothing(lazysource(getfield(hdu, :data))) ? :eager : :raw) : nothing
 	task_local_storage(STRICTWRITE, mode) do
 		#  the data that are scaled and may be inexact are warned about once (see `warninexact`)
 		task_local_storage(INEXACTWARNED, Ref(false)) do
@@ -873,7 +875,7 @@ function writehdu(io::IO, hdu::HDU{<:AbstractHDU}; checksum::Bool = false, stand
 	#  (the WCSs are compared with the cards as they were made from them, with the standard of the HDU)
 	cards = follow(writewcs, getfield(hdu, :standard), typeofhdu(hdu), getfield(hdu, :cards), getfield(hdu, :wcs))
 	source = lazysource(getfield(hdu, :data))
-	unchecked = !get(kwds, :check, true) && recorded(source)
+	unchecked = !get(kwds, :strict, true) && recorded(source)
 	mankeys, reskeys = getreservedkeys(cards; unchecked, every = unchecked && !isnothing(source))
 	followed = isnothing(standard) ? getfield(hdu, :standard) : Standard(standard)
 	type   = typeofhdu(hdu)
@@ -1286,7 +1288,7 @@ end
 ####    Generic IO Functions
 
 #  The number of bytes that are left to read in `io`, or the largest integer if they are not known.
-unreadbytes(io::IOBuffer) = bytesavailable(io)
+unreadbytes(io::Base.GenericIOBuffer) = bytesavailable(io)
 unreadbytes(io::IOStream) = filesize(io) - position(io)
 unreadbytes(io::IO) = typemax(Int)
 

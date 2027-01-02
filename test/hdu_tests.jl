@@ -485,7 +485,7 @@ blankable = ["PCOUNT", "THEAP", "TNULL1", "TNULL12", "ZTILE1", "ZDITHER0", "ZPCO
         hdu = @test_logs (:warn, r"XTENSION value 'IMAGE' is not padded") read(buffer, HDU)
         @test hdu.cards[1].value == "IMAGE"
         io = IOBuffer()
-        write(io, hdu; check = false)
+        write(io, hdu; strict = false)
         @test String(take!(io))[1:80] == rpad("XTENSION= 'IMAGE'", 80)
     end
 
@@ -763,7 +763,7 @@ blankable = ["PCOUNT", "THEAP", "TNULL1", "TNULL12", "ZTILE1", "ZDITHER0", "ZPCO
             :warn, r"^TFORM001 is the keyword TFORM with the index 001") (:warn, r"^DATE007 is the keyword DATE with the index 007,") FITSFiles.verifyindexes(zeros)
         image = @test_logs (:warn, r"NAXIS01 is the keyword NAXIS") match_mode = :any HDU(Image, Int16[1 2; 3 4], Card{<:Any}[Card("NAXIS01", 3), Card("OBJECT", "x")])
         @test image.cards["NAXIS01"] == 3 && image.cards["NAXIS"] == 2
-        @testthrows ArgumentError r"NAXIS01 is the keyword NAXIS with the index 01.* Use check = false to write it as it is\.$" write(IOBuffer(), [HDU(Int16[1 2], missing), image])
+        @testthrows ArgumentError r"NAXIS01 is the keyword NAXIS with the index 01.* Use strict = false to write it as it is\.$" write(IOBuffer(), [HDU(Int16[1 2], missing), image])
     end
 
     ####    Test the verification that each type of HDU has of its own    ####
@@ -849,33 +849,33 @@ blankable = ["PCOUNT", "THEAP", "TNULL1", "TNULL12", "ZTILE1", "ZDITHER0", "ZPCO
         #  and an error when it is written, which says how to write it as it is, or what that writes if the data are written from memory
         for mode in (:eager, :raw, :file)
             task_local_storage(FITSFiles.STRICTWRITE, mode) do
-                @test_throws ArgumentError("A problem. Use check = false to write it as it is.") FITSFiles.problem("A problem.")
-                @test_throws ArgumentError("A problem. Use check = false to write it as it is.") FITSFiles.problem("A problem."; consequence = "It is read as it is.")
+                @test_throws ArgumentError("A problem. Use strict = false to write it as it is.") FITSFiles.problem("A problem.")
+                @test_throws ArgumentError("A problem. Use strict = false to write it as it is.") FITSFiles.problem("A problem."; consequence = "It is read as it is.")
                 lost = mode == :eager ? ", where the bytes are zeros" : " as it is"
-                @test_throws ArgumentError("A problem. Use check = false to write it$lost.") FITSFiles.problem("A problem."; lost = "the bytes are zeros")
+                @test_throws ArgumentError("A problem. Use strict = false to write it$lost.") FITSFiles.problem("A problem."; lost = "the bytes are zeros")
             end
         end
         #  a message that ends with the sentence of how it is read has that sentence as its consequence, which an error of a write does not say
         @test_logs (:warn, "A problem. It is read as it is.") FITSFiles.problem("A problem. It is read as it is.")
         @test_logs (:warn, "A problem. It is read as 0. And more.") FITSFiles.problem("A problem. It is read as 0.", consequence = "And more.")
         task_local_storage(FITSFiles.STRICTWRITE, :eager) do
-            @test_throws ArgumentError("A problem. Use check = false to write it as it is.") FITSFiles.problem("A problem. It is read as it is.")
-            @test_throws ArgumentError("A problem has two sentences. Use check = false to write it as it is.") FITSFiles.problem(
+            @test_throws ArgumentError("A problem. Use strict = false to write it as it is.") FITSFiles.problem("A problem. It is read as it is.")
+            @test_throws ArgumentError("A problem has two sentences. Use strict = false to write it as it is.") FITSFiles.problem(
                 "A problem has two sentences. It is read as 1, and is not used.")
         end
-        #  unless the check is turned off, and the flag is only set for the time of the write
+        #  unless strict is false, and the flag is only set for the time of the write
         task_local_storage(FITSFiles.STRICTWRITE, nothing) do
             @test_logs (:warn, "A problem.") FITSFiles.problem("A problem.")
         end
         @test_logs (:warn, "A problem.") FITSFiles.problem("A problem.")
-        #  a write is strict unless check is false, whatever the type of the HDU and the data, and only for the time that it is written
+        #  a write is strict unless strict is false, whatever the type of the HDU and the data, and only for the time that it is written
         hdu = HDU(Primary, Int16[1 2; 3 4])
         cards = getfield(hdu, :cards)
         swapped = [cards[1], cards[3], cards[2], cards[4:end]...]
         bad = HDU{Primary}(Card{<:Any}[swapped...], getfield(hdu, :data))
-        @testthrows ArgumentError r"Keyword 2 of the header is NAXIS, but the Standard requires BITPIX .*Use check = false to write it as it is\.$" write(IOBuffer(), bad)
+        @testthrows ArgumentError r"Keyword 2 of the header is NAXIS, but the Standard requires BITPIX .*Use strict = false to write it as it is\.$" write(IOBuffer(), bad)
         io = IOBuffer()
-        @test_logs (:warn, r"Keyword 2 of the header is NAXIS") write(io, bad; check = false)
+        @test_logs (:warn, r"Keyword 2 of the header is NAXIS") write(io, bad; strict = false)
         @test length(take!(io)) == 2880 * 2
     end
 

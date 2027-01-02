@@ -1,4 +1,5 @@
 using FITSFiles
+using FITSFiles: Primary, Conform, Random, Image, Table, Bintable, ZImage, ZTable, IUEImage, A3DTable, Foreign, Dump
 using Test
 using Unitful, UnitfulAngles, UnitfulAstro
 using DynamicQuantities: DynamicQuantities

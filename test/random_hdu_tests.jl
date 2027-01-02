@@ -723,8 +723,8 @@ using Logging: with_logger, NullLogger
             filter(c -> !(strip(c[1:8]) in drop), cards)
         end
         reading(bytes; kwds...) = read(IOBuffer(bytes), HDU; kwds...)
-        #  the files that are read are not all standard, so the HDUs are written with the check turned off, as they are read (see `problem`)
-        written(hdu; check = false, kwds...) = (io = IOBuffer(); write(io, hdu; check, kwds...); take!(io))
+        #  the files that are read are not all standard, so the HDUs are written with strict = false, as they are read (see `problem`)
+        written(hdu; strict = false, kwds...) = (io = IOBuffer(); write(io, hdu; strict, kwds...); take!(io))
         #  two groups of two parameters and an array of three values: (1, 2, 10, 11, 12) and (3, 4, 20, 21, 22)
         stored = Int16[1, 2, 10, 11, 12, 3, 4, 20, 21, 22]
         groups = filebytes(grouphdr(), bytesof(stored))
@@ -760,20 +760,20 @@ using Logging: with_logger, NullLogger
         #  a value that is not a stored value is an error, which names the parameter or the array and the group
         scaledhdu.data.param2[2] = 1.3
         @test_throws ArgumentError("The parameter param2 of group 2: The value 1.3 cannot be stored as Int16 data with " *
-            "PSCAL2 0.5 and PZERO2 0.0: the nearest stored value, 3, is the value 1.5. Use check = false to write the " *
-            "stored value.") written(scaledhdu; check = true)
-        @test reading(written(scaledhdu; check = false); scale = false).data.param2 == Int16[2, 3]
+            "PSCAL2 0.5 and PZERO2 0.0: the nearest stored value, 3, is the value 1.5. Use strict = false to write the " *
+            "stored value.") written(scaledhdu; strict = true)
+        @test reading(written(scaledhdu; strict = false); scale = false).data.param2 == Int16[2, 3]
         scaledhdu.data.param2[2] = 2
         scaledhdu.data.data[1, 1] = 5.3
-        @test_throws ArgumentError written(scaledhdu; check = true)
-        @test occursin("array data of group 1", sprint(showerror, try written(scaledhdu; check = true) catch e e end))
+        @test_throws ArgumentError written(scaledhdu; strict = true)
+        @test occursin("array data of group 1", sprint(showerror, try written(scaledhdu; strict = true) catch e e end))
         #  a value that is not in the range of the type, and NaN, which has no BLANK in random groups, are errors
         scaledhdu.data.data[1, 1] = 6
         scaledhdu.data.param1[2] = 1e9
         @test_throws ArgumentError written(scaledhdu)
         scaledhdu.data.param1[2] = NaN
         @test_throws ArgumentError written(scaledhdu)
-        @test_throws ArgumentError written(scaledhdu; check = false)
+        @test_throws ArgumentError written(scaledhdu; strict = false)
         #  a PSCALn of 0 cannot be inverted
         zero_ = reading(filebytes(grouphdr(extra = [kw("PSCAL2", "0.0")]), bytesof(stored)))
         @test written(zero_) == filebytes(grouphdr(extra = [kw("PSCAL2", "0.0")]), bytesof(stored))
@@ -919,7 +919,7 @@ using Logging: with_logger, NullLogger
             @test eltype(read_.data.data) == Float32
             records = reading(bytes; record = true)
             @test [sum(record.DATE) for record in records.data] == dates && records.data[1].DATE[1] isa Float64
-            @test written(read_; check = true) == bytes && written(records; check = true) == bytes
+            @test written(read_; strict = true) == bytes && written(records; strict = true) == bytes
             #  the data are the same when they are made into an HDU, with and without the cards
             for source in (read_, records)
                 @test written(HDU(Random, source.data, source.cards))[2881:end] == bytes[2881:end]
@@ -945,14 +945,14 @@ using Logging: with_logger, NullLogger
                                       (["1.0", "0.000030517578125"], 30000 + 12345 / 32768, Float64), (["1", "1"], 42345, Int16))
             summed = reading(pair(scales))
             @test eltype(summed.data.DATE) == type && sum(summed.data.DATE[1, :]) == total
-            @test written(summed; check = true) == pair(scales)
+            @test written(summed; strict = true) == pair(scales)
         end
         #  plain Float64 values are those of a parameter that is read as Float64: it has a PZEROn, or shares its name
         array = Float32[1 2 3; 4 5 6]
         offset = Card{<:Any}[Card("PTYPE1", "DATE"), Card("PZERO1", 2460000.5)]
-        made = reading(written(HDU(Random, (DATE = [2460000.75, 2460001.0], data = array), offset); check = true))
+        made = reading(written(HDU(Random, (DATE = [2460000.75, 2460001.0], data = array), offset); strict = true))
         @test made.data.DATE == [2460000.75, 2460001.0]
-        shared = reading(written(HDU(Random, (DATE = [2460000.5 0.25; 2460001.5 0.5], data = array)); check = true))
+        shared = reading(written(HDU(Random, (DATE = [2460000.5 0.25; 2460001.5 0.5], data = array)); strict = true))
         @test datesum(shared.data) == [2460000.75, 2460002.0]
         #  and another would lose precision, so it is an error
         @test_throws ArgumentError HDU(Random, (DATE = [2460000.75, 2460001.0], data = array))
@@ -1044,7 +1044,7 @@ using Logging: with_logger, NullLogger
                 @test_logs (:warn, Regex("$key (is missing or )?has no value")) match_mode = :any opened()
             @test hdu.data == whole && size(hdu) == (2, 3)
             @test written(hdu) == bytes && written(opened()) == bytes
-            @test_throws "$key is missing or has no value" written(opened(); check = true)
+            @test_throws "$key is missing or has no value" written(opened(); strict = true)
             #  the count of data that are changed, or of an HDU that is made with the cards, is that of the data
             changed = opened()
             changed.data.U[1] = 7
@@ -1198,7 +1198,7 @@ using Logging: with_logger, NullLogger
         @test_throws ArgumentError written(HDU(Random, (a = Int16[1, 2], data = Union{Int16, Missing}[1 missing 3; 4 5 6])))
         #  a value of the array that is not undefined is not the stored value of BLANK, which is read as missing, so the value would be lost
         collision = HDU(Random, (a = Int16[1, 2], data = Union{Int16, Missing}[1 missing 3; 4 5 -32768]), Card{<:Any}[Card("BLANK", -32768)])
-        @test_throws r"The value -32768 is the undefined value \(BLANK -32768\), so it would be read as missing" written(collision; check = true)
+        @test_throws r"The value -32768 is the undefined value \(BLANK -32768\), so it would be read as missing" written(collision; strict = true)
         @test isequal(reading(written(collision)).data.data, Union{Int16, Missing}[1 missing 3; 4 5 missing])
         #  data that are created have BLANK if the header has it, and then the undefined values are BLANK
         madeblank = HDU(Random, (a = Int16[1, 2], data = Union{Int16, Missing}[1 missing 3; 4 5 6]),
@@ -1488,7 +1488,7 @@ using Logging: with_logger, NullLogger
 
         mktemp() do path, io
             write(io, [HDU(Random, (a = Int16[1, 3], c = Int16[2, 4], data = Int16[10 11 12; 20 21 22]),
-                Card{<:Any}[Card("PSCAL1", 2.0), Card("BZERO", 1.0)])]; check = false)
+                Card{<:Any}[Card("PSCAL1", 2.0), Card("BZERO", 1.0)])]; strict = false)
             close(io)
             file = fits(path)
             @test file[1].data == (a = Float32[2, 6], c = Float32[2, 4], data = Float32[11 12 13; 21 22 23])
@@ -1551,7 +1551,7 @@ using Logging: with_logger, NullLogger
         write(io, hdu)
         @test read(seekstart(io), HDU; record = true).data[2] == hdu.data[2]
         original = IOBuffer()
-        write(original, HDU(Random, [(a = Int16(1), data = Int16(5)), (a = Int16(2), data = Int16(6))], Card[Card("BLANK", 5)]); check = false)
+        write(original, HDU(Random, [(a = Int16(1), data = Int16(5)), (a = Int16(2), data = Int16(6))], Card[Card("BLANK", 5)]); strict = false)
         scalar = read(seekstart(original), HDU; record = true)
         @test ismissing(scalar.data[1].data)
         again = IOBuffer()
@@ -1877,9 +1877,9 @@ using Logging: with_logger, NullLogger
             @testthrows ArgumentError message bytesof([hdu])
             @testthrows ArgumentError message bytesof([hdu]; blocks = false)
         end
-        #  and with check = false the value is stored, as it is for the groups that are written a group at a time
+        #  and with strict = false the value is stored, as it is for the groups that are written a group at a time
         hdu = modified(d -> d.data[9, 1, 1] = 0.123f0)
-        @test bytesof([hdu]; check = false) == bytesof([hdu]; check = false, blocks = false)
+        @test bytesof([hdu]; strict = false) == bytesof([hdu]; strict = false, blocks = false)
         #  the undefined values of the array are written as BLANK, or NaN, whatever the way they are written
         hdu = modified(d -> d.data[15, 1, 1] = missing)
         @test bytesof([hdu]) == bytesof([hdu]; blocks = false)

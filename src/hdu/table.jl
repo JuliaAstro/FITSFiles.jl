@@ -1011,17 +1011,17 @@ tablecell(data::NamedTuple, k::Integer, field, j::Integer) = data[Symbol(field.n
 tablecell(data::Tuple, k::Integer, field, j::Integer) = data[k][j]
 
 #  The characters of a field are the restricted set of ASCII text characters, from 32 to 126 (Sect. 7.2.5), which is an error when the strings are
-#  written, unless the check is turned off (`check = false`), where the bytes of the string are written as they are
-function checktext(text::AbstractString, name::AbstractString; check::Bool = true)
-    !check || all(c -> ' ' <= c <= '~', text) || throw(ArgumentError("The string $(repr(text)) of $name has characters that are not " *
-        "ASCII text characters, from 32 to 126 (Sect. 7.2.5). Use check = false to write the bytes of the string."))
+#  written, unless `strict` is false, where the bytes of the string are written as they are
+function checktext(text::AbstractString, name::AbstractString; strict::Bool = true)
+    !strict || all(c -> ' ' <= c <= '~', text) || throw(ArgumentError("The string $(repr(text)) of $name has characters that are not " *
+        "ASCII text characters, from 32 to 126 (Sect. 7.2.5). Use strict = false to write the bytes of the string."))
     text
 end
 
 #  The stored value of a value of the field: the values of the data that are the physical values of floating-point stored values are inverted,
 #  if the data have the scale and the zero of the header, the physical values of an integer field with a scale or a zero are inverted and
 #  rounded (Eq. 7), and the other values are the stored values
-function storedreal(field::TableField, value::Real, code::AbstractString; check::Bool = true, physical = nothing)
+function storedreal(field::TableField, value::Real, code::AbstractString; strict::Bool = true, physical = nothing)
     scale, zero = field.scale, field.zero
     if !isnothing(physical)
         physical == (scale, zero) || throw(ArgumentError("The scale and the zero of the data of field $(field.name), " *
@@ -1043,13 +1043,13 @@ function storedreal(field::TableField, value::Real, code::AbstractString; check:
         "field has the format $(field.form) of integers (Sect. 7.2.5)."))
     isfinite(value) || throw(ArgumentError("The value $value of field $(field.name) cannot be written in the format " *
         "$(field.form) of integers, which has no NaN or infinity (Sect. 7.2.5)."))
-    storedvalue(value, Int64, scale, zero, nothing, check; keys = ("TSCAL", "TZERO"))
+    storedvalue(value, Int64, scale, zero, nothing, strict; keys = ("TSCAL", "TZERO"))
 end
 
 #  The text of a value in a field, as wide as the field: a string is filled with spaces after it, a number is right-justified, and an undefined
 #  value is the TNULLn string, filled with spaces (Sects. 7.2.2 and 7.2.5). A value that has more characters than the field has would shift the
 #  fields after it, so it is an error.
-function fieldtext(field::TableField, value, format; check::Bool = true, physical = nothing)
+function fieldtext(field::TableField, value, format; strict::Bool = true, physical = nothing)
     code, width, decimals = tableformat(field.form)
     if ismissing(value)
         isnothing(field.null) && throw(ArgumentError("A missing value cannot be written to field $(field.name), which has no " *
@@ -1061,11 +1061,11 @@ function fieldtext(field::TableField, value, format; check::Bool = true, physica
     if code == "A"
         value isa AbstractString || throw(ArgumentError("The value $(repr(value)) of field $(field.name) is not a string, but the " *
             "field has the format $(field.form) of characters (Sect. 7.2.5)."))
-        text = checktext(String(value), "field $(field.name)"; check)
+        text = checktext(String(value), "field $(field.name)"; strict)
     else
         value isa Real && !(value isa Bool) || throw(ArgumentError("The value $(repr(value)) of field $(field.name) is not a number, " *
             "but the field has the format $(field.form) (Sect. 7.2.5)."))
-        stored = storedreal(field, value, code; check, physical)
+        stored = storedreal(field, value, code; strict, physical)
         if code == "I"
             text = string(stored)
         else
@@ -1076,7 +1076,7 @@ function fieldtext(field::TableField, value, format; check::Bool = true, physica
     end
     ncodeunits(text) > width && throw(ArgumentError("The value $(repr(value)) of field $(field.name) has $(ncodeunits(text)) characters, but " *
         "the format $(field.form) has $width, and a longer value would shift the fields after it (Sect. 7.2.5)."))
-    #  The characters of the field are its bytes, which the characters that are not ASCII, written with check = false, are not one of
+    #  The characters of the field are its bytes, which the characters that are not ASCII, written with strict = false, are not one of
     code == "A" ? text * " "^(width - ncodeunits(text)) : lpad(text, width)
 end
 
@@ -1104,7 +1104,7 @@ function outputformat(field::TableField)
 end
 
 function Base.write(io::IO, ::Type{Table}, data::Union{AbstractArray, Tuple, NamedTuple},
-    format::DataFormat, fields::Vector{TableField}; check::Bool = true, kwds...)
+    format::DataFormat, fields::Vector{TableField}; strict::Bool = true, kwds...)
 
     #  Each row has the characters of the fields, and spaces in the others, so that the fields that overlap or leave a gap are written as the
     #  header says
@@ -1115,10 +1115,10 @@ function Base.write(io::IO, ::Type{Table}, data::Union{AbstractArray, Tuple, Nam
     for j = 1:N
         fill!(row, 0x20)
         if data isa AbstractArray{<:AbstractString}
-            copyto!(row, 1, codeunits(checktext(data[j], "row $j"; check)), 1, ncodeunits(data[j]))
+            copyto!(row, 1, codeunits(checktext(data[j], "row $j"; strict)), 1, ncodeunits(data[j]))
         else
             for (k, field) in enumerate(fields)
-                text = fieldtext(field, tablecell(data, k, field, j), formats[k]; check, physical = tablescale(data, k, field))
+                text = fieldtext(field, tablecell(data, k, field, j), formats[k]; strict, physical = tablescale(data, k, field))
                 copyto!(row, first(field.slice), codeunits(text), 1, ncodeunits(text))
             end
         end

@@ -85,7 +85,7 @@ function bounded(value)
 	isint(number) ? Int(number) : nothing
 end
 
-#  Whether a header with such a value is read: not by cfitsio, but it is written if the check is turned off
+#  Whether a header with such a value is read: not by cfitsio, but it is written if `strict` is false
 converting(::Standard) = true
 converting(::CFITSio) = silenced() || haskey(task_local_storage(), STRICTWRITE)
 

@@ -78,7 +78,7 @@
             damaged = changed(without(key), bytes)
             hdus = @test_logs (:warn, Regex("$key is missing")) match_mode = :any reading(damaged; standard = :fitsv4)
             @testthrows ArgumentError "$key is missing" rewritten(hdus)
-            @test @test_logs((:warn, Regex("$key is missing")), match_mode = :any, rewritten(hdus; check = false)) == damaged
+            @test @test_logs((:warn, Regex("$key is missing")), match_mode = :any, rewritten(hdus; strict = false)) == damaged
         end
         #  CFITSIO does not open a table without them
         for (bytes, key) in ((table, "PCOUNT"), (bintable, "GCOUNT"))
@@ -120,7 +120,7 @@
                 @test isequal(hdus[end].data, expected)
             end
             hdus = @test_logs (:warn, r"more than once") match_mode = :any reading(damaged)
-            @test @test_logs((:warn, r"more than once"), match_mode = :any, rewritten(hdus; check = false)) == damaged
+            @test @test_logs((:warn, r"more than once"), match_mode = :any, rewritten(hdus; strict = false)) == damaged
         end
     end
 
@@ -132,12 +132,12 @@
             @test isequal(hdus[end].data, reading(bytes)[end].data)
             @test size(hdus[end]) == size(reading(bytes)[end])
             @test occursin("Int", sprint(show, MIME"text/plain"(), hdus))
-            @test rewritten(hdus; check = false) == damaged
+            @test rewritten(hdus; strict = false) == damaged
         end
         #  the record is not a number to the other standards, so a table whose PCOUNT is one is written from its bytes
         damaged = changed(bare("PCOUNT"), bintable)
         hdus = @test_logs (:warn,) match_mode = :any reading(damaged)
-        @test @test_logs((:warn,), match_mode = :any, rewritten(hdus; check = false)) == damaged
+        @test @test_logs((:warn,), match_mode = :any, rewritten(hdus; strict = false)) == damaged
     end
 
     @testset "types and values" begin
@@ -161,7 +161,7 @@
             #  the integers of the data that are made with a scale are the stored values, whose physical values are 3 and 17
             hdus = [HDU(Primary), HDU(type, (a = Int32[1, 8],), cards)]
             @testthrows ArgumentError "TDMAX of field a, 9.0, is less than the largest value" rewritten(hdus)
-            bytes = @test_logs (:warn, r"TDMAX of field a") match_mode = :any rewritten(hdus; check = false)
+            bytes = @test_logs (:warn, r"TDMAX of field a") match_mode = :any rewritten(hdus; strict = false)
             @test_logs (:warn, r"TDMAX of field a, 9.0, is less than the largest value of the field, 17.0") match_mode = :any reading(bytes)[2].data
             #  a file whose data are not changed is written as it is, and one whose data are changed is checked
             @test rewritten(reading(bytes)) == bytes
@@ -195,7 +195,7 @@
         @test_logs rewritten(ofrows(["    1", "    4"], cards))
         refused(ofrows(["    1", "   17"], cards))
         @testthrows ArgumentError "TDMIN of field" rewritten(ofrows(["    0", "    4"], cards))
-        @test_logs (:warn, r"TDMAX of field") match_mode = :any rewritten(ofrows(["    1", "   17"], cards); check = false)
+        @test_logs (:warn, r"TDMAX of field") match_mode = :any rewritten(ofrows(["    1", "   17"], cards); strict = false)
         #  the physical values are those of TSCAL1 and TZERO1, and a real number without a point has the decimals of the format
         refused(ofrows(["    1", "    8"], described("I5", Card("TSCAL1", 2), Card("TZERO1", 1), Card("TDMAX1", 9.0))))
         real = described("F5.1", Card("TDMAX1", 9.0))
@@ -235,7 +235,7 @@
             message = "$key is $value, but its value is an integer (Sect. 4.2). It is read as $(chopsuffix(value, ".0"))."
             hdus = @test_logs (:warn, message) match_mode = :any reading(file; standard = :fitsv4)
             @testthrows ArgumentError "$key is $value" rewritten(hdus)
-            @test rewritten(hdus; check = false) == file
+            @test rewritten(hdus; strict = false) == file
         end
         @testthrows ArgumentError "ZNAXIS1 must be an integer" reading(changed(setting("ZNAXIS1", "2.5"), zimage))
     end
@@ -245,7 +245,7 @@
             file = changed(appended(key, "'a'"), bytes)
             hdus = @test_logs (:warn, "$key must be an integer, but its value is \"a\", so it is not used.") match_mode = :any reading(file)
             @testthrows ArgumentError "$key must be an integer" rewritten(hdus)
-            @test rewritten(hdus; check = false) == file
+            @test rewritten(hdus; strict = false) == file
         end
         for (bytes, key) in ((zimage, "ZNAXIS3"), (zimage, "ZTILE3"), (ztable, "ZNAXIS3"))
             @test_logs (:warn, "$key is beyond ZNAXIS 2, and is not used.") match_mode = :any reading(changed(appended(key, "4"), bytes))
@@ -277,7 +277,7 @@
             @testthrows ArgumentError "XTENSION is " rewritten(hdus)
             #  (the header and the data, but not the fill, which of a conforming extension that is read from a stream is zeros)
             kept = length(file) - 2880 + 6
-            @test rewritten(hdus; check = false)[1:kept] == file[1:kept]
+            @test rewritten(hdus; strict = false)[1:kept] == file[1:kept]
         end
     end
 
@@ -287,7 +287,7 @@
         @test hdus[1] isa HDU{Primary}
         @test hdus[1].data == x
         @testthrows ArgumentError "XTENSION must not appear" rewritten(hdus)
-        @test rewritten(hdus; check = false) == file
+        @test rewritten(hdus; strict = false) == file
         @test HDU(x, Card{<:Any}[Card("SIMPLE", true), Card("XTENSION", "IMAGE")]) isa HDU{Primary}
     end
 
@@ -308,7 +308,7 @@
             file = changed(appended(key, value), bintable)
             hdus = @test_logs (:warn, r"must not be used in a BINTABLE") match_mode = :any reading(file)
             @testthrows ArgumentError "$key must not be used in a BINTABLE" rewritten(hdus)
-            @test rewritten(hdus; check = false) == file
+            @test rewritten(hdus; strict = false) == file
         end
     end
 
@@ -318,7 +318,7 @@
             for standard in (:cfitsio, :fitsv4)
                 hdus = @test_logs (:warn, r"GROUPS must be a logical") match_mode = :any reading(file; standard)
                 @test hdus[1] isa HDU{Random}
-                @test rewritten(hdus; check = false) == file
+                @test rewritten(hdus; strict = false) == file
             end
             hdus = @test_logs reading(file; standard = :lenient)
             @test hdus[1] isa HDU{Random}

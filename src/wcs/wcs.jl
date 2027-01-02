@@ -453,7 +453,7 @@ function verifytimescales(scales::AbstractVector{<:Pair{Char, String}})
     nothing
 end
 
-#  The WCS keywords of a header are verified when the header is read, which warns, and written, which is an error unless the check is turned off (see `problem`).
+#  The WCS keywords of a header are verified when the header is read, which warns, and written, which is an error unless `strict` is false (see `problem`).
 #  A description that is an alternative to the primary description is specified only if the primary description is (Sect. 8.2.1).
 function verifywcs(cards::Cards)
     versions = wcsversions(cards)

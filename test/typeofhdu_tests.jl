@@ -177,3 +177,25 @@
     end
 
 end
+
+#  (the module does not import the names of the types of HDU)
+module Unimported
+    using FITSFiles
+end
+
+@testset "the types of HDU are public, and are not exported" begin
+    types = (:Primary, :Conform, :Random, :Image, :Table, :Bintable, :ZImage, :ZTable, :IUEImage, :A3DTable, :Foreign, :Dump)
+    @test !any(name -> Base.isexported(FITSFiles, name), types)
+    @static if VERSION >= v"1.11"
+        @test all(name -> Base.ispublic(FITSFiles, name), types)
+    end
+    #  so that names such as Random and Table are free for other packages
+    @test !any(name -> isdefined(Unimported, name), types)
+
+    #  the displays have the names of the types without the module
+    hdus = [HDU(Primary), HDU(Bintable, (a = Int16[1, 2],))]
+    shown = sprint(show, MIME("text/plain"), hdus; context = :module => Unimported)
+    @test occursin("Bintable", shown) && !occursin("FITSFiles.", shown)
+    shown = sprint(show, MIME("text/plain"), hdus[2]; context = :module => Unimported)
+    @test occursin("Bintable", shown) && !occursin("FITSFiles.Bintable", shown)
+end

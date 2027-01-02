@@ -392,7 +392,7 @@ without a value, e.g., `HIERARCH some text`, is commentary text.
 
 Other readers, e.g., CFITSIO and astropy, accept any printable ASCII character but the equals sign in the tokens, and so do the reading and the making of a card: such a
 keyword keeps its case, and a lookup is without regard to case. Such a keyword does not follow the convention, so with `standard = :fitsv4` reading a header that has one, and
-making an HDU that has one, are warnings, and writing it is an error, unless `check = false` is given to `write`, or it is written with `standard = :cfitsio`.
+making an HDU that has one, are warnings, and writing it is an error, unless `strict = false` is given to `write`, or it is written with `standard = :cfitsio`.
 
 ```jldoctest cards; filter = r"└ @ FITSFiles .*"
 julia> card = parse(Card, rpad("HIERARCH key.subkey = 'value' / dotted key", 80));
@@ -408,7 +408,7 @@ julia> hdu = HDU(Int16[1 2; 3 4], Card{<:Any}[Card("HIERARCH", "key.subkey", 1, 
 └ @ FITSFiles src/hdu.jl
 
 julia> write(IOBuffer(), hdu)
-ERROR: ArgumentError: The HIERARCH keyword "key.subkey" has other characters than A-Z, 0-9, - and _, which the convention does not allow with standard = :fitsv4. Use check = false to write it as it is.
+ERROR: ArgumentError: The HIERARCH keyword "key.subkey" has other characters than A-Z, 0-9, - and _, which the convention does not allow with standard = :fitsv4. Use strict = false to write it as it is.
 [...]
 
 julia> write(IOBuffer(), hdu; standard = :cfitsio);
@@ -559,7 +559,7 @@ after it, so a scale, a zero, or an undefined value of the data that is written 
 The other bytes of a keyword field that are not printable ASCII (Sect. 3.2), i.e., control characters and bytes that are not ASCII, are part of the name to CFITSIO.
 So with `:cfitsio` they are part of the name, with a warning, and `:lenient` reads a control character as a space. CFITSIO ends a card at a NUL, and refuses a header
 that has such a byte after the eighth of a name, so `:cfitsio` does not read such a card. A header that has a card with such a byte in a keyword field, other than a
-tab, is written only with `check = false`. The keyword, string, and comment of a parsed card have the characters of its record that are not ASCII if their bytes are
+tab, is written only with `strict = false`. The keyword, string, and comment of a parsed card have the characters of its record that are not ASCII if their bytes are
 UTF-8, and otherwise a `?` for each such byte. Either way, the card is written with the bytes that were read.
 
 A name that begins with `CONTINUE`, e.g., `continue_x`, is commentary when it is written as `CONTINUE_X= 2`, so a card of such a name whose value is changed is written

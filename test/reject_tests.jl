@@ -117,7 +117,7 @@ using Logging: with_logger, NullLogger
         @test hdus[1].data == Int16[1 2; 3 4]
         @test size(hdus[1]) == (2, 2)
         @test_throws ArgumentError rewritten(hdus)
-        @test Base.CoreLogging.with_logger(() -> rewritten(hdus; check = false), Base.CoreLogging.NullLogger()) == file
+        @test Base.CoreLogging.with_logger(() -> rewritten(hdus; strict = false), Base.CoreLogging.NullLogger()) == file
     end
 
     @testset "a whole number that is not an integer: $key = $text" for (key, text) in (
@@ -130,7 +130,7 @@ using Logging: with_logger, NullLogger
         quiet = @test_logs fits(IOBuffer(file); standard = :lenient)
         @test quiet[1].data == Int16[1 2; 3 4]
         @test_throws ArgumentError rewritten(quiet)
-        @test Base.CoreLogging.with_logger(() -> rewritten(quiet; check = false), Base.CoreLogging.NullLogger()) == file
+        @test Base.CoreLogging.with_logger(() -> rewritten(quiet; strict = false), Base.CoreLogging.NullLogger()) == file
     end
     @test_throws ArgumentError reading(changed(setting("BITPIX", "16.5"), primary); standard = :lenient)
 
@@ -141,7 +141,7 @@ using Logging: with_logger, NullLogger
         @test hdus[2] isa HDU{Image}
         @test hdus[2].data == Int16[1 2; 3 4]
         @test_throws ArgumentError rewritten(hdus)
-        @test Base.CoreLogging.with_logger(() -> rewritten(hdus; check = false), Base.CoreLogging.NullLogger()) == file
+        @test Base.CoreLogging.with_logger(() -> rewritten(hdus; strict = false), Base.CoreLogging.NullLogger()) == file
         @test reading(file; standard = :fitsv4)[2] isa HDU{Conform}
         @test reading(file; standard = :lenient)[2] isa HDU{Conform}
         @test_throws ArgumentError HDU(Image, Int16[1 2; 3 4], [Card("GCOUNT", 2)])
@@ -156,7 +156,7 @@ using Logging: with_logger, NullLogger
         for standard in (:cfitsio, :fitsv4)
             hdus = @test_logs (:warn, Regex("$key is missing")) match_mode = :any fits(IOBuffer(file); standard)
             @test hdus[2].data == Int16[1 2; 3 4]
-            @test_throws ArgumentError rewritten(hdus; check = true)
+            @test_throws ArgumentError rewritten(hdus; strict = true)
         end
         hdus = @test_logs fits(IOBuffer(file); standard = :lenient)
         @test hdus[2].data == Int16[1 2; 3 4]
@@ -173,7 +173,7 @@ using Logging: with_logger, NullLogger
             #  the file and its other HDUs are read, but not the data of the table, whose algorithm is not known
             @test hdus[3].data == Int16[5 6] && size(hdus[2]) == (4, 2)
             @test_throws "$key is missing" hdus[2].data
-            @test rewritten(hdus; check = false) == file
+            @test rewritten(hdus; strict = false) == file
         end
         @test_logs (:warn, Regex("$key is missing")) match_mode = :any fits(IOBuffer(file))
         @test_throws ArgumentError rewritten(reading(file))
@@ -182,7 +182,7 @@ using Logging: with_logger, NullLogger
     @testset "a size with a tab is written as it is: $key" for key in ("BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "PCOUNT", "GCOUNT")
         for bytes in (image, bintable, ascii, zipped, packed), standard in (:fitsv4, :lenient)
             file = changed(after(key), bytes)
-            @test rewritten(reading(file; standard); check = false) == file
+            @test rewritten(reading(file; standard); strict = false) == file
         end
         @test_throws ArgumentError rewritten(reading(changed(after(key), bintable); standard = :fitsv4))
     end
@@ -216,9 +216,9 @@ using Logging: with_logger, NullLogger
             hdus = @test_logs (:warn, Regex(message)) match_mode = :any fits(IOBuffer(file); standard, access)
             @test length(hdus) == length(whole) && size(hdus[1]) == size(whole[1])
             @test_throws "$(only(missing_)) is missing" rewritten(hdus)
-            @test rewritten(hdus; check = false) == file
+            @test rewritten(hdus; strict = false) == file
             @test hdus[1].data == whole[1].data
-            @test rewritten(hdus; check = false) == file
+            @test rewritten(hdus; strict = false) == file
         end
         @test reading(file; standard = :lenient)[1].data == whole[1].data
         @test @test_logs(fits(IOBuffer(file); standard = :lenient))[1].data == whole[1].data
@@ -229,12 +229,12 @@ using Logging: with_logger, NullLogger
         file = groups(3, 2, 3; missing_ = ("PCOUNT", "GCOUNT"))
         hdus = @test_logs (:warn, r"PCOUNT is missing") (:warn, r"GCOUNT is missing") match_mode = :any fits(IOBuffer(file))
         @test size(hdus[1]) == (3, 3) && hdus[1].data == reading(groups(3, 2, 3))[1].data
-        @test rewritten(hdus; check = false) == file
+        @test rewritten(hdus; strict = false) == file
         #  with no PTYPEn, there are no parameters and one group, as CFITSIO reads it
         unnamed = groups(3, 2, 3; named = false, missing_ = ("PCOUNT", "GCOUNT"))
         hdus = @test_logs (:warn, r"PCOUNT is missing") (:warn, r"It is read as 1, as cfitsio reads it") match_mode = :any fits(IOBuffer(unnamed))
         @test size(hdus[1]) == (1, 3)
-        @test rewritten(hdus; check = false) == unnamed
+        @test rewritten(hdus; strict = false) == unnamed
         #  data that do not fit the size, and no count that does
         @test_throws "PCOUNT is missing" reading(groups(1440, 2, 3; missing_ = ("PCOUNT",))[1:2880+2880])
     end
@@ -245,7 +245,7 @@ using Logging: with_logger, NullLogger
         #  the fewest groups that end in the last block
         hdus = @test_logs (:warn, r"It is read as 577") match_mode = :any fits(IOBuffer(file))
         @test size(hdus[1]) == (577, 3)
-        @test rewritten(hdus; check = false) == file
+        @test rewritten(hdus; strict = false) == file
     end
 
     #  what CFITSIO 4.8.0 does not open
@@ -294,9 +294,9 @@ using Logging: with_logger, NullLogger
             hdus = reading(file; standard)
             @test typeof(hdus[2]) == typeof(reading(hdu)[2])
             @test hdus[2].data == data
-            #  the file is written as it is with check = false, and is refused without it
+            #  the file is written as it is with strict = false, and is refused without it
             @test_throws ArgumentError with_logger(() -> rewritten(hdus), NullLogger())
-            @test with_logger(() -> rewritten(hdus; check = false), NullLogger()) == file
+            @test with_logger(() -> rewritten(hdus; strict = false), NullLogger()) == file
         end
         @test_logs (:warn, Regex(key)) match_mode = :any fits(IOBuffer(file))
     end
@@ -309,7 +309,7 @@ using Logging: with_logger, NullLogger
             @test length(reading(file; standard)) == length(reading(bytes))
             hdu = reading(file; standard)[end]
             @test hdu.data == reading(bytes)[end].data
-            @test with_logger(() -> rewritten(reading(file; standard); check = false), NullLogger()) == file
+            @test with_logger(() -> rewritten(reading(file; standard); strict = false), NullLogger()) == file
         end
         @test_logs (:warn, Regex(key)) match_mode = :any fits(IOBuffer(file))
     end
@@ -333,7 +333,7 @@ using Logging: with_logger, NullLogger
             file = vcat(changed(change, two), tail)
             hdus = reading(file; standard)
             @test length(hdus) == 3 && isequal(hdus[2].data, data) && hdus[3].data == Int16[5, 6]
-            @test with_logger(() -> rewritten(reading(file; standard); check = false), NullLogger()) == file
+            @test with_logger(() -> rewritten(reading(file; standard); strict = false), NullLogger()) == file
         end
         logs, _ = Test.collect_test_logs(() -> fits(IOBuffer(changed(blankcount, two))))
         @test any(log -> occursin("the bytes of the heap that the array descriptors give", log.message), logs)
@@ -345,7 +345,7 @@ using Logging: with_logger, NullLogger
         file = changed(change, bytesof(HDU(Primary), HDU(Bintable, (x = [Int32[1, 2], Int32[3]],))))
         hdus = reading(file; standard = :fitsv4)
         hdus[2].data.x[1][1] = 7
-        written = with_logger(() -> rewritten(hdus; check = false), NullLogger())
+        written = with_logger(() -> rewritten(hdus; strict = false), NullLogger())
         @test reading(written)[2].data.x == [Int32[7, 2], Int32[3]]
     end
 
@@ -357,10 +357,10 @@ using Logging: with_logger, NullLogger
         for standard in (:cfitsio, :fitsv4, :lenient)
             hdu = reading(file; standard)[1]
             @test hdu.data == data && size(hdu)[1] == 600
-            @test with_logger(() -> rewritten(reading(file; standard); check = false), NullLogger()) == file
+            @test with_logger(() -> rewritten(reading(file; standard); strict = false), NullLogger()) == file
             hdus = reading(file; standard)
             first(hdus[1].data)[1] = 7
-            written = with_logger(() -> rewritten(hdus; check = false), NullLogger())
+            written = with_logger(() -> rewritten(hdus; strict = false), NullLogger())
             @test reading(written)[1].data == hdus[1].data
         end
         @test_logs (:warn, Regex("$key.*more than once")) match_mode = :any fits(IOBuffer(file))
@@ -397,7 +397,7 @@ using Logging: with_logger, NullLogger
         hdu = [HDU(Primary), HDU(Table, (x = Int32[1, 2], y = Int32[3, 4]))]
         file = changed(altered(r -> r[1:8] * " " * r[10:end], "TFIELDS"), bytesof(hdu...))
         @test reading(file)[2].data == NamedTuple()
-        @test with_logger(() -> rewritten(reading(file); check = false), NullLogger()) == file
+        @test with_logger(() -> rewritten(reading(file); strict = false), NullLogger()) == file
         @test_logs (:warn, r"TFIELDS") match_mode = :any fits(IOBuffer(file))
     end
 
@@ -406,6 +406,15 @@ using Logging: with_logger, NullLogger
             ("lower-case ZIMAGE", zipped, lowered("ZIMAGE")),
             ("a tab after ZDITHER0", seeded, after("ZDITHER0")))
         @test_logs (:warn, r"CFITSIO reads other values") match_mode = :any fits(IOBuffer(changed(change, bytes)))
+    end
+
+    #  a buffer over a view is in memory, so its length is known
+    @testset "random groups without $gone in a buffer over a view" for (gone, G, message) in (
+            ("GCOUNT", 700, r"up to the last byte of the data that is not zero"), ("PCOUNT", 1440, r"the size of the data fits"))
+        file = groups(G, 2, 3; named = false, missing_ = (gone,))
+        hdus = @test_logs (:warn, message) match_mode = :any fits(IOBuffer(view(file, 1:length(file))))
+        @test size(hdus[1]) == (G, 3)
+        @test rewritten(hdus; strict = false) == file
     end
 
     #  a `Base.Filesystem.File` does not say how many bytes are left in it
@@ -429,7 +438,7 @@ using Logging: with_logger, NullLogger
             @test size(hdu) == shape
             @test_throws "$gone is missing" bytesof(hdu)
             buffer = IOBuffer()
-            @test_logs (:warn, Regex("$gone is missing")) match_mode = :any write(buffer, hdu; check = false)
+            @test_logs (:warn, Regex("$gone is missing")) match_mode = :any write(buffer, hdu; strict = false)
             @test size(reading(take!(buffer))[1]) == shape
         end
     end
@@ -450,7 +459,7 @@ using Logging: with_logger, NullLogger
         data = reading(bytes)[2].data
         for standard in (:cfitsio, :fitsv4, :lenient)
             @test reading(file; standard)[2].data == data
-            @test with_logger(() -> rewritten(reading(file; standard); check = false), NullLogger()) == file
+            @test with_logger(() -> rewritten(reading(file; standard); strict = false), NullLogger()) == file
         end
         @test_logs (:warn, Regex("$key.*more than once")) match_mode = :any fits(IOBuffer(file))
     end
@@ -459,7 +468,7 @@ using Logging: with_logger, NullLogger
         file = changed(copied("TFORM1", "'1J      '", false), bintable)
         hdus = reading(file)
         hdus[2].data.x[1] = 7
-        @test reading(with_logger(() -> rewritten(hdus; check = false), NullLogger()))[2].data == (x = [7, 2], y = [3, 4])
+        @test reading(with_logger(() -> rewritten(hdus; strict = false), NullLogger()))[2].data == (x = [7, 2], y = [3, 4])
     end
 
     @testset "another keyword that is repeated in $name is left to its place" for (name, bytes) in (
